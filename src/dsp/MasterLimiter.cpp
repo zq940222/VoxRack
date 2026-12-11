@@ -112,20 +112,22 @@ void MasterLimiter::process (juce::AudioBuffer<float>& buffer)
     applyLimiterParams (activeParams_);
     paramsNeedUpdate_ = false;
 
-    if (numChannels == numChannels_)
+    const bool ranLimiter = (numChannels <= numChannels_);
+    if (ranLimiter)
     {
         juce::dsp::AudioBlock<float> block (buffer);
         juce::dsp::ProcessContextReplacing<float> context (block);
         limiter_.process (context);
     }
 
-    // juce::dsp::Limiter normalizes output up to 0 dBFS; scale and brickwall-clamp
-    // to the configured ceiling so output never exceeds ceilingDb.
+    // juce::dsp::Limiter normalizes output up to 0 dBFS; scale down by ceilingGain
+    // only when limiter_.process ran, and always brickwall-clamp to [-ceilingGain, +ceilingGain].
     const float ceilingGain = juce::Decibels::decibelsToGain (cachedCeilingDb_);
     for (int ch = 0; ch < numChannels; ++ch)
     {
         float* data = buffer.getWritePointer (ch);
-        juce::FloatVectorOperations::multiply (data, ceilingGain, numSamples);
+        if (ranLimiter)
+            juce::FloatVectorOperations::multiply (data, ceilingGain, numSamples);
         juce::FloatVectorOperations::clip (data, data, -ceilingGain, ceilingGain, numSamples);
     }
 }

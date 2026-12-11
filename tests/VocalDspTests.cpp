@@ -312,6 +312,64 @@ public:
             expect (std::isfinite (dsp.getCompressorGainReductionDb()),
                     "Expected finite compressor GR after re-prepare");
         }
+
+        beginTest ("MasterLimiter handles channel-count mismatch without attenuating quiet signals");
+        {
+            voxrack::MasterLimiter limiter;
+            limiter.prepare (kDefaultSampleRate, kDefaultBlockSize, 2);
+            limiter.setParams (true, -12.0f, 50.0f);
+
+            const float maxAllowedPeak = juce::Decibels::decibelsToGain (-11.9f);
+
+            // Case 1: buffer has more channels than prepared (4 > 2): limiter_.process is skipped,
+            // so quiet signals below ceiling must NOT be attenuated by ceilingGain, while hot signals
+            // must still be brickwall-clamped to ceiling.
+            {
+                juce::AudioBuffer<float> quietBlock (4, kDefaultBlockSize);
+                double phase = 0.0;
+                const float quietAmp = juce::Decibels::decibelsToGain (-24.0f);
+                fillSine (quietBlock, 1000.0, kDefaultSampleRate, quietAmp, phase);
+                const float inRmsDb = measureRmsDb (quietBlock);
+
+                limiter.process (quietBlock);
+                const float outRmsDb = measureRmsDb (quietBlock);
+
+                expect (std::abs (outRmsDb - inRmsDb) <= 0.05f,
+                        "Expected quiet 4-ch signal to pass unattenuated on channel mismatch; in="
+                            + juce::String (inRmsDb, 2) + " dB, out="
+                            + juce::String (outRmsDb, 2) + " dB");
+
+                juce::AudioBuffer<float> hotBlock (4, kDefaultBlockSize);
+                fillSine (hotBlock, 1000.0, kDefaultSampleRate, 2.0f, phase);
+                limiter.process (hotBlock);
+
+                const float hotPeak = hotBlock.getMagnitude (0, kDefaultBlockSize);
+                expect (hotPeak <= maxAllowedPeak,
+                        "Expected hot 4-ch signal to be clamped <= " + juce::String (maxAllowedPeak, 4)
+                            + ", got " + juce::String (hotPeak, 4));
+            }
+
+            // Case 2: buffer has fewer channels than prepared (1 <= 2): limiter runs safely
+            // and clamps hot peaks to ceiling.
+            {
+                juce::AudioBuffer<float> monoBlock (1, kDefaultBlockSize);
+                double phase = 0.0;
+                float observedPeak = 0.0f;
+
+                for (int b = 0; b < 20; ++b)
+                {
+                    fillSine (monoBlock, 1000.0, kDefaultSampleRate, 2.0f, phase);
+                    limiter.process (monoBlock);
+                    observedPeak = std::max (observedPeak, monoBlock.getMagnitude (0, kDefaultBlockSize));
+                }
+
+                expect (observedPeak <= maxAllowedPeak,
+                        "Expected hot 1-ch signal to be clamped <= " + juce::String (maxAllowedPeak, 4)
+                            + ", got " + juce::String (observedPeak, 4));
+                expect (measureRmsDb (monoBlock) > -30.0f,
+                        "Expected 1-ch limited output to remain audible");
+            }
+        }
     }
 };
 
