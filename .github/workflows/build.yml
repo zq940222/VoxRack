@@ -15,12 +15,12 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            artifact_name: VoxRack-macos
-            artifact_path: build/VoxRack_artefacts/Release/VoxRack.app
+            artifact_name: VoxRack-macOS-dmg
+            artifact_path: dist/VoxRack-macOS.dmg
             test_binary: ./build/VoxRackTests_artefacts/Release/VoxRackTests
           - os: windows-latest
-            artifact_name: VoxRack-windows
-            artifact_path: build/VoxRack_artefacts/Release/VoxRack.exe
+            artifact_name: VoxRack-Windows-x64
+            artifact_path: dist/VoxRack-Windows-x64.zip
             test_binary: ./build/VoxRackTests_artefacts/Release/VoxRackTests.exe
 
     steps:
@@ -36,6 +36,22 @@ jobs:
       - name: Run VoxRackTests
         shell: bash
         run: ${{ matrix.test_binary }}
+
+      - name: Package macOS DMG
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p dist/dmg-staging
+          cp -R build/VoxRack_artefacts/Release/VoxRack.app dist/dmg-staging/
+          ln -s /Applications dist/dmg-staging/Applications
+          hdiutil create -volname "VoxRack" -srcfolder dist/dmg-staging -ov -format UDZO dist/VoxRack-macOS.dmg
+
+      - name: Package Windows ZIP
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/win-staging | Out-Null
+          Copy-Item build/VoxRack_artefacts/Release/VoxRack.exe dist/win-staging/
+          Compress-Archive -Path dist/win-staging/* -DestinationPath dist/VoxRack-Windows-x64.zip -Force
 
       - name: Upload VoxRack artifact
         uses: actions/upload-artifact@v4

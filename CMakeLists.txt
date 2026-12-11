@@ -113,6 +113,10 @@ endif()
 # ------------------------------------------------------------------------------
 juce_add_gui_app(VoxRack
     PRODUCT_NAME "VoxRack"
+    COMPANY_NAME "VoxRack"
+    BUNDLE_ID "com.voxrack.app"
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/VoxRack_1024.png"
+    ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/VoxRack_128.png"
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "VoxRack 需要访问麦克风以进行实时调音、监听和录音。"
 )
