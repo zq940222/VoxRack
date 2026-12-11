@@ -79,22 +79,10 @@ void TopBarComponent::setScenes (const std::vector<ScenePreset>& factoryPresets,
 {
     sceneButtons_.clear();
 
-    auto addPill = [this, &activePresetId] (const ScenePreset& preset, bool isUser)
+    auto addPill = [this] (const ScenePreset& preset, bool isUser)
     {
-        auto btn = std::make_unique<ScenePillButton> (preset.name, isUser);
+        auto btn = std::make_unique<ScenePillButton> (preset.id, preset.name, isUser);
         btn->setClickingTogglesState (false);
-        const bool isActive = (preset.id == activePresetId);
-        btn->setToggleState (isActive, juce::dontSendNotification);
-        if (isActive)
-        {
-            btn->setColour (juce::TextButton::buttonColourId, theme::kAccentCyan);
-            btn->setColour (juce::TextButton::textColourOffId, theme::kControlBg);
-        }
-        else
-        {
-            btn->setColour (juce::TextButton::buttonColourId, theme::kPanelElevated);
-            btn->setColour (juce::TextButton::textColourOffId, theme::kTextPrimary);
-        }
 
         const auto id = preset.id;
         btn->onClick = [this, id]
@@ -109,10 +97,11 @@ void TopBarComponent::setScenes (const std::vector<ScenePreset>& factoryPresets,
             {
                 juce::PopupMenu menu;
                 menu.addItem (1, "删除此用户场景");
-                menu.showMenuAsync (juce::PopupMenu::Options(), [this, id] (int result)
+                juce::Component::SafePointer<TopBarComponent> safeThis (this);
+                menu.showMenuAsync (juce::PopupMenu::Options(), [safeThis, id] (int result)
                 {
-                    if (result == 1 && onDeleteUserScene)
-                        onDeleteUserScene (id);
+                    if (result == 1 && safeThis != nullptr && safeThis->onDeleteUserScene)
+                        safeThis->onDeleteUserScene (id);
                 });
             };
         }
@@ -126,7 +115,28 @@ void TopBarComponent::setScenes (const std::vector<ScenePreset>& factoryPresets,
     for (const auto& p : userPresets)
         addPill (p, true);
 
+    setActiveSceneId (activePresetId);
     resized();
+}
+
+void TopBarComponent::setActiveSceneId (const juce::String& activePresetId)
+{
+    for (auto& btn : sceneButtons_)
+    {
+        const bool isActive = (btn->getPresetId() == activePresetId);
+        btn->setToggleState (isActive, juce::dontSendNotification);
+        if (isActive)
+        {
+            btn->setColour (juce::TextButton::buttonColourId, theme::kAccentCyan);
+            btn->setColour (juce::TextButton::textColourOffId, theme::kControlBg);
+        }
+        else
+        {
+            btn->setColour (juce::TextButton::buttonColourId, theme::kPanelElevated);
+            btn->setColour (juce::TextButton::textColourOffId, theme::kTextPrimary);
+        }
+        btn->repaint();
+    }
 }
 
 void TopBarComponent::setRecordingState (bool isRecording, double recordedSeconds)

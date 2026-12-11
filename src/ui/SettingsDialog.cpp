@@ -309,15 +309,18 @@ private:
             "选择自定义插件目录",
             juce::File::getSpecialLocation (juce::File::userHomeDirectory));
 
+        juce::Component::SafePointer<PluginManagerTab> safeThis (this);
         folderChooser_->launchAsync (juce::FileBrowserComponent::openMode
                                          | juce::FileBrowserComponent::canSelectDirectories,
-                                     [this] (const juce::FileChooser& chooser)
+                                     [safeThis] (const juce::FileChooser& chooser)
         {
+            if (safeThis == nullptr)
+                return;
             const auto dir = chooser.getResult();
             if (dir.isDirectory())
             {
-                customPaths_.addIfNotAlreadyThere (dir);
-                updateCustomFoldersDisplay();
+                safeThis->customPaths_.addIfNotAlreadyThere (dir);
+                safeThis->updateCustomFoldersDisplay();
             }
         });
     }
@@ -404,6 +407,7 @@ void SettingsDialogWindow::selectTab (int tabIndex)
 
 void SettingsDialogWindow::closeButtonPressed()
 {
+    setVisible (false);
     if (onCloseCallback_)
         onCloseCallback_();
 }

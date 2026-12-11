@@ -184,7 +184,7 @@ void MainComponent::handleSelectScene (const juce::String& presetId)
     }
 
     activePresetId_ = found->id;
-    refreshSceneButtons();
+    topBar_.setActiveSceneId (activePresetId_);
     syncAllUiFromEngine();
     topBar_.setStatusMessage ("已切换场景: " + found->name, false);
 }
@@ -236,8 +236,14 @@ void MainComponent::handleDeleteUserScene (const juce::String& presetId)
         if (activePresetId_ == presetId)
             activePresetId_.clear();
         savePersistentState();
-        refreshSceneButtons();
         topBar_.setStatusMessage ("已删除用户场景", false);
+
+        juce::Component::SafePointer<MainComponent> safeThis (this);
+        juce::MessageManager::callAsync ([safeThis]
+        {
+            if (safeThis != nullptr)
+                safeThis->refreshSceneButtons();
+        });
     }
 }
 
@@ -291,15 +297,22 @@ void MainComponent::openSettingsWindow (int tabIndex)
         return;
     }
 
+    juce::Component::SafePointer<MainComponent> safeThis (this);
     settingsWindow_ = std::make_unique<SettingsDialogWindow> (
         engine_,
         pluginManager_,
         storageDir_,
         tabIndex,
-        [this]
+        [safeThis]
         {
-            settingsWindow_.reset();
-            savePersistentState();
+            juce::MessageManager::callAsync ([safeThis]
+            {
+                if (safeThis != nullptr)
+                {
+                    safeThis->settingsWindow_.reset();
+                    safeThis->savePersistentState();
+                }
+            });
         });
 }
 

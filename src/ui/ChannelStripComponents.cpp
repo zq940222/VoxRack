@@ -366,17 +366,20 @@ void MicChannelStrip::showAddPluginMenu (int slotIndex)
     constexpr int kScanItemId = 10000;
     menu.addItem (kScanItemId, "扫描/管理插件...");
 
+    juce::Component::SafePointer<MicChannelStrip> safeThis (this);
     menu.showMenuAsync (juce::PopupMenu::Options(),
-                        [this, slotIndex, capturedEffects = std::move (effectTypes)] (int chosenId)
+                        [safeThis, slotIndex, capturedEffects = std::move (effectTypes)] (int chosenId)
     {
+        if (safeThis == nullptr)
+            return;
         if (chosenId == kScanItemId)
         {
-            if (onOpenPluginSettings)
-                onOpenPluginSettings();
+            if (safeThis->onOpenPluginSettings)
+                safeThis->onOpenPluginSettings();
             return;
         }
         if (chosenId >= 1 && chosenId <= static_cast<int> (capturedEffects.size()))
-            instantiatePluginAsync (slotIndex, capturedEffects[static_cast<size_t> (chosenId - 1)]);
+            safeThis->instantiatePluginAsync (slotIndex, capturedEffects[static_cast<size_t> (chosenId - 1)]);
     });
 }
 
@@ -389,9 +392,12 @@ void MicChannelStrip::showOccupiedSlotMenu (int slotIndex)
     menu.addItem (3, "下移", slotIndex < engine_.getPluginRack().getNumSlots() - 1);
     menu.addItem (4, "移除");
 
-    menu.showMenuAsync (juce::PopupMenu::Options(), [this, slotIndex] (int result)
+    juce::Component::SafePointer<MicChannelStrip> safeThis (this);
+    menu.showMenuAsync (juce::PopupMenu::Options(), [safeThis, slotIndex] (int result)
     {
-        auto& rack = engine_.getPluginRack();
+        if (safeThis == nullptr)
+            return;
+        auto& rack = safeThis->engine_.getPluginRack();
         if (result == 1)
             rack.openEditorWindow (slotIndex);
         else if (result == 2 && slotIndex > 0)
@@ -401,7 +407,7 @@ void MicChannelStrip::showOccupiedSlotMenu (int slotIndex)
         else if (result == 4)
             rack.clearSlot (slotIndex);
 
-        refreshPluginSlots();
+        safeThis->refreshPluginSlots();
     });
 }
 
@@ -413,24 +419,28 @@ void MicChannelStrip::instantiatePluginAsync (int slotIndex, const juce::PluginD
     if (onStatusMessage)
         onStatusMessage ("正在加载插件: " + desc.name + "...", false);
 
+    juce::Component::SafePointer<MicChannelStrip> safeThis (this);
     pluginManager_.getFormatManager().createPluginInstanceAsync (
         desc, sr, bs,
-        [this, slotIndex, desc] (std::unique_ptr<juce::AudioPluginInstance> instance, const juce::String& error)
+        [safeThis, slotIndex, desc] (std::unique_ptr<juce::AudioPluginInstance> instance, const juce::String& error)
         {
+            if (safeThis == nullptr)
+                return;
+
             if (instance == nullptr)
             {
-                if (onStatusMessage)
-                    onStatusMessage ("插件加载失败: " + (error.isNotEmpty() ? error : desc.name), true);
+                if (safeThis->onStatusMessage)
+                    safeThis->onStatusMessage ("插件加载失败: " + (error.isNotEmpty() ? error : desc.name), true);
                 return;
             }
 
-            engine_.getPluginRack().setSlotInstance (slotIndex,
-                                                     std::move (instance),
-                                                     desc.name,
-                                                     desc.createIdentifierString());
-            refreshPluginSlots();
-            if (onStatusMessage)
-                onStatusMessage ("已插入插件: " + desc.name, false);
+            safeThis->engine_.getPluginRack().setSlotInstance (slotIndex,
+                                                               std::move (instance),
+                                                               desc.name,
+                                                               desc.createIdentifierString());
+            safeThis->refreshPluginSlots();
+            if (safeThis->onStatusMessage)
+                safeThis->onStatusMessage ("已插入插件: " + desc.name, false);
         });
 }
 
@@ -491,39 +501,52 @@ void MicChannelStrip::resized()
     headerLabel_.setBounds (area.removeFromTop (22));
     area.removeFromTop (4);
 
-    // Top row: Input Gain knob + Mono-to-Stereo toggle
-    auto gainRow = area.removeFromTop (64);
-    inputGainKnob_.setBounds (gainRow.removeFromLeft (gainRow.getWidth() / 2));
-    monoToStereoToggle_.setBounds (gainRow.withSizeKeepingCentre (gainRow.getWidth() - 4, 24));
+    // Two-column layout below header:
+    // Left column: Gain/Mono-to-Stereo, Built-in FX modules, VST3/AU slots, FX Sends
+    // Right column: Full-height vertical Fader + stereo Peak Meter + M/S buttons
+    const int rightColW = std::clamp (static_cast<int> (static_cast<float> (area.getWidth()) * 0.32f), 82, 114);
+    auto rightCol = area.removeFromRight (rightColW);
+    area.removeFromRight (6);
+    auto leftCol = area;
 
-    area.removeFromTop (2);
-    builtInSectionLabel_.setBounds (area.removeFromTop (15));
+    // Right column (full-height fader + meter + M/S)
+    auto bottomBtns = rightCol.removeFromBottom (24);
+    muteButton_.setBounds (bottomBtns.removeFromLeft (bottomBtns.getWidth() / 2).reduced (1, 0));
+    soloButton_.setBounds (bottomBtns.reduced (1, 0));
+    rightCol.removeFromBottom (4);
+
+    const int meterW = std::min (26, std::max (18, rightCol.getWidth() / 3));
+    auto meterCol = rightCol.removeFromRight (meterW);
+    meter_.setBounds (meterCol.reduced (1, 4));
+    fader_.setBounds (rightCol);
+
+    // Left column (adaptive heights so 1024x640 and 1280x760 never overflow)
+    const bool compact = (leftCol.getHeight() < 340);
+    const int gainH = compact ? 52 : 62;
+    const int sendsH = compact ? 54 : 64;
+    const int sectionH = 14;
+    const int modRowH = compact ? 20 : 23;
+    const int slotRowH = compact ? 19 : 22;
+
+    auto gainRow = leftCol.removeFromTop (gainH);
+    const auto gainLeft = gainRow.removeFromLeft (gainRow.getWidth() / 2);
+    inputGainKnob_.setBounds (gainLeft);
+    monoToStereoToggle_.setBounds (gainRow.withSizeKeepingCentre (std::max (20, gainRow.getWidth() - 4), 24));
+
+    leftCol.removeFromTop (compact ? 2 : 4);
+    builtInSectionLabel_.setBounds (leftCol.removeFromTop (sectionH));
     for (auto& row : moduleRows_)
-    {
-        row->setBounds (area.removeFromTop (22).reduced (0, 1));
-    }
+        row->setBounds (leftCol.removeFromTop (modRowH).reduced (0, 1));
 
-    area.removeFromTop (4);
-    pluginSectionLabel_.setBounds (area.removeFromTop (15));
+    leftCol.removeFromTop (compact ? 2 : 5);
+    pluginSectionLabel_.setBounds (leftCol.removeFromTop (sectionH));
     for (auto& slot : pluginSlotRows_)
-    {
-        slot->setBounds (area.removeFromTop (21).reduced (0, 1));
-    }
+        slot->setBounds (leftCol.removeFromTop (slotRowH).reduced (0, 1));
 
-    area.removeFromTop (4);
-    auto sendsRow = area.removeFromTop (64);
+    leftCol.removeFromTop (compact ? 2 : 4);
+    auto sendsRow = leftCol.removeFromBottom (std::min (sendsH, std::max (44, leftCol.getHeight())));
     reverbSendKnob_.setBounds (sendsRow.removeFromLeft (sendsRow.getWidth() / 2));
     delaySendKnob_.setBounds (sendsRow);
-
-    area.removeFromTop (4);
-    auto bottomBtns = area.removeFromBottom (24);
-    muteButton_.setBounds (bottomBtns.removeFromLeft (bottomBtns.getWidth() / 2).reduced (2, 0));
-    soloButton_.setBounds (bottomBtns.reduced (2, 0));
-
-    area.removeFromBottom (4);
-    auto meterCol = area.removeFromRight (28);
-    meter_.setBounds (meterCol.reduced (2, 4));
-    fader_.setBounds (area);
 }
 
 // =============================================================================
@@ -543,13 +566,16 @@ BgmChannelStrip::BgmChannelStrip (VoxRackEngine& engine)
             juce::File::getSpecialLocation (juce::File::userMusicDirectory),
             "*.wav;*.mp3;*.flac;*.aiff;*.aif;*.m4a;*.ogg");
 
+        juce::Component::SafePointer<BgmChannelStrip> safeThis (this);
         fileChooser_->launchAsync (juce::FileBrowserComponent::openMode
                                        | juce::FileBrowserComponent::canSelectFiles,
-                                   [this] (const juce::FileChooser& chooser)
+                                   [safeThis] (const juce::FileChooser& chooser)
         {
+            if (safeThis == nullptr)
+                return;
             const auto file = chooser.getResult();
             if (file.existsAsFile())
-                loadAudioFile (file);
+                safeThis->loadAudioFile (file);
         });
     };
     addAndMakeVisible (importButton_);
@@ -1050,7 +1076,8 @@ void MasterChannelStrip::resized()
     area.removeFromTop (4);
 
     auto limRow = area.removeFromTop (72);
-    limiterToggle_.setBounds (limRow.removeFromLeft (limRow.getWidth() / 2).withSizeKeepingCentre (limRow.getWidth() / 2, 24));
+    const auto limLeft = limRow.removeFromLeft (limRow.getWidth() / 2);
+    limiterToggle_.setBounds (limLeft.withSizeKeepingCentre (limLeft.getWidth(), 24));
     limiterCeilingKnob_.setBounds (limRow);
 
     area.removeFromTop (4);

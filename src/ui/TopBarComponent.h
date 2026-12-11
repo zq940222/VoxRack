@@ -29,6 +29,7 @@ public:
     void setScenes (const std::vector<ScenePreset>& factoryPresets,
                     const std::vector<ScenePreset>& userPresets,
                     const juce::String& activePresetId);
+    void setActiveSceneId (const juce::String& activePresetId);
 
     void setRecordingState (bool isRecording, double recordedSeconds);
     void setMonitorEnabled (bool enabled);
@@ -45,8 +46,10 @@ private:
     class ScenePillButton final : public juce::TextButton
     {
     public:
-        ScenePillButton (const juce::String& text, bool isUserPreset)
-            : juce::TextButton (text), isUserPreset_ (isUserPreset) {}
+        ScenePillButton (const juce::String& presetId, const juce::String& text, bool isUserPreset)
+            : juce::TextButton (text), presetId_ (presetId), isUserPreset_ (isUserPreset) {}
+
+        const juce::String& getPresetId() const noexcept { return presetId_; }
 
         std::function<void()> onRightClick;
 
@@ -61,6 +64,7 @@ private:
         }
 
     private:
+        juce::String presetId_;
         bool isUserPreset_ = false;
     };
 
