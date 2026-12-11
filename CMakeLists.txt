@@ -38,6 +38,10 @@ add_library(VoxRackCore STATIC
     src/dsp/VocalFxBus.cpp
     src/dsp/AutoDucker.h
     src/dsp/AutoDucker.cpp
+    src/hosting/PluginManager.h
+    src/hosting/PluginManager.cpp
+    src/hosting/PluginRack.h
+    src/hosting/PluginRack.cpp
 )
 
 target_include_directories(VoxRackCore
@@ -122,6 +126,7 @@ target_sources(VoxRackTests
         tests/DriftFifoTests.cpp
         tests/RecorderTests.cpp
         tests/BackingTrackTests.cpp
+        tests/PluginRackTests.cpp
 )
 
 target_link_libraries(VoxRackTests
