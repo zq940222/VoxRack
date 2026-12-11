@@ -23,6 +23,11 @@ FetchContent_MakeAvailable(JUCE)
 add_library(VoxRackCore STATIC
     src/VoxRackVersion.h
     src/VoxRackVersion.cpp
+    src/dsp/VocalDspParams.h
+    src/dsp/VocalChannelDsp.h
+    src/dsp/VocalChannelDsp.cpp
+    src/dsp/MasterLimiter.h
+    src/dsp/MasterLimiter.cpp
 )
 
 target_include_directories(VoxRackCore
@@ -102,6 +107,7 @@ juce_add_console_app(VoxRackTests
 target_sources(VoxRackTests
     PRIVATE
         tests/TestMain.cpp
+        tests/VocalDspTests.cpp
 )
 
 target_link_libraries(VoxRackTests
