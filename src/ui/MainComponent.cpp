@@ -69,6 +69,7 @@ MainComponent::MainComponent()
 MainComponent::~MainComponent()
 {
     stopTimer();
+    pluginManager_.stopActiveScan();
 
     juce::ModalComponentManager::getInstance()->cancelAllModalComponents();
     settingsWindow_.reset();
@@ -101,9 +102,9 @@ void MainComponent::initializeAudioAndState()
     dm.addAudioCallback (&engine_);
 
     if (err.isNotEmpty())
-        topBar_.setStatusMessage ("音频设备初始化提示: " + err, true);
+        topBar_.setStatusMessage (u8 ("音频设备初始化提示: ") + err, true);
     else
-        topBar_.setStatusMessage ("就绪 · 音频引擎运行中", false);
+        topBar_.setStatusMessage (u8 ("就绪 · 音频引擎运行中"), false);
 
     // Apply first factory preset (直播聊天) on startup
     if (! factoryPresets_.empty())
@@ -177,26 +178,26 @@ void MainComponent::handleSelectScene (const juce::String& presetId)
     {
         topBar_.setStatusMessage (errorOut, true);
         juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
-                                                "无法切换场景",
+                                                u8 ("无法切换场景"),
                                                 errorOut,
-                                                "知道了");
+                                                u8 ("知道了"));
         return;
     }
 
     activePresetId_ = found->id;
     topBar_.setActiveSceneId (activePresetId_);
     syncAllUiFromEngine();
-    topBar_.setStatusMessage ("已切换场景: " + found->name, false);
+    topBar_.setStatusMessage (u8 ("已切换场景: ") + found->name, false);
 }
 
 void MainComponent::handleSaveScene()
 {
-    auto* aw = new juce::AlertWindow ("保存当前场景",
-                                      "请输入新场景名称（将保存混音、内置效果及插件链状态）:",
+    auto* aw = new juce::AlertWindow (u8 ("保存当前场景"),
+                                      u8 ("请输入新场景名称（将保存混音、内置效果及插件链状态）:"),
                                       juce::MessageBoxIconType::QuestionIcon);
-    aw->addTextEditor ("sceneName", "我的场景 " + juce::String (sceneManager_.getUserPresets().size() + 1), "场景名称:");
-    aw->addButton ("保存", 1, juce::KeyPress (juce::KeyPress::returnKey));
-    aw->addButton ("取消", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    aw->addTextEditor ("sceneName", u8 ("我的场景 ") + juce::String (sceneManager_.getUserPresets().size() + 1), u8 ("场景名称:"));
+    aw->addButton (u8 ("保存"), 1, juce::KeyPress (juce::KeyPress::returnKey));
+    aw->addButton (u8 ("取消"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
 
     juce::Component::SafePointer<MainComponent> safeThis (this);
     aw->enterModalState (true,
@@ -224,7 +225,7 @@ void MainComponent::handleSaveScene()
                              safeThis->activePresetId_ = preset.id;
                              safeThis->savePersistentState();
                              safeThis->refreshSceneButtons();
-                             safeThis->topBar_.setStatusMessage ("已保存场景: " + name, false);
+                             safeThis->topBar_.setStatusMessage (u8 ("已保存场景: ") + name, false);
                          }),
                          true);
 }
@@ -236,7 +237,7 @@ void MainComponent::handleDeleteUserScene (const juce::String& presetId)
         if (activePresetId_ == presetId)
             activePresetId_.clear();
         savePersistentState();
-        topBar_.setStatusMessage ("已删除用户场景", false);
+        topBar_.setStatusMessage (u8 ("已删除用户场景"), false);
 
         juce::Component::SafePointer<MainComponent> safeThis (this);
         juce::MessageManager::callAsync ([safeThis]
@@ -254,14 +255,14 @@ void MainComponent::handleToggleRecord()
     {
         recorder.stopRecording();
         topBar_.setRecordingState (false, 0.0);
-        topBar_.setStatusMessage ("录音已保存至: " + recorder.getLastRecordingDirectory().getFileName(), false);
+        topBar_.setStatusMessage (u8 ("录音已保存至: ") + recorder.getLastRecordingDirectory().getFileName(), false);
         return;
     }
 
     const auto selection = topBar_.getStemSelection();
     if (! selection.recordDry && ! selection.recordWet && ! selection.recordMix)
     {
-        topBar_.setStatusMessage ("请至少勾选一个录音分轨（干声 / 湿声 / 混音）", true);
+        topBar_.setStatusMessage (u8 ("请至少勾选一个录音分轨（干声 / 湿声 / 混音）"), true);
         return;
     }
 
@@ -270,11 +271,11 @@ void MainComponent::handleToggleRecord()
     if (recorder.startRecording (recordingDir_, selection, latencySamples))
     {
         topBar_.setRecordingState (true, 0.0);
-        topBar_.setStatusMessage ("正在多轨录音 (24-bit WAV)...", false);
+        topBar_.setStatusMessage (u8 ("正在多轨录音 (24-bit WAV)..."), false);
     }
     else
     {
-        topBar_.setStatusMessage ("启动录音失败，请检查磁盘权限与空间", true);
+        topBar_.setStatusMessage (u8 ("启动录音失败，请检查磁盘权限与空间"), true);
     }
 }
 
@@ -293,10 +294,15 @@ void MainComponent::openSettingsWindow (int tabIndex)
 {
     if (settingsWindow_ != nullptr)
     {
+        settingsClosePending_ = false;
+        ++settingsCloseGeneration_;
+        settingsWindow_->setVisible (true);
         settingsWindow_->selectTab (tabIndex);
+        settingsWindow_->toFront (true);
         return;
     }
 
+    settingsClosePending_ = false;
     juce::Component::SafePointer<MainComponent> safeThis (this);
     settingsWindow_ = std::make_unique<SettingsDialogWindow> (
         engine_,
@@ -305,10 +311,19 @@ void MainComponent::openSettingsWindow (int tabIndex)
         tabIndex,
         [safeThis]
         {
-            juce::MessageManager::callAsync ([safeThis]
+            if (safeThis == nullptr)
+                return;
+
+            safeThis->settingsClosePending_ = true;
+            const uint64_t expectedGen = ++safeThis->settingsCloseGeneration_;
+
+            juce::MessageManager::callAsync ([safeThis, expectedGen]
             {
-                if (safeThis != nullptr)
+                if (safeThis != nullptr
+                    && safeThis->settingsClosePending_
+                    && safeThis->settingsCloseGeneration_ == expectedGen)
                 {
+                    safeThis->settingsClosePending_ = false;
                     safeThis->settingsWindow_.reset();
                     safeThis->savePersistentState();
                 }

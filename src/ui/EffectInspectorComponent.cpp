@@ -5,6 +5,23 @@
 
 namespace voxrack {
 
+namespace {
+
+struct EqBandFreqRange
+{
+    double minHz;
+    double maxHz;
+};
+
+constexpr std::array<EqBandFreqRange, 4> kEqBandFreqRanges { {
+    { 40.0, 400.0 },
+    { 200.0, 2500.0 },
+    { 1000.0, 8000.0 },
+    { 4000.0, 18000.0 }
+} };
+
+} // namespace
+
 // =============================================================================
 // EffectInspectorComponent::EqCurveDisplay
 // =============================================================================
@@ -195,11 +212,14 @@ void EffectInspectorComponent::EqCurveDisplay::mouseDown (const juce::MouseEvent
 
 void EffectInspectorComponent::EqCurveDisplay::mouseDrag (const juce::MouseEvent& e)
 {
-    if (draggedBand_ < 0)
+    if (draggedBand_ < 0 || draggedBand_ >= static_cast<int> (kEqBandFreqRanges.size()))
         return;
 
+    const auto& freqRange = kEqBandFreqRanges[static_cast<size_t> (draggedBand_)];
     const auto plot = getLocalBounds().toFloat().reduced (23.0f, 15.0f);
-    const float freq = std::clamp (xToFreq (e.position.x, plot), 30.0f, 18000.0f);
+    const float freq = std::clamp (xToFreq (e.position.x, plot),
+                                   static_cast<float> (freqRange.minHz),
+                                   static_cast<float> (freqRange.maxHz));
     const float gain = std::clamp (yToDb (e.position.y, plot), -15.0f, 15.0f);
 
     if (draggedBand_ == 0) { params_.lowShelf.freqHz = freq; params_.lowShelf.gainDb = gain; }
@@ -293,18 +313,12 @@ EffectInspectorComponent::EffectInspectorComponent (VoxRackEngine& engine)
     };
     addChildComponent (eqHpfKnob_);
 
-    const std::array<juce::String, 4> bandNames { "低频 Low", "中低 Mid1", "中高 Mid2", "高频 High" };
-    const std::array<std::pair<double, double>, 4> bandFreqRanges {
-        std::pair { 40.0, 400.0 },
-        std::pair { 200.0, 2500.0 },
-        std::pair { 1000.0, 8000.0 },
-        std::pair { 4000.0, 18000.0 }
-    };
+    const std::array<juce::String, 4> bandNames { u8 ("低频 Low"), u8 ("中低 Mid1"), u8 ("中高 Mid2"), u8 ("高频 High") };
 
     for (size_t i = 0; i < 4; ++i)
     {
         auto b = std::make_unique<EqBandControls> (bandNames[i]);
-        b->freqKnob.setRange (bandFreqRanges[i].first, bandFreqRanges[i].second, 1.0);
+        b->freqKnob.setRange (kEqBandFreqRanges[i].minHz, kEqBandFreqRanges[i].maxHz, 1.0);
         b->gainKnob.setRange (-15.0, 15.0, 0.1);
         b->qKnob.setRange (0.3, 6.0, 0.05, 1.0);
 
@@ -446,11 +460,11 @@ void EffectInspectorComponent::updateVisibility()
 
     moduleEnableToggle_.setVisible (! isFx);
 
-    if (isGate) titleLabel_.setText ("噪声门 (Noise Gate) 参数", juce::dontSendNotification);
-    else if (isEq) titleLabel_.setText ("4 段人声均衡器 (Vocal EQ)", juce::dontSendNotification);
-    else if (isComp) titleLabel_.setText ("动态压缩器 (Compressor)", juce::dontSendNotification);
-    else if (isDeEsser) titleLabel_.setText ("去齿音 (De-Esser)", juce::dontSendNotification);
-    else titleLabel_.setText ("混响 / 延迟效果总线 (Reverb & Delay)", juce::dontSendNotification);
+    if (isGate) titleLabel_.setText (u8 ("噪声门 (Noise Gate) 参数"), juce::dontSendNotification);
+    else if (isEq) titleLabel_.setText (u8 ("4 段人声均衡器 (Vocal EQ)"), juce::dontSendNotification);
+    else if (isComp) titleLabel_.setText (u8 ("动态压缩器 (Compressor)"), juce::dontSendNotification);
+    else if (isDeEsser) titleLabel_.setText (u8 ("去齿音 (De-Esser)"), juce::dontSendNotification);
+    else titleLabel_.setText (u8 ("混响 / 延迟效果总线 (Reverb & Delay)"), juce::dontSendNotification);
 
     for (auto* k : { &gateThreshKnob_, &gateAttackKnob_, &gateReleaseKnob_, &gateHoldKnob_, &gateRangeKnob_ })
         k->setVisible (isGate);

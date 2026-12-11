@@ -63,18 +63,18 @@ private:
 
     // Header
     juce::Label titleLabel_;
-    juce::ToggleButton moduleEnableToggle_ { "启用模块" };
+    juce::ToggleButton moduleEnableToggle_ { u8 ("启用模块") };
 
     // 1. Noise Gate panel controls
-    LabeledKnob gateThreshKnob_ { "阈值 Threshold", " dB" };
-    LabeledKnob gateAttackKnob_ { "启动 Attack", " ms" };
-    LabeledKnob gateReleaseKnob_ { "释放 Release", " ms" };
-    LabeledKnob gateHoldKnob_ { "保持 Hold", " ms" };
-    LabeledKnob gateRangeKnob_ { "衰减 Range", " dB" };
+    LabeledKnob gateThreshKnob_ { u8 ("阈值 Threshold"), " dB" };
+    LabeledKnob gateAttackKnob_ { u8 ("启动 Attack"), " ms" };
+    LabeledKnob gateReleaseKnob_ { u8 ("释放 Release"), " ms" };
+    LabeledKnob gateHoldKnob_ { u8 ("保持 Hold"), " ms" };
+    LabeledKnob gateRangeKnob_ { u8 ("衰减 Range"), " dB" };
 
     // 2. EQ panel controls
     EqCurveDisplay eqCurve_;
-    LabeledKnob eqHpfKnob_ { "高通 HPF", " Hz" };
+    LabeledKnob eqHpfKnob_ { u8 ("高通 HPF"), " Hz" };
     struct EqBandControls
     {
         juce::Label label;
@@ -83,9 +83,9 @@ private:
         LabeledKnob qKnob;
 
         explicit EqBandControls (const juce::String& name)
-            : freqKnob ("频率", " Hz"),
-              gainKnob ("增益", " dB"),
-              qKnob ("Q值", "")
+            : freqKnob (u8 ("频率"), " Hz"),
+              gainKnob (u8 ("增益"), " dB"),
+              qKnob (u8 ("Q值"), "")
         {
             label.setText (name, juce::dontSendNotification);
             label.setFont (VoxRackLookAndFeel::makeFont (11.0f, true));
@@ -96,30 +96,30 @@ private:
     std::array<std::unique_ptr<EqBandControls>, 4> eqBands_;
 
     // 3. Compressor panel controls
-    LabeledKnob compThreshKnob_ { "阈值 Threshold", " dB" };
-    LabeledKnob compRatioKnob_ { "压缩比 Ratio", " :1" };
-    LabeledKnob compAttackKnob_ { "启动 Attack", " ms" };
-    LabeledKnob compReleaseKnob_ { "释放 Release", " ms" };
-    LabeledKnob compMakeupKnob_ { "补偿 Makeup", " dB" };
+    LabeledKnob compThreshKnob_ { u8 ("阈值 Threshold"), " dB" };
+    LabeledKnob compRatioKnob_ { u8 ("压缩比 Ratio"), " :1" };
+    LabeledKnob compAttackKnob_ { u8 ("启动 Attack"), " ms" };
+    LabeledKnob compReleaseKnob_ { u8 ("释放 Release"), " ms" };
+    LabeledKnob compMakeupKnob_ { u8 ("补偿 Makeup"), " dB" };
     GainReductionMeterComponent compGrMeter_ { "COMP GR" };
 
     // 4. De-Esser panel controls
-    LabeledKnob deEsserFreqKnob_ { "中心频率 Freq", " Hz" };
-    LabeledKnob deEsserThreshKnob_ { "阈值 Threshold", " dB" };
-    LabeledKnob deEsserMaxRedKnob_ { "最大衰减 Max", " dB" };
+    LabeledKnob deEsserFreqKnob_ { u8 ("中心频率 Freq"), " Hz" };
+    LabeledKnob deEsserThreshKnob_ { u8 ("阈值 Threshold"), " dB" };
+    LabeledKnob deEsserMaxRedKnob_ { u8 ("最大衰减 Max"), " dB" };
 
     // 5. FX Bus (Reverb / Delay) panel controls
-    juce::ToggleButton fxReverbToggle_ { "混响 (Reverb)" };
-    LabeledKnob fxRevRoomKnob_ { "空间 Room", "" };
-    LabeledKnob fxRevDampKnob_ { "阻尼 Damp", "" };
-    LabeledKnob fxRevPreDelayKnob_ { "预延迟 Pre", " ms" };
-    LabeledKnob fxRevWetKnob_ { "干湿 Wet", "" };
+    juce::ToggleButton fxReverbToggle_ { u8 ("混响 (Reverb)") };
+    LabeledKnob fxRevRoomKnob_ { u8 ("空间 Room"), "" };
+    LabeledKnob fxRevDampKnob_ { u8 ("阻尼 Damp"), "" };
+    LabeledKnob fxRevPreDelayKnob_ { u8 ("预延迟 Pre"), " ms" };
+    LabeledKnob fxRevWetKnob_ { u8 ("干湿 Wet"), "" };
 
-    juce::ToggleButton fxDelayToggle_ { "延迟 (Delay)" };
-    LabeledKnob fxDlyTimeKnob_ { "时间 Time", " ms" };
-    LabeledKnob fxDlyFeedbackKnob_ { "反馈 Fbk", "" };
-    LabeledKnob fxDlyLowPassKnob_ { "低通 LPF", " Hz" };
-    LabeledKnob fxDlyWetKnob_ { "干湿 Wet", "" };
+    juce::ToggleButton fxDelayToggle_ { u8 ("延迟 (Delay)") };
+    LabeledKnob fxDlyTimeKnob_ { u8 ("时间 Time"), " ms" };
+    LabeledKnob fxDlyFeedbackKnob_ { u8 ("反馈 Fbk"), "" };
+    LabeledKnob fxDlyLowPassKnob_ { u8 ("低通 LPF"), " Hz" };
+    LabeledKnob fxDlyWetKnob_ { u8 ("干湿 Wet"), "" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (EffectInspectorComponent)
 };

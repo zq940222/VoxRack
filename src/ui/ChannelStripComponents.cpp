@@ -161,7 +161,7 @@ void MicChannelStrip::PluginSlotRow::paint (juce::Graphics& g)
     {
         g.setColour (theme::kTextMuted);
         g.setFont (VoxRackLookAndFeel::makeFont (11.0f, false));
-        g.drawFittedText ("+ 插件槽 " + juce::String (slotIndex_ + 1),
+        g.drawFittedText (u8 ("+ 插件槽 ") + juce::String (slotIndex_ + 1),
                           getLocalBounds().reduced (6, 0),
                           juce::Justification::centred, 1);
     }
@@ -204,7 +204,7 @@ void MicChannelStrip::PluginSlotRow::mouseUp (const juce::MouseEvent& e)
 MicChannelStrip::MicChannelStrip (VoxRackEngine& engine, PluginManager& pluginManager)
     : engine_ (engine), pluginManager_ (pluginManager)
 {
-    configureStripHeader (headerLabel_, "人声通道 (MIC)", theme::kAccentCyan);
+    configureStripHeader (headerLabel_, u8 ("人声通道 (MIC)"), theme::kAccentCyan);
     addAndMakeVisible (headerLabel_);
 
     inputGainKnob_.setRange (-24.0, 24.0, 0.1);
@@ -224,12 +224,12 @@ MicChannelStrip::MicChannelStrip (VoxRackEngine& engine, PluginManager& pluginMa
     };
     addAndMakeVisible (monoToStereoToggle_);
 
-    builtInSectionLabel_.setText ("内置效果链", juce::dontSendNotification);
+    builtInSectionLabel_.setText (u8 ("内置效果链"), juce::dontSendNotification);
     builtInSectionLabel_.setFont (VoxRackLookAndFeel::makeFont (11.0f, true));
     builtInSectionLabel_.setColour (juce::Label::textColourId, theme::kTextSecondary);
     addAndMakeVisible (builtInSectionLabel_);
 
-    const std::array<juce::String, 4> modTitles { "噪声门", "EQ 均衡", "压缩器", "去齿音" };
+    const std::array<juce::String, 4> modTitles { u8 ("噪声门"), u8 ("EQ 均衡"), u8 ("压缩器"), u8 ("去齿音") };
     const std::array<InspectorTarget, 4> modTargets {
         InspectorTarget::NoiseGate,
         InspectorTarget::VocalEq,
@@ -261,7 +261,7 @@ MicChannelStrip::MicChannelStrip (VoxRackEngine& engine, PluginManager& pluginMa
         moduleRows_[i] = std::move (row);
     }
 
-    pluginSectionLabel_.setText ("VST3 / AU 插件槽", juce::dontSendNotification);
+    pluginSectionLabel_.setText (u8 ("VST3 / AU 插件槽"), juce::dontSendNotification);
     pluginSectionLabel_.setFont (VoxRackLookAndFeel::makeFont (11.0f, true));
     pluginSectionLabel_.setColour (juce::Label::textColourId, theme::kTextSecondary);
     addAndMakeVisible (pluginSectionLabel_);
@@ -272,9 +272,19 @@ MicChannelStrip::MicChannelStrip (VoxRackEngine& engine, PluginManager& pluginMa
         slotRow->onLeftClick = [this, i]
         {
             if (engine_.getPluginRack().isSlotOccupied (i))
+            {
                 engine_.getPluginRack().openEditorWindow (i);
+            }
             else
+            {
+                if (engine_.getRecorder().isRecording())
+                {
+                    if (onStatusMessage)
+                        onStatusMessage (u8 ("录音进行中，无法插入或更改第三方插件，请先停止录音。"), true);
+                    return;
+                }
                 showAddPluginMenu (i);
+            }
         };
         slotRow->onRightClick = [this, i]
         {
@@ -282,7 +292,15 @@ MicChannelStrip::MicChannelStrip (VoxRackEngine& engine, PluginManager& pluginMa
         };
         slotRow->onToggleBypass = [this, i] (bool bypassed)
         {
+            if (engine_.getRecorder().isRecording())
+            {
+                refreshPluginSlots();
+                if (onStatusMessage)
+                    onStatusMessage (u8 ("录音进行中，无法更改第三方插件旁通状态，请先停止录音。"), true);
+                return;
+            }
             engine_.getPluginRack().setSlotBypassed (i, bypassed);
+            refreshPluginSlots();
         };
         addAndMakeVisible (*slotRow);
         pluginSlotRows_[static_cast<size_t> (i)] = std::move (slotRow);
@@ -343,6 +361,13 @@ MicChannelStrip::MicChannelStrip (VoxRackEngine& engine, PluginManager& pluginMa
 
 void MicChannelStrip::showAddPluginMenu (int slotIndex)
 {
+    if (engine_.getRecorder().isRecording())
+    {
+        if (onStatusMessage)
+            onStatusMessage (u8 ("录音进行中，无法插入或更改第三方插件，请先停止录音。"), true);
+        return;
+    }
+
     juce::PopupMenu menu;
     const auto types = pluginManager_.getKnownPlugins().getTypes();
     std::vector<juce::PluginDescription> effectTypes;
@@ -360,11 +385,11 @@ void MicChannelStrip::showAddPluginMenu (int slotIndex)
     }
 
     if (effectTypes.empty())
-        menu.addItem (-1, "(暂无已扫描效果器插件)", false);
+        menu.addItem (-1, u8 ("(暂无已扫描效果器插件)"), false);
 
     menu.addSeparator();
     constexpr int kScanItemId = 10000;
-    menu.addItem (kScanItemId, "扫描/管理插件...");
+    menu.addItem (kScanItemId, u8 ("扫描/管理插件..."));
 
     juce::Component::SafePointer<MicChannelStrip> safeThis (this);
     menu.showMenuAsync (juce::PopupMenu::Options(),
@@ -379,18 +404,28 @@ void MicChannelStrip::showAddPluginMenu (int slotIndex)
             return;
         }
         if (chosenId >= 1 && chosenId <= static_cast<int> (capturedEffects.size()))
+        {
+            if (safeThis->engine_.getRecorder().isRecording())
+            {
+                if (safeThis->onStatusMessage)
+                    safeThis->onStatusMessage (u8 ("录音进行中，无法插入或更改第三方插件，请先停止录音。"), true);
+                return;
+            }
             safeThis->instantiatePluginAsync (slotIndex, capturedEffects[static_cast<size_t> (chosenId - 1)]);
+        }
     });
 }
 
 void MicChannelStrip::showOccupiedSlotMenu (int slotIndex)
 {
+    const bool isRecording = engine_.getRecorder().isRecording();
+
     juce::PopupMenu menu;
-    menu.addItem (1, "打开插件界面");
+    menu.addItem (1, u8 ("打开插件界面"));
     menu.addSeparator();
-    menu.addItem (2, "上移", slotIndex > 0);
-    menu.addItem (3, "下移", slotIndex < engine_.getPluginRack().getNumSlots() - 1);
-    menu.addItem (4, "移除");
+    menu.addItem (2, u8 ("上移"), ! isRecording && slotIndex > 0);
+    menu.addItem (3, u8 ("下移"), ! isRecording && slotIndex < engine_.getPluginRack().getNumSlots() - 1);
+    menu.addItem (4, u8 ("移除"), ! isRecording);
 
     juce::Component::SafePointer<MicChannelStrip> safeThis (this);
     menu.showMenuAsync (juce::PopupMenu::Options(), [safeThis, slotIndex] (int result)
@@ -399,13 +434,25 @@ void MicChannelStrip::showOccupiedSlotMenu (int slotIndex)
             return;
         auto& rack = safeThis->engine_.getPluginRack();
         if (result == 1)
+        {
             rack.openEditorWindow (slotIndex);
-        else if (result == 2 && slotIndex > 0)
-            rack.moveSlot (slotIndex, slotIndex - 1);
-        else if (result == 3 && slotIndex < rack.getNumSlots() - 1)
-            rack.moveSlot (slotIndex, slotIndex + 1);
-        else if (result == 4)
-            rack.clearSlot (slotIndex);
+        }
+        else if (result == 2 || result == 3 || result == 4)
+        {
+            if (safeThis->engine_.getRecorder().isRecording())
+            {
+                if (safeThis->onStatusMessage)
+                    safeThis->onStatusMessage (u8 ("录音进行中，无法调整或移除第三方插件，请先停止录音。"), true);
+                safeThis->refreshPluginSlots();
+                return;
+            }
+            if (result == 2 && slotIndex > 0)
+                rack.moveSlot (slotIndex, slotIndex - 1);
+            else if (result == 3 && slotIndex < rack.getNumSlots() - 1)
+                rack.moveSlot (slotIndex, slotIndex + 1);
+            else if (result == 4)
+                rack.clearSlot (slotIndex);
+        }
 
         safeThis->refreshPluginSlots();
     });
@@ -413,11 +460,18 @@ void MicChannelStrip::showOccupiedSlotMenu (int slotIndex)
 
 void MicChannelStrip::instantiatePluginAsync (int slotIndex, const juce::PluginDescription& desc)
 {
+    if (engine_.getRecorder().isRecording())
+    {
+        if (onStatusMessage)
+            onStatusMessage (u8 ("录音进行中，无法插入或更改第三方插件，请先停止录音。"), true);
+        return;
+    }
+
     const double sr = engine_.getCurrentSampleRate();
     const int bs = engine_.getCurrentBufferSize();
 
     if (onStatusMessage)
-        onStatusMessage ("正在加载插件: " + desc.name + "...", false);
+        onStatusMessage (u8 ("正在加载插件: ") + desc.name + "...", false);
 
     juce::Component::SafePointer<MicChannelStrip> safeThis (this);
     pluginManager_.getFormatManager().createPluginInstanceAsync (
@@ -427,10 +481,19 @@ void MicChannelStrip::instantiatePluginAsync (int slotIndex, const juce::PluginD
             if (safeThis == nullptr)
                 return;
 
+            if (safeThis->engine_.getRecorder().isRecording())
+            {
+                if (instance != nullptr)
+                    instance->releaseResources();
+                if (safeThis->onStatusMessage)
+                    safeThis->onStatusMessage (u8 ("录音进行中，已取消插入第三方插件: ") + desc.name, true);
+                return;
+            }
+
             if (instance == nullptr)
             {
                 if (safeThis->onStatusMessage)
-                    safeThis->onStatusMessage ("插件加载失败: " + (error.isNotEmpty() ? error : desc.name), true);
+                    safeThis->onStatusMessage (u8 ("插件加载失败: ") + (error.isNotEmpty() ? error : desc.name), true);
                 return;
             }
 
@@ -440,7 +503,7 @@ void MicChannelStrip::instantiatePluginAsync (int slotIndex, const juce::PluginD
                                                                desc.createIdentifierString());
             safeThis->refreshPluginSlots();
             if (safeThis->onStatusMessage)
-                safeThis->onStatusMessage ("已插入插件: " + desc.name, false);
+                safeThis->onStatusMessage (u8 ("已插入插件: ") + desc.name, false);
         });
 }
 
@@ -556,13 +619,13 @@ void MicChannelStrip::resized()
 BgmChannelStrip::BgmChannelStrip (VoxRackEngine& engine)
     : engine_ (engine)
 {
-    configureStripHeader (headerLabel_, "伴奏通道 (BGM)", theme::kSuccessGreen);
+    configureStripHeader (headerLabel_, u8 ("伴奏通道 (BGM)"), theme::kSuccessGreen);
     addAndMakeVisible (headerLabel_);
 
     importButton_.onClick = [this]
     {
         fileChooser_ = std::make_unique<juce::FileChooser> (
-            "选择伴奏音频文件",
+            u8 ("选择伴奏音频文件"),
             juce::File::getSpecialLocation (juce::File::userMusicDirectory),
             "*.wav;*.mp3;*.flac;*.aiff;*.aif;*.m4a;*.ogg");
 
@@ -580,7 +643,7 @@ BgmChannelStrip::BgmChannelStrip (VoxRackEngine& engine)
     };
     addAndMakeVisible (importButton_);
 
-    trackTitleLabel_.setText ("拖拽或导入伴奏文件", juce::dontSendNotification);
+    trackTitleLabel_.setText (u8 ("拖拽或导入伴奏文件"), juce::dontSendNotification);
     trackTitleLabel_.setFont (VoxRackLookAndFeel::makeFont (11.5f, false));
     trackTitleLabel_.setColour (juce::Label::textColourId, theme::kTextSecondary);
     trackTitleLabel_.setJustificationType (juce::Justification::centred);
@@ -676,12 +739,12 @@ void BgmChannelStrip::loadAudioFile (const juce::File& file)
                                   juce::dontSendNotification);
         trackTitleLabel_.setColour (juce::Label::textColourId, theme::kTextPrimary);
         if (onStatusMessage)
-            onStatusMessage ("已加载伴奏: " + file.getFileName(), false);
+            onStatusMessage (u8 ("已加载伴奏: ") + file.getFileName(), false);
     }
     else
     {
         if (onStatusMessage)
-            onStatusMessage ("无法加载音频文件: " + file.getFileName(), true);
+            onStatusMessage (u8 ("无法加载音频文件: ") + file.getFileName(), true);
     }
 }
 
@@ -815,7 +878,7 @@ void BgmChannelStrip::resized()
 FxChannelStrip::FxChannelStrip (VoxRackEngine& engine)
     : engine_ (engine)
 {
-    configureStripHeader (headerLabel_, "效果总线 (FX)", juce::Colour (0xffa855f7));
+    configureStripHeader (headerLabel_, u8 ("效果总线 (FX)"), juce::Colour (0xffa855f7));
     addAndMakeVisible (headerLabel_);
 
     reverbEnableToggle_.onClick = [this]
@@ -984,7 +1047,7 @@ void FxChannelStrip::resized()
 MasterChannelStrip::MasterChannelStrip (VoxRackEngine& engine)
     : engine_ (engine)
 {
-    configureStripHeader (headerLabel_, "主输出 (MASTER)", theme::kWarningAmber);
+    configureStripHeader (headerLabel_, u8 ("主输出 (MASTER)"), theme::kWarningAmber);
     addAndMakeVisible (headerLabel_);
 
     limiterToggle_.onClick = [this]
@@ -1031,8 +1094,8 @@ MasterChannelStrip::MasterChannelStrip (VoxRackEngine& engine)
         addAndMakeVisible (lbl);
     };
 
-    initMeterLabel (monitorMeterTitle_, "监听", theme::kTextSecondary);
-    initMeterLabel (streamMeterTitle_, "直播", theme::kTextSecondary);
+    initMeterLabel (monitorMeterTitle_, u8 ("监听"), theme::kTextSecondary);
+    initMeterLabel (streamMeterTitle_, u8 ("直播"), theme::kTextSecondary);
     initMeterLabel (monitorPeakLabel_, "-inf dBFS", theme::kTextMuted);
     initMeterLabel (streamPeakLabel_, "-inf dBFS", theme::kTextMuted);
 

@@ -11,6 +11,7 @@
 #include "ui/TopBarComponent.h"
 #include "ui/VoxRackLookAndFeel.h"
 
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -47,8 +48,8 @@ private:
     juce::File storageDir_;
     juce::File recordingDir_;
 
-    VoxRackEngine engine_;
     PluginManager pluginManager_;
+    VoxRackEngine engine_;
     SceneManager sceneManager_;
 
     std::vector<ScenePreset> factoryPresets_;
@@ -62,6 +63,8 @@ private:
     EffectInspectorComponent inspector_;
 
     std::unique_ptr<SettingsDialogWindow> settingsWindow_;
+    bool settingsClosePending_ = false;
+    uint64_t settingsCloseGeneration_ = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };

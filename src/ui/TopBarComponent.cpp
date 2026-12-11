@@ -96,7 +96,7 @@ void TopBarComponent::setScenes (const std::vector<ScenePreset>& factoryPresets,
             btn->onRightClick = [this, id]
             {
                 juce::PopupMenu menu;
-                menu.addItem (1, "删除此用户场景");
+                menu.addItem (1, u8 ("删除此用户场景"));
                 juce::Component::SafePointer<TopBarComponent> safeThis (this);
                 menu.showMenuAsync (juce::PopupMenu::Options(), [safeThis, id] (int result)
                 {
@@ -146,14 +146,14 @@ void TopBarComponent::setRecordingState (bool isRecording, double recordedSecond
         isRecording_ = isRecording;
         if (isRecording_)
         {
-            recordButton_.setButtonText ("■ 停止");
+            recordButton_.setButtonText (u8 ("■ 停止"));
             recordButton_.setColour (juce::TextButton::buttonColourId, theme::kRecordCrimson);
             recordButton_.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
             recordTimerLabel_.setColour (juce::Label::textColourId, theme::kRecordCrimson);
         }
         else
         {
-            recordButton_.setButtonText ("● 录音");
+            recordButton_.setButtonText (u8 ("● 录音"));
             recordButton_.setColour (juce::TextButton::buttonColourId, theme::kPanelElevated);
             recordButton_.setColour (juce::TextButton::textColourOffId, theme::kRecordCrimson);
             recordTimerLabel_.setColour (juce::Label::textColourId, theme::kTextSecondary);
@@ -171,7 +171,7 @@ void TopBarComponent::setMonitorEnabled (bool enabled)
 {
     monitorEnabled_ = enabled;
     monitorToggleButton_.setToggleState (enabled, juce::dontSendNotification);
-    monitorToggleButton_.setButtonText (enabled ? "耳返: 开" : "耳返: 关");
+    monitorToggleButton_.setButtonText (enabled ? u8 ("耳返: 开") : u8 ("耳返: 关"));
     if (enabled)
     {
         monitorToggleButton_.setColour (juce::TextButton::buttonColourId, theme::kAccentCyan);

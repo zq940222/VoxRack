@@ -97,8 +97,8 @@ private:
     PluginManager& pluginManager_;
 
     juce::Label headerLabel_;
-    LabeledKnob inputGainKnob_ { "输入增益", " dB" };
-    juce::ToggleButton monoToStereoToggle_ { "单转双" };
+    LabeledKnob inputGainKnob_ { u8 ("输入增益"), " dB" };
+    juce::ToggleButton monoToStereoToggle_ { u8 ("单转双") };
 
     juce::Label builtInSectionLabel_;
     std::array<std::unique_ptr<BuiltInModuleRow>, 4> moduleRows_;
@@ -106,8 +106,8 @@ private:
     juce::Label pluginSectionLabel_;
     std::array<std::unique_ptr<PluginSlotRow>, 4> pluginSlotRows_;
 
-    LabeledKnob reverbSendKnob_ { "混响发送", " dB" };
-    LabeledKnob delaySendKnob_ { "延迟发送", " dB" };
+    LabeledKnob reverbSendKnob_ { u8 ("混响发送"), " dB" };
+    LabeledKnob delaySendKnob_ { u8 ("延迟发送"), " dB" };
 
     juce::Slider fader_;
     PeakMeterComponent meter_;
@@ -151,20 +151,20 @@ private:
     bool isDraggingSeek_ = false;
 
     juce::Label headerLabel_;
-    juce::TextButton importButton_ { "+ 导入伴奏" };
+    juce::TextButton importButton_ { u8 ("+ 导入伴奏") };
     juce::Label trackTitleLabel_;
     juce::Label timeLabel_;
 
-    juce::TextButton playButton_ { "▶" };
-    juce::TextButton pauseButton_ { "⏸" };
-    juce::TextButton stopButton_ { "■" };
-    juce::TextButton loopButton_ { "循环" };
+    juce::TextButton playButton_ { u8 ("▶") };
+    juce::TextButton pauseButton_ { u8 ("⏸") };
+    juce::TextButton stopButton_ { u8 ("■") };
+    juce::TextButton loopButton_ { u8 ("循环") };
     juce::Slider seekSlider_;
 
-    juce::ToggleButton duckerToggle_ { "说话闪避" };
-    LabeledKnob duckerDepthKnob_ { "闪避深度", " dB" };
-    LabeledKnob duckerThresholdKnob_ { "触发阈值", " dB" };
-    GainReductionMeterComponent duckGrMeter_ { "闪避" };
+    juce::ToggleButton duckerToggle_ { u8 ("说话闪避") };
+    LabeledKnob duckerDepthKnob_ { u8 ("闪避深度"), " dB" };
+    LabeledKnob duckerThresholdKnob_ { u8 ("触发阈值"), " dB" };
+    GainReductionMeterComponent duckGrMeter_ { u8 ("闪避") };
 
     juce::Slider fader_;
     PeakMeterComponent meter_;
@@ -197,15 +197,15 @@ private:
     bool fxInspected_ = false;
 
     juce::Label headerLabel_;
-    juce::ToggleButton reverbEnableToggle_ { "混响 (Reverb)" };
-    LabeledKnob reverbRoomKnob_ { "空间", "" };
-    LabeledKnob reverbWetKnob_ { "混响干湿", "" };
+    juce::ToggleButton reverbEnableToggle_ { u8 ("混响 (Reverb)") };
+    LabeledKnob reverbRoomKnob_ { u8 ("空间"), "" };
+    LabeledKnob reverbWetKnob_ { u8 ("混响干湿"), "" };
 
-    juce::ToggleButton delayEnableToggle_ { "延迟 (Delay)" };
-    LabeledKnob delayTimeKnob_ { "时间", " ms" };
-    LabeledKnob delayWetKnob_ { "延迟干湿", "" };
+    juce::ToggleButton delayEnableToggle_ { u8 ("延迟 (Delay)") };
+    LabeledKnob delayTimeKnob_ { u8 ("时间"), " ms" };
+    LabeledKnob delayWetKnob_ { u8 ("延迟干湿"), "" };
 
-    juce::TextButton inspectFxButton_ { "展开混响/延迟详情" };
+    juce::TextButton inspectFxButton_ { u8 ("展开混响/延迟详情") };
 
     juce::Slider fader_;
     PeakMeterComponent meter_;
@@ -235,11 +235,11 @@ private:
     VoxRackEngine& engine_;
 
     juce::Label headerLabel_;
-    juce::ToggleButton limiterToggle_ { "主限幅器" };
-    LabeledKnob limiterCeilingKnob_ { "上限 Ceiling", " dB" };
+    juce::ToggleButton limiterToggle_ { u8 ("主限幅器") };
+    LabeledKnob limiterCeilingKnob_ { u8 ("上限 Ceiling"), " dB" };
 
-    LabeledKnob monitorVolKnob_ { "监听 (Monitor)", " dB" };
-    LabeledKnob streamVolKnob_ { "直播 (Stream)", " dB" };
+    LabeledKnob monitorVolKnob_ { u8 ("监听 (Monitor)"), " dB" };
+    LabeledKnob streamVolKnob_ { u8 ("直播 (Stream)"), " dB" };
 
     juce::Label monitorMeterTitle_;
     juce::Label streamMeterTitle_;

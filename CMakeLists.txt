@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.22)
 
+if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS deployment version")
+endif()
+
 project(VoxRack VERSION 0.1.0)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -76,6 +80,11 @@ if(WIN32 AND NOT VOXRACK_ASIO_SDK_DIR STREQUAL "")
     )
 endif()
 
+target_compile_options(VoxRackCore
+    PUBLIC
+        $<$<CXX_COMPILER_ID:MSVC>:/utf-8>
+)
+
 target_link_libraries(VoxRackCore
     PUBLIC
         juce::juce_audio_basics
@@ -86,7 +95,18 @@ target_link_libraries(VoxRackCore
         juce::juce_dsp
         juce::juce_data_structures
         juce::juce_events
+    PRIVATE
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags
 )
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set_source_files_properties(
+        "${juce_SOURCE_DIR}/modules/juce_audio_processors_headless/juce_audio_processors_headless.mm"
+        "${juce_SOURCE_DIR}/modules/juce_audio_processors_headless/juce_audio_processors_headless.cpp"
+        PROPERTIES COMPILE_OPTIONS "-Wno-deprecated-declarations"
+    )
+endif()
 
 # ------------------------------------------------------------------------------
 # VoxRack (GUI application)

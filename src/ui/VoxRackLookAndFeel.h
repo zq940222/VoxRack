@@ -4,6 +4,11 @@
 
 namespace voxrack {
 
+inline juce::String u8 (const char* utf8Text)
+{
+    return juce::String::fromUTF8 (utf8Text);
+}
+
 namespace theme {
 inline const juce::Colour kBackground     { 0xff15171c };
 inline const juce::Colour kPanelSurface   { 0xff1e2128 };

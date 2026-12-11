@@ -4,6 +4,7 @@
 
 #include "audio/MultiStemRecorder.h"
 #include "state/SceneManager.h"
+#include "ui/VoxRackLookAndFeel.h"
 
 #include <functional>
 #include <memory>
@@ -74,17 +75,17 @@ private:
     juce::Label statusLabel_;
 
     std::vector<std::unique_ptr<ScenePillButton>> sceneButtons_;
-    juce::TextButton saveSceneButton_ { "+ 保存场景" };
+    juce::TextButton saveSceneButton_ { u8 ("+ 保存场景") };
 
-    juce::TextButton recordButton_ { "● 录音" };
+    juce::TextButton recordButton_ { u8 ("● 录音") };
     juce::Label recordTimerLabel_;
-    juce::ToggleButton dryStemToggle_ { "干声" };
-    juce::ToggleButton wetStemToggle_ { "湿声" };
-    juce::ToggleButton mixStemToggle_ { "混音" };
-    juce::TextButton openDirButton_ { "打开目录" };
+    juce::ToggleButton dryStemToggle_ { u8 ("干声") };
+    juce::ToggleButton wetStemToggle_ { u8 ("湿声") };
+    juce::ToggleButton mixStemToggle_ { u8 ("混音") };
+    juce::TextButton openDirButton_ { u8 ("打开目录") };
 
-    juce::TextButton monitorToggleButton_ { "耳返: 开" };
-    juce::TextButton settingsButton_ { "⚙ 设置" };
+    juce::TextButton monitorToggleButton_ { u8 ("耳返: 开") };
+    juce::TextButton settingsButton_ { u8 ("⚙ 设置") };
 
     bool isRecording_ = false;
     bool monitorEnabled_ = true;
