@@ -23,6 +23,8 @@ FetchContent_MakeAvailable(JUCE)
 add_library(VoxRackCore STATIC
     src/VoxRackVersion.h
     src/VoxRackVersion.cpp
+    src/audio/DriftCompensatedFifo.h
+    src/audio/DriftCompensatedFifo.cpp
     src/dsp/VocalDspParams.h
     src/dsp/VocalChannelDsp.h
     src/dsp/VocalChannelDsp.cpp
@@ -113,6 +115,7 @@ target_sources(VoxRackTests
         tests/TestMain.cpp
         tests/VocalDspTests.cpp
         tests/FxAndDuckerTests.cpp
+        tests/DriftFifoTests.cpp
 )
 
 target_link_libraries(VoxRackTests
