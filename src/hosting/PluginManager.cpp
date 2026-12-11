@@ -50,6 +50,8 @@ juce::File PluginManager::getDeadMansPedalFile (const juce::File& storageDir) co
 
 void PluginManager::loadState (const juce::File& storageDir)
 {
+    stopActiveScan();
+
     const juce::ScopedLock lock (stateMutex_);
     storageDir_ = storageDir;
 
@@ -81,7 +83,14 @@ void PluginManager::loadState (const juce::File& storageDir)
 
 void PluginManager::saveState (const juce::File& storageDir)
 {
+    stopActiveScan();
+
     const juce::ScopedLock lock (stateMutex_);
+    saveStateLocked (storageDir);
+}
+
+void PluginManager::saveStateLocked (const juce::File& storageDir)
+{
     storageDir_ = storageDir;
 
     if (! storageDir.exists())
@@ -97,8 +106,14 @@ void PluginManager::saveState (const juce::File& storageDir)
 void PluginManager::stopActiveScan()
 {
     cancelScan_.store (true, std::memory_order_release);
-    if (scanThread_.joinable())
+    if (scanThread_.joinable() && scanThread_.get_id() != std::this_thread::get_id())
         scanThread_.join();
+    scanning_.store (false, std::memory_order_release);
+}
+
+bool PluginManager::isScanning() const noexcept
+{
+    return scanning_.load (std::memory_order_acquire);
 }
 
 void PluginManager::scanDefaultAndCustomPaths (const juce::FileSearchPath& customPaths,
@@ -107,6 +122,7 @@ void PluginManager::scanDefaultAndCustomPaths (const juce::FileSearchPath& custo
 {
     stopActiveScan();
     cancelScan_.store (false, std::memory_order_release);
+    scanning_.store (true, std::memory_order_release);
 
     juce::File storageDirCopy;
     {
@@ -163,12 +179,17 @@ void PluginManager::scanDefaultAndCustomPaths (const juce::FileSearchPath& custo
             }
         }
 
-        if (! cancelScan_.load (std::memory_order_acquire))
+        const bool wasCancelled = cancelScan_.load (std::memory_order_acquire);
+        if (! wasCancelled)
         {
-            saveState (storageDirCopy);
-            if (finishedCb)
-                finishedCb();
+            const juce::ScopedLock lock (stateMutex_);
+            saveStateLocked (storageDirCopy);
         }
+
+        scanning_.store (false, std::memory_order_release);
+
+        if (! wasCancelled && finishedCb)
+            finishedCb();
     });
 }
 

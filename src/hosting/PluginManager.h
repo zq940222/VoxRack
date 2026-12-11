@@ -31,11 +31,13 @@ public:
     void scanDefaultAndCustomPaths (const juce::FileSearchPath& customPaths,
                                     std::function<void (const juce::String&)> onProgress,
                                     std::function<void()> onFinished);
+    void stopActiveScan();
+    bool isScanning() const noexcept;
 
     juce::File getDeadMansPedalFile (const juce::File& storageDir) const;
 
 private:
-    void stopActiveScan();
+    void saveStateLocked (const juce::File& storageDir);
 
     juce::AudioPluginFormatManager formatManager_;
     juce::KnownPluginList knownPlugins_;
@@ -43,6 +45,7 @@ private:
     juce::File storageDir_;
 
     std::atomic<bool> cancelScan_ { false };
+    std::atomic<bool> scanning_ { false };
     std::thread scanThread_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginManager)

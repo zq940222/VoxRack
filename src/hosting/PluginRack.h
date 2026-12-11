@@ -81,6 +81,8 @@ private:
         juce::String displayName;
         juce::String identifier;
         bool bypassed = false;
+        bool editorClosePending = false;
+        uint64_t editorCloseGeneration = 0;
     };
 
     struct ActiveSlot

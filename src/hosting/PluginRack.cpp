@@ -286,6 +286,8 @@ void PluginRack::setSlotInstance (int slotIndex,
         auto& slot = slots_[static_cast<size_t> (slotIndex)];
 
         // Detach any open editor window; destroy it outside stateMutex_ before oldInstance
+        slot.editorClosePending = false;
+        ++slot.editorCloseGeneration;
         oldEditorWindow = std::move (slot.editorWindow);
 
         if (instance != nullptr && prepared_)
@@ -320,6 +322,8 @@ void PluginRack::clearSlot (int slotIndex)
         const juce::ScopedLock lock (stateMutex_);
         auto& slot = slots_[static_cast<size_t> (slotIndex)];
 
+        slot.editorClosePending = false;
+        ++slot.editorCloseGeneration;
         oldEditorWindow = std::move (slot.editorWindow);
         oldInstance = std::move (slot.instance);
         slot.displayName.clear();
@@ -439,6 +443,8 @@ void PluginRack::applySnapshots (const std::vector<PluginSlotSnapshot>& snapshot
         for (int i = 0; i < numSlots_; ++i)
         {
             auto& slot = slots_[static_cast<size_t> (i)];
+            slot.editorClosePending = false;
+            ++slot.editorCloseGeneration;
             slot.editorWindow.reset();
             if (slot.instance != nullptr)
                 retiredInstances.push_back (std::move (slot.instance));
@@ -526,6 +532,9 @@ void PluginRack::openEditorWindow (int slotIndex)
 
     if (slot.editorWindow != nullptr)
     {
+        slot.editorClosePending = false;
+        ++slot.editorCloseGeneration;
+        slot.editorWindow->setVisible (true);
         slot.editorWindow->toFront (true);
         return;
     }
@@ -536,18 +545,37 @@ void PluginRack::openEditorWindow (int slotIndex)
 
     const juce::String title = slot.displayName.isNotEmpty() ? slot.displayName : slot.instance->getName();
     auto* instancePtr = slot.instance.get();
-    auto aliveToken = aliveToken_;
+    const auto alive = aliveToken_;
 
+    slot.editorClosePending = false;
     slot.editorWindow = std::make_unique<EditorWindow> (
         title,
         std::move (editor),
-        [this, aliveToken = std::move (aliveToken), instancePtr]()
+        [this, alive, instancePtr]()
         {
+            if (! alive->load (std::memory_order_acquire))
+                return;
+
+            uint64_t closeGen = 0;
+            {
+                const juce::ScopedLock closeLock (stateMutex_);
+                for (int i = 0; i < numSlots_; ++i)
+                {
+                    auto& s = slots_[static_cast<size_t> (i)];
+                    if (s.instance.get() == instancePtr && s.editorWindow != nullptr)
+                    {
+                        s.editorClosePending = true;
+                        closeGen = ++s.editorCloseGeneration;
+                        break;
+                    }
+                }
+            }
+
             // Defer teardown off the EditorWindow::closeButtonPressed call stack
             // and destroy the window after releasing stateMutex_.
-            juce::MessageManager::callAsync ([this, aliveToken, instancePtr]()
+            juce::MessageManager::callAsync ([this, alive, instancePtr, closeGen]()
             {
-                if (! aliveToken->load (std::memory_order_acquire))
+                if (! alive->load (std::memory_order_acquire))
                     return;
 
                 std::unique_ptr<EditorWindow> windowToDestroy;
@@ -556,8 +584,11 @@ void PluginRack::openEditorWindow (int slotIndex)
                     for (int i = 0; i < numSlots_; ++i)
                     {
                         auto& s = slots_[static_cast<size_t> (i)];
-                        if (s.instance.get() == instancePtr)
+                        if (s.instance.get() == instancePtr
+                            && s.editorClosePending
+                            && s.editorCloseGeneration == closeGen)
                         {
+                            s.editorClosePending = false;
                             windowToDestroy = std::move (s.editorWindow);
                             break;
                         }
@@ -575,9 +606,11 @@ void PluginRack::closeAllEditorWindows()
         const juce::ScopedLock lock (stateMutex_);
         for (int i = 0; i < numSlots_; ++i)
         {
-            auto& w = slots_[static_cast<size_t> (i)].editorWindow;
-            if (w != nullptr)
-                windowsToDestroy.push_back (std::move (w));
+            auto& slot = slots_[static_cast<size_t> (i)];
+            slot.editorClosePending = false;
+            ++slot.editorCloseGeneration;
+            if (slot.editorWindow != nullptr)
+                windowsToDestroy.push_back (std::move (slot.editorWindow));
         }
     }
     windowsToDestroy.clear();

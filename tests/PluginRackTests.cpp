@@ -498,13 +498,15 @@ private:
                     "Dead man's pedal file must be deleted after persisting crash blacklistings");
         }
 
-        // Reload again without calling saveState() to confirm immediate XML persistence
+            // Reload again without calling saveState() to confirm immediate XML persistence
         {
             voxrack::PluginManager afterSecondReload;
             afterSecondReload.loadState (tempDir);
             expect (afterSecondReload.getKnownPlugins().getBlacklistedFiles().contains (
                         "/Library/Audio/Plug-Ins/VST3/HardCrasher.vst3"),
                     "Crash-blacklisted plugin must remain persisted in known_plugins.xml across subsequent reloads");
+            afterSecondReload.stopActiveScan();
+            expect (! afterSecondReload.isScanning());
         }
 
         tempDir.deleteRecursively();
@@ -553,19 +555,38 @@ private:
                           1,
                           "Deferred async teardown must destroy the EditorWindow cleanly");
 
-            // Also verify destroying PluginRack while an async close is pending stays safe
+            // Re-open while a close is pending must cancel pending close and keep window alive
             rack.openEditorWindow (0);
+            editorWin = nullptr;
             for (int i = 0; i < juce::TopLevelWindow::getNumTopLevelWindows(); ++i)
             {
                 if (auto* w = dynamic_cast<juce::DocumentWindow*> (juce::TopLevelWindow::getTopLevelWindow (i)))
                 {
                     if (w->getName() == "EditorPlugin")
                     {
-                        w->closeButtonPressed();
+                        editorWin = w;
                         break;
                     }
                 }
             }
+            expect (editorWin != nullptr);
+            if (editorWin != nullptr)
+            {
+                editorWin->closeButtonPressed();
+                expect (! editorWin->isVisible(), "closeButtonPressed should hide window immediately");
+                rack.openEditorWindow (0);
+                expect (editorWin->isVisible(), "openEditorWindow while pending-close should re-show window");
+            }
+            flushMessageQueue();
+            expectEquals (destroyedCount.load (std::memory_order_acquire),
+                          1,
+                          "Queued callAsync from cancelled close must be a no-op");
+            if (editorWin != nullptr)
+                expect (editorWin->isVisible(), "Re-opened window must stay alive after message queue flush");
+
+            // Also verify destroying PluginRack while an async close is pending stays safe
+            if (editorWin != nullptr)
+                editorWin->closeButtonPressed();
         }
 
         // Pump pending async callback after PluginRack destruction (must be a safe no-op)
