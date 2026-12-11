@@ -4,8 +4,11 @@
 
 #include "audio/BackingTrackPlayer.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <memory>
+#include <thread>
 
 namespace {
 
@@ -69,6 +72,7 @@ public:
         testHotSwapLoadWhilePlaying();
         testMonoToStereoAndResampling();
         testUnpreparedUnloadSeekAndInvalidFile();
+        testConcurrentRenderAndReleaseSafety();
     }
 
 private:
@@ -117,16 +121,23 @@ private:
         }
         expect (playingPeak > 0.1f, "Playing should render non-zero audio");
 
-        // Pausing renders silence and preserves playback position > 0
+        // Pausing preserves position > 0, emits click-free fade-out block, then renders silence
         player.pause();
         expect (! player.isPlaying(), "isPlaying() must be false after pause()");
         expect (player.getPositionSeconds() > 0.0, "pause() should preserve non-zero position");
 
+        // Drain AudioTransportSource's 256-sample fade-out block and verify taper
+        player.renderNextBlock (outBuffer);
+        expect (outBuffer.getMagnitude (0, kBlockSize) > 0.01f,
+                "First block after pause should preserve AudioTransportSource fade-out");
+        expect (std::abs (outBuffer.getSample (0, kBlockSize - 1)) < 0.01f,
+                "Fade-out block should taper near zero at end");
+
         outBuffer.setSample (0, 0, 0.99f); // ensure renderNextBlock clears buffer
         player.renderNextBlock (outBuffer);
-        expectEquals (outBuffer.getMagnitude (0, kBlockSize), 0.0f, "Paused render must be silence");
+        expectEquals (outBuffer.getMagnitude (0, kBlockSize), 0.0f, "Paused render after fade-out must be silence");
 
-        // Resume play renders non-zero again, then stop() resets position and renders silence
+        // Resume play renders non-zero again, then stop() resets position and renders silence after drain
         player.play();
         expect (player.isPlaying(), "isPlaying() must be true after resuming");
         player.renderNextBlock (outBuffer);
@@ -136,8 +147,10 @@ private:
         expect (! player.isPlaying(), "isPlaying() must be false after stop()");
         expectWithinAbsoluteError (player.getPositionSeconds(), 0.0, 1.0e-3);
 
-        player.renderNextBlock (outBuffer);
-        expectEquals (outBuffer.getMagnitude (0, kBlockSize), 0.0f, "Stopped render must be silence");
+        // Drain stop fade-out blocks before asserting silence
+        for (int b = 0; b < 2; ++b)
+            player.renderNextBlock (outBuffer);
+        expectEquals (outBuffer.getMagnitude (0, kBlockSize), 0.0f, "Stopped render after fade-out must be silence");
 
         player.unload();
         player.release();
@@ -324,6 +337,49 @@ private:
         player.renderNextBlock (outBuffer);
         expectEquals (outBuffer.getMagnitude (0, kBlockSize), 0.0f, "Unloaded render must output silence");
 
+        player.release();
+        tempDir.deleteRecursively();
+    }
+
+    void testConcurrentRenderAndReleaseSafety()
+    {
+        beginTest ("Concurrent renderNextBlock and prepare/release/loadFile/unload stay race-free");
+
+        const juce::File tempDir = makeTempDir ("concurrent");
+        const juce::File wavFile = tempDir.getChildFile ("concurrent.wav");
+        expect (writeTestWavFile (wavFile, 48000.0, 2, 0.5, 440.0, 0.5f), "Write WAV for concurrency test");
+
+        voxrack::BackingTrackPlayer player;
+        player.prepare (kDeviceSampleRate, kBlockSize);
+        player.setLooping (true);
+        expect (player.loadFile (wavFile), "Load WAV");
+        player.play();
+
+        std::atomic<bool> keepRunning { true };
+        std::thread audioThread ([&]
+        {
+            juce::AudioBuffer<float> buf (2, kBlockSize);
+            while (keepRunning.load (std::memory_order_acquire))
+                player.renderNextBlock (buf);
+        });
+
+        for (int iter = 0; iter < 5; ++iter)
+        {
+            juce::Thread::sleep (5);
+            player.release();
+            player.prepare (kDeviceSampleRate, kBlockSize);
+            player.play();
+            juce::Thread::sleep (5);
+            player.unload();
+            expect (player.loadFile (wavFile), "Reload WAV");
+            player.play();
+        }
+
+        keepRunning.store (false, std::memory_order_release);
+        audioThread.join();
+
+        player.stop();
+        player.unload();
         player.release();
         tempDir.deleteRecursively();
     }

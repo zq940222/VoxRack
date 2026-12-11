@@ -58,6 +58,7 @@ private:
     std::atomic<bool> prepared_ { false };
     std::atomic<bool> hasTrack_ { false };
     std::atomic<bool> looping_ { false };
+    std::atomic<int> inFlightRenders_ { 0 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BackingTrackPlayer)
 };

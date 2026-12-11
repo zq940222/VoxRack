@@ -1,5 +1,7 @@
 #include "audio/BackingTrackPlayer.h"
 
+#include <thread>
+
 namespace voxrack {
 
 BackingTrackPlayer::BackingTrackPlayer()
@@ -19,6 +21,10 @@ void BackingTrackPlayer::prepare (double sampleRate, int maxBlockSize)
 {
     const juce::ScopedLock lock (stateMutex_);
 
+    prepared_.store (false, std::memory_order_seq_cst);
+    while (inFlightRenders_.load (std::memory_order_seq_cst) > 0)
+        std::this_thread::yield();
+
     const double validSampleRate = (sampleRate > 0.0) ? sampleRate : 48000.0;
     const int validBlockSize = juce::jmax (1, maxBlockSize);
 
@@ -30,7 +36,11 @@ void BackingTrackPlayer::release()
 {
     const juce::ScopedLock lock (stateMutex_);
 
-    prepared_.store (false, std::memory_order_release);
+    prepared_.store (false, std::memory_order_seq_cst);
+    while (inFlightRenders_.load (std::memory_order_seq_cst) > 0)
+        std::this_thread::yield();
+
+    transportSource_.stop();
     transportSource_.releaseResources();
 }
 
@@ -75,7 +85,10 @@ void BackingTrackPlayer::unload()
 
 void BackingTrackPlayer::detachSourceLocked()
 {
-    hasTrack_.store (false, std::memory_order_release);
+    hasTrack_.store (false, std::memory_order_seq_cst);
+    while (inFlightRenders_.load (std::memory_order_seq_cst) > 0)
+        std::this_thread::yield();
+
     transportSource_.setSource (nullptr);
     readerSource_.reset();
     currentTrackName_.clear();
@@ -176,15 +189,22 @@ void BackingTrackPlayer::renderNextBlock (juce::AudioBuffer<float>& outBuffer)
         return;
     }
 
-    const bool wasPlaying = transportSource_.isPlaying();
+    inFlightRenders_.fetch_add (1, std::memory_order_seq_cst);
+
+    if (! prepared_.load (std::memory_order_seq_cst)
+        || ! hasTrack_.load (std::memory_order_seq_cst))
+    {
+        inFlightRenders_.fetch_sub (1, std::memory_order_release);
+        outBuffer.clear();
+        return;
+    }
+
     outBuffer.clear();
 
     juce::AudioSourceChannelInfo info (&outBuffer, 0, numSamples);
     transportSource_.getNextAudioBlock (info);
 
-    // Clear AudioTransportSource's internal stop fade-out tail if already paused/stopped.
-    if (! wasPlaying)
-        outBuffer.clear();
+    inFlightRenders_.fetch_sub (1, std::memory_order_release);
 }
 
 } // namespace voxrack
