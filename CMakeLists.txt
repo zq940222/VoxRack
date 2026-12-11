@@ -28,6 +28,10 @@ add_library(VoxRackCore STATIC
     src/dsp/VocalChannelDsp.cpp
     src/dsp/MasterLimiter.h
     src/dsp/MasterLimiter.cpp
+    src/dsp/VocalFxBus.h
+    src/dsp/VocalFxBus.cpp
+    src/dsp/AutoDucker.h
+    src/dsp/AutoDucker.cpp
 )
 
 target_include_directories(VoxRackCore
@@ -108,6 +112,7 @@ target_sources(VoxRackTests
     PRIVATE
         tests/TestMain.cpp
         tests/VocalDspTests.cpp
+        tests/FxAndDuckerTests.cpp
 )
 
 target_link_libraries(VoxRackTests
