@@ -370,6 +370,61 @@ public:
                         "Expected 1-ch limited output to remain audible");
             }
         }
+
+        beginTest ("Compressor makeupGain uses 20 ms smoothing without step jumps");
+        {
+            voxrack::VocalChannelDsp dsp;
+            dsp.prepare (kDefaultSampleRate, kDefaultBlockSize, kDefaultChannels);
+
+            voxrack::VocalChainParams params {};
+            params.comp.enabled = true;
+            params.comp.thresholdDb = 0.0f; // 0.25f input stays below threshold (0 dB GR)
+            params.comp.ratio = 4.0f;
+            params.comp.attackMs = 5.0f;
+            params.comp.releaseMs = 80.0f;
+            params.comp.makeupDb = 0.0f;
+            dsp.setParams (params);
+
+            juce::AudioBuffer<float> block (kDefaultChannels, kDefaultBlockSize);
+            auto fillConst = [&block] (float val)
+            {
+                for (int ch = 0; ch < block.getNumChannels(); ++ch)
+                    juce::FloatVectorOperations::fill (block.getWritePointer (ch), val, block.getNumSamples());
+            };
+
+            for (int b = 0; b < 6; ++b)
+            {
+                fillConst (0.25f);
+                dsp.process (block);
+            }
+            expectWithinAbsoluteError (block.getSample (0, kDefaultBlockSize - 1), 0.25f, 1.0e-4f);
+
+            params.comp.makeupDb = 12.0f;
+            dsp.setParams (params);
+
+            fillConst (0.25f);
+            dsp.process (block);
+
+            const float* firstData = block.getReadPointer (0);
+            expect (firstData[0] < 0.30f, "First sample after makeupDb change must not step-jump");
+            float prev = 0.25f;
+            float maxStep = 0.0f;
+            for (int i = 0; i < kDefaultBlockSize; ++i)
+            {
+                maxStep = std::max (maxStep, std::abs (firstData[i] - prev));
+                prev = firstData[i];
+            }
+            expect (maxStep < 0.01f, "Makeup gain transition must be smoothed across samples");
+
+            for (int b = 0; b < 6; ++b)
+            {
+                fillConst (0.25f);
+                dsp.process (block);
+            }
+
+            const float expectedTarget = 0.25f * juce::Decibels::decibelsToGain (12.0f);
+            expectWithinAbsoluteError (block.getSample (0, kDefaultBlockSize - 1), expectedTarget, 1.0e-3f);
+        }
     }
 };
 

@@ -16,7 +16,9 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <memory>
+#include <vector>
 
 namespace voxrack {
 
@@ -54,6 +56,8 @@ struct MeterLevels
 class VoxRackEngine : public juce::AudioIODeviceCallback
 {
 public:
+    static constexpr int kMaxPdcSamples = 16384;
+
     VoxRackEngine();
     ~VoxRackEngine() override;
 
@@ -124,13 +128,18 @@ private:
         juce::AudioBuffer<float> monoDiscardScratch_;
     };
 
+    static constexpr size_t kPdcRingSize = 32768; // Power of 2 >= kMaxPdcSamples + 1
+    static constexpr size_t kPdcRingMask = kPdcRingSize - 1;
+
     void prepareInternal (double sampleRate, int blockSize);
     void quiescePrimaryStreamPushes() const noexcept;
+    void disableSecondaryStreamOutputLocked();
     bool openSecondaryDeviceLocked (const juce::String& deviceTypeName,
                                     const juce::String& outputDeviceName,
                                     double sampleRate,
                                     int bufferSize);
     void pullLatestMixerParams() noexcept;
+    void resetSmoothersFromActiveMixer (double sampleRate) noexcept;
     void processChunk (const float* const* micInputChannelData,
                        int numMicInputChannels,
                        int chunkSamples) noexcept;
@@ -188,8 +197,28 @@ private:
     juce::AudioBuffer<float> fxBusBuf_;
     juce::AudioBuffer<float> vocalWetBuf_;
     juce::AudioBuffer<float> bgmBuf_;
+    juce::AudioBuffer<float> bgmDelayedBuf_;
     juce::AudioBuffer<float> monitorBuf_;
     juce::AudioBuffer<float> streamBuf_;
+
+    std::vector<float> revSendGains_;
+    std::vector<float> dlySendGains_;
+
+    // Pre-allocated stereo BGM PDC delay ring buffer (allocated ONLY in prepareInternal)
+    std::vector<float> bgmPdcRingL_;
+    std::vector<float> bgmPdcRingR_;
+    size_t bgmPdcWritePos_ = 0;
+
+    // 20 ms parameter smoothers (initialized in prepareInternal)
+    juce::SmoothedValue<float> micGainSmoother_;
+    juce::SmoothedValue<float> micFaderSmoother_;
+    juce::SmoothedValue<float> reverbSendSmoother_;
+    juce::SmoothedValue<float> delaySendSmoother_;
+    juce::SmoothedValue<float> fxFaderSmoother_;
+    juce::SmoothedValue<float> bgmFaderSmoother_;
+    juce::SmoothedValue<float> monitorVolSmoother_;
+    juce::SmoothedValue<float> monitorVocalGateSmoother_;
+    juce::SmoothedValue<float> streamVolSmoother_;
 
     // Lock-free atomic metering
     std::atomic<float> micPeakDb_ { -100.0f };

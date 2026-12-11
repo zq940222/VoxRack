@@ -105,6 +105,18 @@ void VocalFxBus::reset()
     delayLpState_ = { 0.0, 0.0 };
     reverbBuffer_.clear();
     delayBuffer_.clear();
+
+    revWetSmoother_.reset (sampleRate_, 0.02);
+    dlyWetSmoother_.reset (sampleRate_, 0.02);
+    delaySamplesSmoother_.reset (sampleRate_, 0.02);
+
+    revWetSmoother_.setCurrentAndTargetValue (activeReverb_.wetLevel);
+    dlyWetSmoother_.setCurrentAndTargetValue (activeDelay_.wetLevel);
+    const float initDelaySamples = std::clamp (
+        activeDelay_.timeMs * 0.001f * static_cast<float> (sampleRate_),
+        1.0f,
+        static_cast<float> (maxDelaySamples_ - 2));
+    delaySamplesSmoother_.setCurrentAndTargetValue (initDelaySamples);
 }
 
 void VocalFxBus::setReverbParams (const ReverbParams& params)
@@ -170,6 +182,38 @@ void VocalFxBus::processSend (const juce::AudioBuffer<float>& vocalInput,
                               float delaySendGain,
                               juce::AudioBuffer<float>& fxOutput)
 {
+    const float revSend = sanitizeGain (reverbSendGain);
+    const float dlySend = sanitizeGain (delaySendGain);
+
+    processSendImpl (vocalInput,
+                     [revSend] (int) noexcept { return revSend; },
+                     [dlySend] (int) noexcept { return dlySend; },
+                     fxOutput);
+}
+
+void VocalFxBus::processSend (const juce::AudioBuffer<float>& vocalInput,
+                              const float* reverbSendGains,
+                              const float* delaySendGains,
+                              juce::AudioBuffer<float>& fxOutput)
+{
+    processSendImpl (vocalInput,
+                     [reverbSendGains] (int idx) noexcept
+                     {
+                         return (reverbSendGains != nullptr) ? sanitizeGain (reverbSendGains[idx]) : 0.0f;
+                     },
+                     [delaySendGains] (int idx) noexcept
+                     {
+                         return (delaySendGains != nullptr) ? sanitizeGain (delaySendGains[idx]) : 0.0f;
+                     },
+                     fxOutput);
+}
+
+template <typename RevGainFn, typename DlyGainFn>
+void VocalFxBus::processSendImpl (const juce::AudioBuffer<float>& vocalInput,
+                                  RevGainFn&& getRevSend,
+                                  DlyGainFn&& getDlySend,
+                                  juce::AudioBuffer<float>& fxOutput)
+{
     juce::ScopedNoDenormals noDenormals;
 
     fxOutput.clear();
@@ -181,14 +225,21 @@ void VocalFxBus::processSend (const juce::AudioBuffer<float>& vocalInput,
     const int inChannels = vocalInput.getNumChannels();
     const int totalSamples = std::min (vocalInput.getNumSamples(), fxOutput.getNumSamples());
 
+    const float targetDelaySamples = std::clamp (
+        activeDelay_.timeMs * 0.001f * static_cast<float> (sampleRate_),
+        1.0f,
+        static_cast<float> (maxDelaySamples_ - 2));
+
     if (outChannels <= 0 || inChannels <= 0 || totalSamples <= 0)
         return;
 
     if (! activeReverb_.enabled && ! activeDelay_.enabled)
+    {
+        revWetSmoother_.setCurrentAndTargetValue (activeReverb_.wetLevel);
+        dlyWetSmoother_.setCurrentAndTargetValue (activeDelay_.wetLevel);
+        delaySamplesSmoother_.setCurrentAndTargetValue (targetDelaySamples);
         return;
-
-    const float revSend = sanitizeGain (reverbSendGain);
-    const float dlySend = sanitizeGain (delaySendGain);
+    }
 
     const float* inLeft = vocalInput.getReadPointer (0);
     const float* inRight = (inChannels >= 2) ? vocalInput.getReadPointer (1) : inLeft;
@@ -197,6 +248,22 @@ void VocalFxBus::processSend (const juce::AudioBuffer<float>& vocalInput,
     {
         applyReverbParams (activeReverb_);
         reverbParamsDirty_ = false;
+        revWetSmoother_.setTargetValue (activeReverb_.wetLevel);
+    }
+    else
+    {
+        revWetSmoother_.setCurrentAndTargetValue (activeReverb_.wetLevel);
+    }
+
+    if (activeDelay_.enabled)
+    {
+        delaySamplesSmoother_.setTargetValue (targetDelaySamples);
+        dlyWetSmoother_.setTargetValue (activeDelay_.wetLevel);
+    }
+    else
+    {
+        delaySamplesSmoother_.setCurrentAndTargetValue (targetDelaySamples);
+        dlyWetSmoother_.setCurrentAndTargetValue (activeDelay_.wetLevel);
     }
 
     const float preDelaySamples = std::clamp (
@@ -204,16 +271,14 @@ void VocalFxBus::processSend (const juce::AudioBuffer<float>& vocalInput,
         0.0f,
         static_cast<float> (maxPreDelaySamples_ - 1));
 
-    const float delaySamples = std::clamp (
-        activeDelay_.timeMs * 0.001f * static_cast<float> (sampleRate_),
-        1.0f,
-        static_cast<float> (maxDelaySamples_ - 2));
-
     const double clampedLpHz = std::clamp (
         static_cast<double> (activeDelay_.lowPassHz),
         static_cast<double> (kMinLowPassHz),
         std::min (static_cast<double> (kMaxLowPassHz), 0.45 * sampleRate_));
     const double lpAlpha = 1.0 - std::exp (-juce::MathConstants<double>::twoPi * clampedLpHz / sampleRate_);
+
+    float* outLeft = fxOutput.getWritePointer (0);
+    float* outRight = (outChannels >= 2) ? fxOutput.getWritePointer (1) : nullptr;
 
     for (int offset = 0; offset < totalSamples; offset += maxBlockSize_)
     {
@@ -227,6 +292,7 @@ void VocalFxBus::processSend (const juce::AudioBuffer<float>& vocalInput,
 
             for (int i = 0; i < chunkSize; ++i)
             {
+                const float revSend = getRevSend (offset + i);
                 const float xL = inLeft[offset + i] * revSend;
                 const float xR = inRight[offset + i] * revSend;
 
@@ -242,19 +308,25 @@ void VocalFxBus::processSend (const juce::AudioBuffer<float>& vocalInput,
             juce::dsp::ProcessContextReplacing<float> revContext (revSubBlock);
             reverb_.process (revContext);
 
-            const float revWet = activeReverb_.wetLevel;
-            if (revWet > 0.0f)
+            if (revWetSmoother_.isSmoothing() || revWetSmoother_.getTargetValue() > 0.0f)
             {
-                if (outChannels >= 2)
+                for (int i = 0; i < chunkSize; ++i)
                 {
-                    fxOutput.addFrom (0, offset, revL, chunkSize, revWet);
-                    fxOutput.addFrom (1, offset, revR, chunkSize, revWet);
+                    const float w = revWetSmoother_.getNextValue();
+                    if (outRight != nullptr)
+                    {
+                        outLeft[offset + i] += revL[i] * w;
+                        outRight[offset + i] += revR[i] * w;
+                    }
+                    else
+                    {
+                        outLeft[offset + i] += 0.5f * (revL[i] + revR[i]) * w;
+                    }
                 }
-                else
-                {
-                    fxOutput.addFrom (0, offset, revL, chunkSize, 0.5f * revWet);
-                    fxOutput.addFrom (0, offset, revR, chunkSize, 0.5f * revWet);
-                }
+            }
+            else
+            {
+                revWetSmoother_.skip (chunkSize);
             }
         }
 
@@ -264,15 +336,18 @@ void VocalFxBus::processSend (const juce::AudioBuffer<float>& vocalInput,
             float* dlyL = delayBuffer_.getWritePointer (0);
             float* dlyR = delayBuffer_.getWritePointer (1);
             const float fb = activeDelay_.feedback;
-            const float dlyWet = activeDelay_.wetLevel;
 
             for (int i = 0; i < chunkSize; ++i)
             {
+                const float dlySend = getDlySend (offset + i);
                 const float inL = inLeft[offset + i] * dlySend;
                 const float inR = inRight[offset + i] * dlySend;
 
-                const float delayedL = delayLine_.popSample (0, delaySamples);
-                const float delayedR = delayLine_.popSample (1, delaySamples);
+                const float currentDelaySamples = delaySamplesSmoother_.getNextValue();
+                const float currentDlyWet = dlyWetSmoother_.getNextValue();
+
+                const float delayedL = delayLine_.popSample (0, currentDelaySamples);
+                const float delayedR = delayLine_.popSample (1, currentDelaySamples);
 
                 delayLpState_[0] += lpAlpha * (static_cast<double> (delayedL) - delayLpState_[0]);
                 delayLpState_[1] += lpAlpha * (static_cast<double> (delayedR) - delayLpState_[1]);
@@ -280,22 +355,19 @@ void VocalFxBus::processSend (const juce::AudioBuffer<float>& vocalInput,
                 delayLine_.pushSample (0, inL + fb * static_cast<float> (delayLpState_[0]));
                 delayLine_.pushSample (1, inR + fb * static_cast<float> (delayLpState_[1]));
 
-                dlyL[i] = delayedL * dlyWet;
-                dlyR[i] = delayedR * dlyWet;
+                dlyL[i] = delayedL * currentDlyWet;
+                dlyR[i] = delayedR * currentDlyWet;
             }
 
-            if (dlyWet > 0.0f)
+            if (outRight != nullptr)
             {
-                if (outChannels >= 2)
-                {
-                    fxOutput.addFrom (0, offset, dlyL, chunkSize);
-                    fxOutput.addFrom (1, offset, dlyR, chunkSize);
-                }
-                else
-                {
-                    fxOutput.addFrom (0, offset, dlyL, chunkSize, 0.5f);
-                    fxOutput.addFrom (0, offset, dlyR, chunkSize, 0.5f);
-                }
+                fxOutput.addFrom (0, offset, dlyL, chunkSize);
+                fxOutput.addFrom (1, offset, dlyR, chunkSize);
+            }
+            else
+            {
+                fxOutput.addFrom (0, offset, dlyL, chunkSize, 0.5f);
+                fxOutput.addFrom (0, offset, dlyR, chunkSize, 0.5f);
             }
         }
     }

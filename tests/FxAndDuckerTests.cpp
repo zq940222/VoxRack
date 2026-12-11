@@ -55,6 +55,7 @@ public:
     {
         testReverbImpulseTail();
         testDelayImpulseEcho();
+        testWetAndDelayTimeSmoothing();
         testAutoDuckerAttenuationAndRecovery();
     }
 
@@ -308,6 +309,62 @@ private:
         expect (recoveredDuckDb >= -0.5f && recoveredDuckDb <= 0.0f,
                 "Expected getCurrentDuckDb() within [-0.5, 0.0] dB after recovery, got "
                 + juce::String (recoveredDuckDb, 2) + " dB");
+    }
+
+    void testWetAndDelayTimeSmoothing()
+    {
+        beginTest ("VocalFxBus 20 ms smoothing ramps dlyWet and delaySamples smoothly without glitches");
+
+        voxrack::VocalFxBus fxBus;
+        fxBus.prepare (kSampleRate, kBlockSize);
+
+        voxrack::ReverbParams rev {};
+        rev.enabled = false;
+        fxBus.setReverbParams (rev);
+
+        voxrack::DelayParams dly {};
+        dly.enabled = true;
+        dly.timeMs = 20.0f;
+        dly.feedback = 0.0f;
+        dly.lowPassHz = 16000.0f;
+        dly.wetLevel = 0.0f;
+        fxBus.setDelayParams (dly);
+
+        juce::AudioBuffer<float> inBlock (2, kBlockSize);
+        juce::AudioBuffer<float> outBlock (2, kBlockSize);
+        for (int ch = 0; ch < 2; ++ch)
+            juce::FloatVectorOperations::fill (inBlock.getWritePointer (ch), 0.5f, kBlockSize);
+
+        // Prime delay line and settle wet=0 (> 30 ms)
+        for (int b = 0; b < 8; ++b)
+            fxBus.processSend (inBlock, 0.0f, 1.0f, outBlock);
+
+        expectLessThan (outBlock.getMagnitude (0, kBlockSize), 1.0e-5f);
+
+        // Ramp wetLevel 0 -> 1 and delay time 20 ms -> 30 ms
+        dly.wetLevel = 1.0f;
+        dly.timeMs = 30.0f;
+        fxBus.setDelayParams (dly);
+
+        fxBus.processSend (inBlock, 0.0f, 1.0f, outBlock);
+        const float* first = outBlock.getReadPointer (0);
+        expectLessThan (first[0], 0.02f);
+
+        float prev = 0.0f;
+        float maxStep = 0.0f;
+        for (int i = 0; i < kBlockSize; ++i)
+        {
+            expect (std::isfinite (first[i]));
+            maxStep = std::max (maxStep, std::abs (first[i] - prev));
+            prev = first[i];
+        }
+        expectLessThan (maxStep, 0.01f);
+
+        // Settle past 20 ms
+        for (int b = 0; b < 8; ++b)
+            fxBus.processSend (inBlock, 0.0f, 1.0f, outBlock);
+
+        expectWithinAbsoluteError (outBlock.getSample (0, kBlockSize - 1), 0.5f, 0.02f);
     }
 };
 

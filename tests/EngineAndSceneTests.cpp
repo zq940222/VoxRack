@@ -1,5 +1,6 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_core/juce_core.h>
 
 #include "audio/VoxRackEngine.h"
@@ -87,6 +88,79 @@ bool writeSineWavFile (const juce::File& file,
     return writer->writeFromAudioSampleBuffer (buf, 0, totalSamples);
 }
 
+bool writeImpulseWavFile (const juce::File& file,
+                           double sampleRate,
+                           int totalSamples,
+                           int impulseSampleIndex,
+                           float impulseAmplitude)
+{
+    juce::WavAudioFormat wavFormat;
+    std::unique_ptr<juce::OutputStream> stream (file.createOutputStream());
+    if (stream == nullptr)
+        return false;
+
+    const auto options = juce::AudioFormatWriterOptions()
+                             .withSampleRate (sampleRate)
+                             .withNumChannels (2)
+                             .withBitsPerSample (24);
+    auto writer = wavFormat.createWriterFor (stream, options);
+    if (writer == nullptr)
+        return false;
+
+    juce::AudioBuffer<float> buf (2, totalSamples);
+    buf.clear();
+    if (impulseSampleIndex >= 0 && impulseSampleIndex < totalSamples)
+    {
+        buf.setSample (0, impulseSampleIndex, impulseAmplitude);
+        buf.setSample (1, impulseSampleIndex, impulseAmplitude);
+    }
+    return writer->writeFromAudioSampleBuffer (buf, 0, totalSamples);
+}
+
+class LatencyStubPlugin final : public juce::AudioPluginInstance
+{
+public:
+    explicit LatencyStubPlugin (int latencySamples)
+        : juce::AudioPluginInstance (BusesProperties()
+                                         .withInput ("Input", juce::AudioChannelSet::stereo(), true)
+                                         .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
+    {
+        setLatencySamples (latencySamples);
+    }
+
+    void fillInPluginDescription (juce::PluginDescription& desc) const override
+    {
+        desc.name = "LatencyStub";
+        desc.descriptiveName = "LatencyStub";
+        desc.pluginFormatName = "Mock";
+        desc.category = "Effect";
+        desc.manufacturerName = "VoxRackTests";
+        desc.version = "1.0.0";
+        desc.fileOrIdentifier = "mock://LatencyStub";
+        desc.uniqueId = 999111;
+        desc.isInstrument = false;
+        desc.numInputChannels = 2;
+        desc.numOutputChannels = 2;
+    }
+
+    const juce::String getName() const override { return "LatencyStub"; }
+    void prepareToPlay (double, int) override {}
+    void releaseResources() override {}
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override {}
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.0; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return "Default"; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+};
+
 class EngineAndSceneTest final : public juce::UnitTest
 {
 public:
@@ -103,6 +177,8 @@ public:
         testFactoryPresetsAndJsonRoundTrip();
         testRecordingActiveSceneGuard();
         testMutedMicDoesNotDuckBgm();
+        testBgmPdcLatencyAlignment();
+        testGainSmoothingEliminatesStepClicks();
         testConcurrentCallbackAndSecondaryToggleSafety();
     }
 
@@ -646,6 +722,188 @@ private:
         tempDir.deleteRecursively();
     }
 
+    void testBgmPdcLatencyAlignment()
+    {
+        beginTest ("BGM PDC aligns streamOut by PluginRack latency (L=256) while keeping monitorOut un-delayed");
+
+        const juce::File tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                       .getChildFile ("voxrack_test_pdc_" + juce::Uuid().toString());
+        expect (tempDir.createDirectory().wasOk());
+        const juce::File bgmFile = tempDir.getChildFile ("bgm_impulse.wav");
+
+        constexpr double sampleRate = 48000.0;
+        constexpr int blockSize = 128;
+        constexpr int expectedLatency = 256;
+        constexpr int wavSamples = 48000;
+        constexpr int impulseIdx = 1024;
+        constexpr float impulseAmp = 0.25f;
+        expect (writeImpulseWavFile (bgmFile, sampleRate, wavSamples, impulseIdx, impulseAmp));
+
+        voxrack::VoxRackEngine engine;
+        engine.prepareForTesting (sampleRate, blockSize);
+        engine.getPluginRack().setSlotInstance (
+            0, std::make_unique<LatencyStubPlugin> (expectedLatency), "LatencyStub", "mock://LatencyStub");
+        expectEquals (engine.getPluginRack().getTotalLatencySamples(), expectedLatency);
+
+        expect (engine.getBackingTrackPlayer().loadFile (bgmFile));
+        engine.getBackingTrackPlayer().setLooping (false);
+
+        voxrack::MixerParams mixer {};
+        mixer.micMute = true;
+        mixer.bgmMute = false;
+        mixer.bgmFaderDb = 0.0f;
+        mixer.fxMute = true;
+        mixer.softwareMonitorEnabled = false;
+        mixer.monitorVolumeDb = 0.0f;
+        mixer.streamVolumeDb = 0.0f;
+        mixer.streamLimiterEnabled = false;
+        engine.setMixerParams (mixer);
+
+        juce::AudioBuffer<float> silentMic (1, blockSize);
+        silentMic.clear();
+        juce::AudioBuffer<float> monitorBlock (2, blockSize);
+        juce::AudioBuffer<float> streamBlock (2, blockSize);
+
+        // Settle 20 ms smoothers before starting BGM playback
+        for (int b = 0; b < 12; ++b)
+            engine.processBlockForTesting (silentMic, monitorBlock, streamBlock);
+
+        engine.getBackingTrackPlayer().play();
+        juce::Thread::sleep (100);
+
+        constexpr int totalBlocks = 24; // 3072 samples > impulseIdx + expectedLatency
+        constexpr int totalSamples = totalBlocks * blockSize;
+        juce::AudioBuffer<float> monitorAll (2, totalSamples);
+        juce::AudioBuffer<float> streamAll (2, totalSamples);
+
+        for (int b = 0; b < totalBlocks; ++b)
+        {
+            engine.processBlockForTesting (silentMic, monitorBlock, streamBlock);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                monitorAll.copyFrom (ch, b * blockSize, monitorBlock, ch, 0, blockSize);
+                streamAll.copyFrom (ch, b * blockSize, streamBlock, ch, 0, blockSize);
+            }
+        }
+
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const float* mon = monitorAll.getReadPointer (ch);
+            const float* str = streamAll.getReadPointer (ch);
+
+            int monPeakIdx = -1;
+            float monPeakVal = 0.0f;
+            int strPeakIdx = -1;
+            float strPeakVal = 0.0f;
+
+            for (int i = 0; i < totalSamples; ++i)
+            {
+                if (std::abs (mon[i]) > monPeakVal)
+                {
+                    monPeakVal = std::abs (mon[i]);
+                    monPeakIdx = i;
+                }
+                if (std::abs (str[i]) > strPeakVal)
+                {
+                    strPeakVal = std::abs (str[i]);
+                    strPeakIdx = i;
+                }
+            }
+
+            expectGreaterThan (monPeakVal, 0.15f);
+            expectGreaterThan (strPeakVal, 0.15f);
+            expectEquals (strPeakIdx - monPeakIdx, expectedLatency);
+            expectLessThan (std::abs (mon[strPeakIdx]), 1.0e-4f);
+            expectLessThan (std::abs (str[monPeakIdx]), 1.0e-4f);
+        }
+
+        engine.getBackingTrackPlayer().unload();
+        tempDir.deleteRecursively();
+    }
+
+    void testGainSmoothingEliminatesStepClicks()
+    {
+        beginTest ("VoxRackEngine 20 ms gain smoothing eliminates step jumps on mute/fader transitions");
+
+        voxrack::VoxRackEngine engine;
+        constexpr double sampleRate = 48000.0;
+        constexpr int blockSize = 256;
+        engine.prepareForTesting (sampleRate, blockSize);
+
+        voxrack::MixerParams mixer {};
+        mixer.micGainDb = 0.0f;
+        mixer.micMonoToStereo = true;
+        mixer.micFaderDb = -60.0f;
+        mixer.micMute = true;
+        mixer.bgmMute = true;
+        mixer.fxMute = true;
+        mixer.softwareMonitorEnabled = true;
+        mixer.monitorVolumeDb = 0.0f;
+        mixer.streamVolumeDb = 0.0f;
+        mixer.streamLimiterEnabled = false;
+        engine.setMixerParams (mixer);
+
+        juce::AudioBuffer<float> micIn (1, blockSize);
+        juce::AudioBuffer<float> monitorOut (2, blockSize);
+        juce::AudioBuffer<float> streamOut (2, blockSize);
+        for (int i = 0; i < blockSize; ++i)
+            micIn.setSample (0, i, 0.5f);
+
+        // Settle initial muted state (> 20 ms)
+        for (int b = 0; b < 6; ++b)
+            engine.processBlockForTesting (micIn, monitorOut, streamOut);
+
+        expectLessThan (streamOut.getMagnitude (0, blockSize), 1.0e-5f);
+
+        // Unmute and bring mic fader to 0 dB
+        mixer.micMute = false;
+        mixer.micFaderDb = 0.0f;
+        engine.setMixerParams (mixer);
+
+        engine.processBlockForTesting (micIn, monitorOut, streamOut);
+        const float* strFirst = streamOut.getReadPointer (0);
+        expectLessThan (strFirst[0], 0.02f);
+
+        float prev = 0.0f;
+        float maxStep = 0.0f;
+        for (int i = 0; i < blockSize; ++i)
+        {
+            maxStep = std::max (maxStep, std::abs (strFirst[i] - prev));
+            prev = strFirst[i];
+        }
+        expectLessThan (maxStep, 0.01f);
+
+        // Run past 20 ms -> streamOut (limiter off) should reach exact 0.5f; monitorOut (limiter active) should be smooth and steady
+        for (int b = 0; b < 6; ++b)
+            engine.processBlockForTesting (micIn, monitorOut, streamOut);
+
+        expectWithinAbsoluteError (streamOut.getSample (0, blockSize - 1), 0.5f, 1.0e-3f);
+        expectGreaterThan (monitorOut.getSample (0, blockSize - 1), 0.4f);
+        expectLessThan (monitorOut.getSample (0, blockSize - 1), 0.7f);
+
+        // Toggle softwareMonitorEnabled off -> monitorOut ramps down smoothly to 0
+        mixer.softwareMonitorEnabled = false;
+        engine.setMixerParams (mixer);
+
+        engine.processBlockForTesting (micIn, monitorOut, streamOut);
+        const float* monFirst = monitorOut.getReadPointer (0);
+        expectGreaterThan (monFirst[0], 0.4f);
+        float prevMon = monFirst[0];
+        float maxMonStep = 0.0f;
+        for (int i = 1; i < blockSize; ++i)
+        {
+            maxMonStep = std::max (maxMonStep, std::abs (monFirst[i] - prevMon));
+            prevMon = monFirst[i];
+        }
+        expectLessThan (maxMonStep, 0.01f);
+
+        for (int b = 0; b < 6; ++b)
+            engine.processBlockForTesting (micIn, monitorOut, streamOut);
+
+        expectLessThan (monitorOut.getMagnitude (0, blockSize), 1.0e-5f);
+        expectWithinAbsoluteError (streamOut.getSample (0, blockSize - 1), 0.5f, 1.0e-3f);
+    }
+
     void testConcurrentCallbackAndSecondaryToggleSafety()
     {
         beginTest ("Concurrent audio callbacks, secondary output toggles, and re-prepare stay safe");
@@ -698,6 +956,22 @@ private:
             voxrack::MixerParams m = engine.getMixerParams();
             m.micMute = (i % 2 == 0);
             engine.setMixerParams (m);
+
+            auto v = engine.getVocalChainParams();
+            v.comp.makeupDb = static_cast<float> (i % 4);
+            engine.setVocalChainParams (v);
+
+            auto r = engine.getReverbParams();
+            r.wetLevel = 0.25f + 0.02f * static_cast<float> (i % 5);
+            engine.setReverbParams (r);
+
+            auto d = engine.getDelayParams();
+            d.timeMs = 150.0f + 10.0f * static_cast<float> (i % 4);
+            engine.setDelayParams (d);
+
+            auto duck = engine.getAutoDuckerParams();
+            duck.depthDb = -10.0f - static_cast<float> (i % 3);
+            engine.setAutoDuckerParams (duck);
 
             // Empty deviceTypeName should fall back safely and return false for a bogus device name
             const bool opened = engine.enableSecondaryStreamOutput ("", "VoxRack_NonExistent_Device_XYZ");

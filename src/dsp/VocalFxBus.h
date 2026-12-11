@@ -43,7 +43,17 @@ public:
                       float delaySendGain,
                       juce::AudioBuffer<float>& fxOutput);
 
+    void processSend (const juce::AudioBuffer<float>& vocalInput,
+                      const float* reverbSendGains,
+                      const float* delaySendGains,
+                      juce::AudioBuffer<float>& fxOutput);
+
 private:
+    template <typename RevGainFn, typename DlyGainFn>
+    void processSendImpl (const juce::AudioBuffer<float>& vocalInput,
+                          RevGainFn&& getRevSend,
+                          DlyGainFn&& getDlySend,
+                          juce::AudioBuffer<float>& fxOutput);
     void pullLatestReverbParams() noexcept;
     void pullLatestDelayParams() noexcept;
     void applyReverbParams (const ReverbParams& params) noexcept;
@@ -82,6 +92,11 @@ private:
     // Stereo Delay path: Lagrange3rd fractional delay + 1-pole feedback low-pass IIR
     juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Lagrange3rd> delayLine_;
     std::array<double, 2> delayLpState_ { 0.0, 0.0 };
+
+    // 20 ms parameter smoothers (avoid zipper noise on wet/delay time changes)
+    juce::SmoothedValue<float> revWetSmoother_;
+    juce::SmoothedValue<float> dlyWetSmoother_;
+    juce::SmoothedValue<float> delaySamplesSmoother_;
 };
 
 } // namespace voxrack

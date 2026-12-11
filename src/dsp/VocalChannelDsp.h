@@ -95,6 +95,7 @@ private:
     // Compressor state
     double compGrDb_ = 0.0;
     std::atomic<float> compressorGainReductionDb_ { 0.0f };
+    juce::SmoothedValue<float> makeupGainSmoother_;
 
     // De-Esser state
     BiquadFilter deEsserSidechainFilter_;

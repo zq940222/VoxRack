@@ -294,6 +294,9 @@ void VocalChannelDsp::reset()
 
     compGrDb_ = 0.0;
     compressorGainReductionDb_.store (0.0f, std::memory_order_relaxed);
+    makeupGainSmoother_.reset (sampleRate_, 0.02);
+    makeupGainSmoother_.setCurrentAndTargetValue (
+        static_cast<float> (dbToLinear (sanitizeFinite (activeParams_.comp.makeupDb, 0.0))));
 
     deEsserSidechainFilter_.reset();
     deEsserEnv_ = 0.0;
@@ -383,6 +386,9 @@ void VocalChannelDsp::process (juce::AudioBuffer<float>& buffer)
     {
         compGrDb_ = 0.0;
         compressorGainReductionDb_.store (0.0f, std::memory_order_relaxed);
+        makeupGainSmoother_.setTargetValue (
+            static_cast<float> (dbToLinear (sanitizeFinite (activeParams_.comp.makeupDb, 0.0))));
+        makeupGainSmoother_.skip (numSamples);
     }
 
     if (activeParams_.deEsser.enabled)
@@ -470,7 +476,7 @@ void VocalChannelDsp::processCompressor (juce::AudioBuffer<float>& buffer, const
     const double slope = 1.0 - (1.0 / ratio);
     const double attackCoeff = calcTimeCoeff (std::max (0.1, static_cast<double> (comp.attackMs)), sampleRate_);
     const double releaseCoeff = calcTimeCoeff (std::max (1.0, static_cast<double> (comp.releaseMs)), sampleRate_);
-    const double makeupGain = dbToLinear (sanitizeFinite (comp.makeupDb, 0.0));
+    makeupGainSmoother_.setTargetValue (static_cast<float> (dbToLinear (sanitizeFinite (comp.makeupDb, 0.0))));
 
     double blockPeakGrDb = 0.0;
 
@@ -488,6 +494,7 @@ void VocalChannelDsp::processCompressor (juce::AudioBuffer<float>& buffer, const
         compGrDb_ += coeff * (targetGrDb - compGrDb_);
         blockPeakGrDb = std::max (blockPeakGrDb, compGrDb_);
 
+        const double makeupGain = static_cast<double> (makeupGainSmoother_.getNextValue());
         const float gainF = static_cast<float> (dbToLinear (-compGrDb_) * makeupGain);
         for (int ch = 0; ch < numChannels; ++ch)
             buffer.setSample (ch, i, buffer.getSample (ch, i) * gainF);
