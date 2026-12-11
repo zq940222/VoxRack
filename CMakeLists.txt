@@ -25,6 +25,8 @@ add_library(VoxRackCore STATIC
     src/VoxRackVersion.cpp
     src/audio/DriftCompensatedFifo.h
     src/audio/DriftCompensatedFifo.cpp
+    src/audio/MultiStemRecorder.h
+    src/audio/MultiStemRecorder.cpp
     src/dsp/VocalDspParams.h
     src/dsp/VocalChannelDsp.h
     src/dsp/VocalChannelDsp.cpp
@@ -116,6 +118,7 @@ target_sources(VoxRackTests
         tests/VocalDspTests.cpp
         tests/FxAndDuckerTests.cpp
         tests/DriftFifoTests.cpp
+        tests/RecorderTests.cpp
 )
 
 target_link_libraries(VoxRackTests
