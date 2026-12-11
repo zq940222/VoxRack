@@ -1,0 +1,662 @@
+#include "ui/EffectInspectorComponent.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace voxrack {
+
+namespace {
+
+struct EqBandFreqRange
+{
+    double minHz;
+    double maxHz;
+};
+
+constexpr std::array<EqBandFreqRange, 4> kEqBandFreqRanges { {
+    { 40.0, 400.0 },
+    { 200.0, 2500.0 },
+    { 1000.0, 8000.0 },
+    { 4000.0, 18000.0 }
+} };
+
+} // namespace
+
+// =============================================================================
+// EffectInspectorComponent::EqCurveDisplay
+// =============================================================================
+
+void EffectInspectorComponent::EqCurveDisplay::setParams (const VocalEqParams& params, double sampleRate)
+{
+    params_ = params;
+    sampleRate_ = (sampleRate > 8000.0) ? sampleRate : 48000.0;
+    repaint();
+}
+
+float EffectInspectorComponent::EqCurveDisplay::freqToX (float freqHz, juce::Rectangle<float> plot) const noexcept
+{
+    const float clamped = std::clamp (freqHz, 20.0f, 20000.0f);
+    const float norm = std::log10 (clamped / 20.0f) / 3.0f; // log10(20000/20) == 3
+    return plot.getX() + norm * plot.getWidth();
+}
+
+float EffectInspectorComponent::EqCurveDisplay::xToFreq (float x, juce::Rectangle<float> plot) const noexcept
+{
+    const float norm = std::clamp ((x - plot.getX()) / std::max (1.0f, plot.getWidth()), 0.0f, 1.0f);
+    return 20.0f * std::pow (10.0f, norm * 3.0f);
+}
+
+float EffectInspectorComponent::EqCurveDisplay::dbToY (float db, juce::Rectangle<float> plot) const noexcept
+{
+    const float clamped = std::clamp (db, -18.0f, 18.0f);
+    const float norm = (18.0f - clamped) / 36.0f;
+    return plot.getY() + norm * plot.getHeight();
+}
+
+float EffectInspectorComponent::EqCurveDisplay::yToDb (float y, juce::Rectangle<float> plot) const noexcept
+{
+    const float norm = std::clamp ((y - plot.getY()) / std::max (1.0f, plot.getHeight()), 0.0f, 1.0f);
+    return 18.0f - norm * 36.0f;
+}
+
+void EffectInspectorComponent::EqCurveDisplay::paint (juce::Graphics& g)
+{
+    const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
+    g.setColour (theme::kControlBg);
+    g.fillRoundedRectangle (bounds, 6.0f);
+    g.setColour (theme::kBorder);
+    g.drawRoundedRectangle (bounds, 6.0f, 1.0f);
+
+    const auto plot = bounds.reduced (22.0f, 14.0f);
+    if (plot.getWidth() < 20.0f || plot.getHeight() < 20.0f)
+        return;
+
+    // Grid lines (frequency)
+    g.setFont (VoxRackLookAndFeel::makeFont (9.5f, false));
+    const std::array<float, 8> gridFreqs { 50.0f, 100.0f, 200.0f, 500.0f, 1000.0f, 2000.0f, 5000.0f, 10000.0f };
+    for (float f : gridFreqs)
+    {
+        const float x = freqToX (f, plot);
+        g.setColour (theme::kBorder.withAlpha (0.65f));
+        g.drawVerticalLine (static_cast<int> (std::round (x)), plot.getY(), plot.getBottom());
+
+        g.setColour (theme::kTextMuted);
+        const auto lbl = (f >= 1000.0f) ? (juce::String (static_cast<int> (f / 1000.0f)) + "k")
+                                        : juce::String (static_cast<int> (f));
+        g.drawText (lbl, static_cast<int> (x) - 14, static_cast<int> (plot.getBottom()) + 1, 28, 12,
+                    juce::Justification::centred, false);
+    }
+
+    // Grid lines (dB)
+    for (float db : { -12.0f, -6.0f, 0.0f, 6.0f, 12.0f })
+    {
+        const float y = dbToY (db, plot);
+        g.setColour (db == 0.0f ? theme::kBorderLight : theme::kBorder.withAlpha (0.55f));
+        g.drawHorizontalLine (static_cast<int> (std::round (y)), plot.getX(), plot.getRight());
+    }
+
+    // Compute exact IIR coefficients for response curve
+    const double sr = sampleRate_;
+    const double nyquist = sr * 0.49;
+
+    const auto hpfCoeff = juce::dsp::IIR::Coefficients<double>::makeHighPass (
+        sr, std::clamp (static_cast<double> (params_.hpfHz), 20.0, nyquist));
+    const auto lsCoeff = juce::dsp::IIR::Coefficients<double>::makeLowShelf (
+        sr, std::clamp (static_cast<double> (params_.lowShelf.freqHz), 20.0, nyquist),
+        std::clamp (static_cast<double> (params_.lowShelf.q), 0.1, 10.0),
+        juce::Decibels::decibelsToGain (static_cast<double> (params_.lowShelf.gainDb)));
+    const auto m1Coeff = juce::dsp::IIR::Coefficients<double>::makePeakFilter (
+        sr, std::clamp (static_cast<double> (params_.mid1.freqHz), 20.0, nyquist),
+        std::clamp (static_cast<double> (params_.mid1.q), 0.1, 10.0),
+        juce::Decibels::decibelsToGain (static_cast<double> (params_.mid1.gainDb)));
+    const auto m2Coeff = juce::dsp::IIR::Coefficients<double>::makePeakFilter (
+        sr, std::clamp (static_cast<double> (params_.mid2.freqHz), 20.0, nyquist),
+        std::clamp (static_cast<double> (params_.mid2.q), 0.1, 10.0),
+        juce::Decibels::decibelsToGain (static_cast<double> (params_.mid2.gainDb)));
+    const auto hsCoeff = juce::dsp::IIR::Coefficients<double>::makeHighShelf (
+        sr, std::clamp (static_cast<double> (params_.highShelf.freqHz), 20.0, nyquist),
+        std::clamp (static_cast<double> (params_.highShelf.q), 0.1, 10.0),
+        juce::Decibels::decibelsToGain (static_cast<double> (params_.highShelf.gainDb)));
+
+    juce::Path curvePath;
+    juce::Path fillPath;
+    const int numPts = std::max (64, static_cast<int> (plot.getWidth() / 2.0f));
+    const float zeroY = dbToY (0.0f, plot);
+
+    for (int i = 0; i <= numPts; ++i)
+    {
+        const float t = static_cast<float> (i) / static_cast<float> (numPts);
+        const float x = plot.getX() + t * plot.getWidth();
+        const double freq = static_cast<double> (xToFreq (x, plot));
+
+        double mag = 1.0;
+        if (params_.hpfHz > 20.5f)
+            mag *= hpfCoeff->getMagnitudeForFrequency (freq, sr);
+        mag *= lsCoeff->getMagnitudeForFrequency (freq, sr);
+        mag *= m1Coeff->getMagnitudeForFrequency (freq, sr);
+        mag *= m2Coeff->getMagnitudeForFrequency (freq, sr);
+        mag *= hsCoeff->getMagnitudeForFrequency (freq, sr);
+
+        const float db = static_cast<float> (juce::Decibels::gainToDecibels (std::max (mag, 1.0e-6)));
+        const float y = dbToY (db, plot);
+
+        if (i == 0)
+        {
+            curvePath.startNewSubPath (x, y);
+            fillPath.startNewSubPath (x, zeroY);
+            fillPath.lineTo (x, y);
+        }
+        else
+        {
+            curvePath.lineTo (x, y);
+            fillPath.lineTo (x, y);
+        }
+    }
+
+    fillPath.lineTo (plot.getRight(), zeroY);
+    fillPath.closeSubPath();
+
+    const auto curveColour = params_.enabled ? theme::kAccentCyan : theme::kTextMuted;
+    g.setColour (curveColour.withAlpha (0.16f));
+    g.fillPath (fillPath);
+
+    g.setColour (curveColour);
+    g.strokePath (curvePath, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+    // Draggable band nodes
+    const std::array<EqBandParams, 4> bands {
+        params_.lowShelf, params_.mid1, params_.mid2, params_.highShelf
+    };
+    const std::array<const char*, 4> labels { "L", "1", "2", "H" };
+
+    for (size_t i = 0; i < 4; ++i)
+    {
+        const float cx = freqToX (bands[i].freqHz, plot);
+        const float cy = dbToY (bands[i].gainDb, plot);
+        const float r = (draggedBand_ == static_cast<int> (i)) ? 8.0f : 6.5f;
+
+        g.setColour (theme::kPanelSurface);
+        g.fillEllipse (cx - r, cy - r, r * 2.0f, r * 2.0f);
+        g.setColour (curveColour);
+        g.drawEllipse (cx - r, cy - r, r * 2.0f, r * 2.0f, 1.8f);
+
+        g.setColour (theme::kTextPrimary);
+        g.setFont (VoxRackLookAndFeel::makeFont (9.0f, true));
+        g.drawText (labels[i], static_cast<int> (cx - r), static_cast<int> (cy - r),
+                    static_cast<int> (r * 2.0f), static_cast<int> (r * 2.0f),
+                    juce::Justification::centred, false);
+    }
+}
+
+void EffectInspectorComponent::EqCurveDisplay::mouseDown (const juce::MouseEvent& e)
+{
+    const auto plot = getLocalBounds().toFloat().reduced (23.0f, 15.0f);
+    const std::array<EqBandParams, 4> bands {
+        params_.lowShelf, params_.mid1, params_.mid2, params_.highShelf
+    };
+
+    draggedBand_ = -1;
+    float bestDist = 18.0f;
+    for (int i = 0; i < 4; ++i)
+    {
+        const float cx = freqToX (bands[static_cast<size_t> (i)].freqHz, plot);
+        const float cy = dbToY (bands[static_cast<size_t> (i)].gainDb, plot);
+        const float dist = e.position.getDistanceFrom ({ cx, cy });
+        if (dist < bestDist)
+        {
+            bestDist = dist;
+            draggedBand_ = i;
+        }
+    }
+}
+
+void EffectInspectorComponent::EqCurveDisplay::mouseDrag (const juce::MouseEvent& e)
+{
+    if (draggedBand_ < 0 || draggedBand_ >= static_cast<int> (kEqBandFreqRanges.size()))
+        return;
+
+    const auto& freqRange = kEqBandFreqRanges[static_cast<size_t> (draggedBand_)];
+    const auto plot = getLocalBounds().toFloat().reduced (23.0f, 15.0f);
+    const float freq = std::clamp (xToFreq (e.position.x, plot),
+                                   static_cast<float> (freqRange.minHz),
+                                   static_cast<float> (freqRange.maxHz));
+    const float gain = std::clamp (yToDb (e.position.y, plot), -15.0f, 15.0f);
+
+    if (draggedBand_ == 0) { params_.lowShelf.freqHz = freq; params_.lowShelf.gainDb = gain; }
+    else if (draggedBand_ == 1) { params_.mid1.freqHz = freq; params_.mid1.gainDb = gain; }
+    else if (draggedBand_ == 2) { params_.mid2.freqHz = freq; params_.mid2.gainDb = gain; }
+    else if (draggedBand_ == 3) { params_.highShelf.freqHz = freq; params_.highShelf.gainDb = gain; }
+
+    repaint();
+    if (onBandDragged)
+        onBandDragged (draggedBand_, freq, gain);
+}
+
+void EffectInspectorComponent::EqCurveDisplay::mouseUp (const juce::MouseEvent&)
+{
+    draggedBand_ = -1;
+    repaint();
+}
+
+// =============================================================================
+// EffectInspectorComponent
+// =============================================================================
+
+EffectInspectorComponent::EffectInspectorComponent (VoxRackEngine& engine)
+    : engine_ (engine)
+{
+    titleLabel_.setFont (VoxRackLookAndFeel::makeFont (13.5f, true));
+    titleLabel_.setColour (juce::Label::textColourId, theme::kAccentCyan);
+    addAndMakeVisible (titleLabel_);
+
+    moduleEnableToggle_.onClick = [this]
+    {
+        const bool enabled = moduleEnableToggle_.getToggleState();
+        auto v = engine_.getVocalChainParams();
+        if (currentTarget_ == InspectorTarget::NoiseGate) v.gate.enabled = enabled;
+        else if (currentTarget_ == InspectorTarget::VocalEq) v.eq.enabled = enabled;
+        else if (currentTarget_ == InspectorTarget::Compressor) v.comp.enabled = enabled;
+        else if (currentTarget_ == InspectorTarget::DeEsser) v.deEsser.enabled = enabled;
+        engine_.setVocalChainParams (v);
+        eqCurve_.setParams (v.eq, engine_.getCurrentSampleRate());
+        if (onParamsChanged)
+            onParamsChanged();
+    };
+    addAndMakeVisible (moduleEnableToggle_);
+
+    // 1. Noise Gate
+    gateThreshKnob_.setRange (-80.0, 0.0, 0.5);
+    gateAttackKnob_.setRange (0.5, 50.0, 0.5, 8.0);
+    gateReleaseKnob_.setRange (10.0, 500.0, 1.0, 100.0);
+    gateHoldKnob_.setRange (0.0, 300.0, 1.0, 50.0);
+    gateRangeKnob_.setRange (-80.0, 0.0, 0.5);
+
+    auto wireGate = [this]
+    {
+        auto v = engine_.getVocalChainParams();
+        v.gate.thresholdDb = static_cast<float> (gateThreshKnob_.getValue());
+        v.gate.attackMs = static_cast<float> (gateAttackKnob_.getValue());
+        v.gate.releaseMs = static_cast<float> (gateReleaseKnob_.getValue());
+        v.gate.holdMs = static_cast<float> (gateHoldKnob_.getValue());
+        v.gate.rangeDb = static_cast<float> (gateRangeKnob_.getValue());
+        engine_.setVocalChainParams (v);
+    };
+    for (auto* k : { &gateThreshKnob_, &gateAttackKnob_, &gateReleaseKnob_, &gateHoldKnob_, &gateRangeKnob_ })
+    {
+        k->getSlider().onValueChange = wireGate;
+        addChildComponent (*k);
+    }
+
+    // 2. EQ
+    addChildComponent (eqCurve_);
+    eqCurve_.onBandDragged = [this] (int bandIndex, float freqHz, float gainDb)
+    {
+        auto v = engine_.getVocalChainParams();
+        if (bandIndex == 0) { v.eq.lowShelf.freqHz = freqHz; v.eq.lowShelf.gainDb = gainDb; }
+        else if (bandIndex == 1) { v.eq.mid1.freqHz = freqHz; v.eq.mid1.gainDb = gainDb; }
+        else if (bandIndex == 2) { v.eq.mid2.freqHz = freqHz; v.eq.mid2.gainDb = gainDb; }
+        else if (bandIndex == 3) { v.eq.highShelf.freqHz = freqHz; v.eq.highShelf.gainDb = gainDb; }
+        engine_.setVocalChainParams (v);
+
+        auto& b = *eqBands_[static_cast<size_t> (bandIndex)];
+        b.freqKnob.setValue (freqHz);
+        b.gainKnob.setValue (gainDb);
+    };
+
+    eqHpfKnob_.setRange (20.0, 300.0, 1.0, 80.0);
+    eqHpfKnob_.getSlider().onValueChange = [this]
+    {
+        auto v = engine_.getVocalChainParams();
+        v.eq.hpfHz = static_cast<float> (eqHpfKnob_.getValue());
+        engine_.setVocalChainParams (v);
+        eqCurve_.setParams (v.eq, engine_.getCurrentSampleRate());
+    };
+    addChildComponent (eqHpfKnob_);
+
+    const std::array<juce::String, 4> bandNames { u8 ("低频 Low"), u8 ("中低 Mid1"), u8 ("中高 Mid2"), u8 ("高频 High") };
+
+    for (size_t i = 0; i < 4; ++i)
+    {
+        auto b = std::make_unique<EqBandControls> (bandNames[i]);
+        b->freqKnob.setRange (kEqBandFreqRanges[i].minHz, kEqBandFreqRanges[i].maxHz, 1.0);
+        b->gainKnob.setRange (-15.0, 15.0, 0.1);
+        b->qKnob.setRange (0.3, 6.0, 0.05, 1.0);
+
+        auto wireBand = [this, i]
+        {
+            auto v = engine_.getVocalChainParams();
+            auto& targetBand = (i == 0) ? v.eq.lowShelf : (i == 1) ? v.eq.mid1 : (i == 2) ? v.eq.mid2 : v.eq.highShelf;
+            auto& ui = *eqBands_[i];
+            targetBand.freqHz = static_cast<float> (ui.freqKnob.getValue());
+            targetBand.gainDb = static_cast<float> (ui.gainKnob.getValue());
+            targetBand.q = static_cast<float> (ui.qKnob.getValue());
+            engine_.setVocalChainParams (v);
+            eqCurve_.setParams (v.eq, engine_.getCurrentSampleRate());
+        };
+        b->freqKnob.getSlider().onValueChange = wireBand;
+        b->gainKnob.getSlider().onValueChange = wireBand;
+        b->qKnob.getSlider().onValueChange = wireBand;
+
+        addChildComponent (b->label);
+        addChildComponent (b->freqKnob);
+        addChildComponent (b->gainKnob);
+        addChildComponent (b->qKnob);
+        eqBands_[i] = std::move (b);
+    }
+
+    // 3. Compressor
+    compThreshKnob_.setRange (-60.0, 0.0, 0.5);
+    compRatioKnob_.setRange (1.0, 20.0, 0.1, 4.0);
+    compAttackKnob_.setRange (0.5, 100.0, 0.5, 15.0);
+    compReleaseKnob_.setRange (10.0, 1000.0, 1.0, 150.0);
+    compMakeupKnob_.setRange (0.0, 24.0, 0.1);
+
+    auto wireComp = [this]
+    {
+        auto v = engine_.getVocalChainParams();
+        v.comp.thresholdDb = static_cast<float> (compThreshKnob_.getValue());
+        v.comp.ratio = static_cast<float> (compRatioKnob_.getValue());
+        v.comp.attackMs = static_cast<float> (compAttackKnob_.getValue());
+        v.comp.releaseMs = static_cast<float> (compReleaseKnob_.getValue());
+        v.comp.makeupDb = static_cast<float> (compMakeupKnob_.getValue());
+        engine_.setVocalChainParams (v);
+    };
+    for (auto* k : { &compThreshKnob_, &compRatioKnob_, &compAttackKnob_, &compReleaseKnob_, &compMakeupKnob_ })
+    {
+        k->getSlider().onValueChange = wireComp;
+        addChildComponent (*k);
+    }
+    addChildComponent (compGrMeter_);
+
+    // 4. De-Esser
+    deEsserFreqKnob_.setRange (4000.0, 12000.0, 10.0);
+    deEsserThreshKnob_.setRange (-50.0, 0.0, 0.5);
+    deEsserMaxRedKnob_.setRange (0.0, 20.0, 0.5);
+
+    auto wireDeEsser = [this]
+    {
+        auto v = engine_.getVocalChainParams();
+        v.deEsser.freqHz = static_cast<float> (deEsserFreqKnob_.getValue());
+        v.deEsser.thresholdDb = static_cast<float> (deEsserThreshKnob_.getValue());
+        v.deEsser.maxReductionDb = static_cast<float> (deEsserMaxRedKnob_.getValue());
+        engine_.setVocalChainParams (v);
+    };
+    for (auto* k : { &deEsserFreqKnob_, &deEsserThreshKnob_, &deEsserMaxRedKnob_ })
+    {
+        k->getSlider().onValueChange = wireDeEsser;
+        addChildComponent (*k);
+    }
+
+    // 5. FX Bus (Reverb & Delay)
+    fxRevRoomKnob_.setRange (0.0, 1.0, 0.01);
+    fxRevDampKnob_.setRange (0.0, 1.0, 0.01);
+    fxRevPreDelayKnob_.setRange (0.0, 150.0, 1.0);
+    fxRevWetKnob_.setRange (0.0, 1.0, 0.01);
+
+    auto wireReverb = [this]
+    {
+        auto r = engine_.getReverbParams();
+        r.enabled = fxReverbToggle_.getToggleState();
+        r.roomSize = static_cast<float> (fxRevRoomKnob_.getValue());
+        r.damping = static_cast<float> (fxRevDampKnob_.getValue());
+        r.preDelayMs = static_cast<float> (fxRevPreDelayKnob_.getValue());
+        r.wetLevel = static_cast<float> (fxRevWetKnob_.getValue());
+        engine_.setReverbParams (r);
+        if (onParamsChanged)
+            onParamsChanged();
+    };
+    fxReverbToggle_.onClick = wireReverb;
+    addChildComponent (fxReverbToggle_);
+    for (auto* k : { &fxRevRoomKnob_, &fxRevDampKnob_, &fxRevPreDelayKnob_, &fxRevWetKnob_ })
+    {
+        k->getSlider().onValueChange = wireReverb;
+        addChildComponent (*k);
+    }
+
+    fxDlyTimeKnob_.setRange (20.0, 1000.0, 1.0, 250.0);
+    fxDlyFeedbackKnob_.setRange (0.0, 0.9, 0.01);
+    fxDlyLowPassKnob_.setRange (500.0, 16000.0, 10.0, 3500.0);
+    fxDlyWetKnob_.setRange (0.0, 1.0, 0.01);
+
+    auto wireDelay = [this]
+    {
+        auto d = engine_.getDelayParams();
+        d.enabled = fxDelayToggle_.getToggleState();
+        d.timeMs = static_cast<float> (fxDlyTimeKnob_.getValue());
+        d.feedback = static_cast<float> (fxDlyFeedbackKnob_.getValue());
+        d.lowPassHz = static_cast<float> (fxDlyLowPassKnob_.getValue());
+        d.wetLevel = static_cast<float> (fxDlyWetKnob_.getValue());
+        engine_.setDelayParams (d);
+        if (onParamsChanged)
+            onParamsChanged();
+    };
+    fxDelayToggle_.onClick = wireDelay;
+    addChildComponent (fxDelayToggle_);
+    for (auto* k : { &fxDlyTimeKnob_, &fxDlyFeedbackKnob_, &fxDlyLowPassKnob_, &fxDlyWetKnob_ })
+    {
+        k->getSlider().onValueChange = wireDelay;
+        addChildComponent (*k);
+    }
+
+    setTarget (InspectorTarget::VocalEq);
+}
+
+void EffectInspectorComponent::setTarget (InspectorTarget target)
+{
+    currentTarget_ = target;
+    updateVisibility();
+    syncFromEngine();
+    resized();
+    repaint();
+}
+
+void EffectInspectorComponent::updateVisibility()
+{
+    const bool isGate = (currentTarget_ == InspectorTarget::NoiseGate);
+    const bool isEq = (currentTarget_ == InspectorTarget::VocalEq);
+    const bool isComp = (currentTarget_ == InspectorTarget::Compressor);
+    const bool isDeEsser = (currentTarget_ == InspectorTarget::DeEsser);
+    const bool isFx = (currentTarget_ == InspectorTarget::FxBus);
+
+    moduleEnableToggle_.setVisible (! isFx);
+
+    if (isGate) titleLabel_.setText (u8 ("噪声门 (Noise Gate) 参数"), juce::dontSendNotification);
+    else if (isEq) titleLabel_.setText (u8 ("4 段人声均衡器 (Vocal EQ)"), juce::dontSendNotification);
+    else if (isComp) titleLabel_.setText (u8 ("动态压缩器 (Compressor)"), juce::dontSendNotification);
+    else if (isDeEsser) titleLabel_.setText (u8 ("去齿音 (De-Esser)"), juce::dontSendNotification);
+    else titleLabel_.setText (u8 ("混响 / 延迟效果总线 (Reverb & Delay)"), juce::dontSendNotification);
+
+    for (auto* k : { &gateThreshKnob_, &gateAttackKnob_, &gateReleaseKnob_, &gateHoldKnob_, &gateRangeKnob_ })
+        k->setVisible (isGate);
+
+    eqCurve_.setVisible (isEq);
+    eqHpfKnob_.setVisible (isEq);
+    for (auto& b : eqBands_)
+    {
+        b->label.setVisible (isEq);
+        b->freqKnob.setVisible (isEq);
+        b->gainKnob.setVisible (isEq);
+        b->qKnob.setVisible (isEq);
+    }
+
+    for (auto* k : { &compThreshKnob_, &compRatioKnob_, &compAttackKnob_, &compReleaseKnob_, &compMakeupKnob_ })
+        k->setVisible (isComp);
+    compGrMeter_.setVisible (isComp);
+
+    for (auto* k : { &deEsserFreqKnob_, &deEsserThreshKnob_, &deEsserMaxRedKnob_ })
+        k->setVisible (isDeEsser);
+
+    fxReverbToggle_.setVisible (isFx);
+    for (auto* k : { &fxRevRoomKnob_, &fxRevDampKnob_, &fxRevPreDelayKnob_, &fxRevWetKnob_ })
+        k->setVisible (isFx);
+
+    fxDelayToggle_.setVisible (isFx);
+    for (auto* k : { &fxDlyTimeKnob_, &fxDlyFeedbackKnob_, &fxDlyLowPassKnob_, &fxDlyWetKnob_ })
+        k->setVisible (isFx);
+}
+
+void EffectInspectorComponent::syncFromEngine()
+{
+    const auto v = engine_.getVocalChainParams();
+    const auto r = engine_.getReverbParams();
+    const auto d = engine_.getDelayParams();
+
+    if (currentTarget_ == InspectorTarget::NoiseGate)
+        moduleEnableToggle_.setToggleState (v.gate.enabled, juce::dontSendNotification);
+    else if (currentTarget_ == InspectorTarget::VocalEq)
+        moduleEnableToggle_.setToggleState (v.eq.enabled, juce::dontSendNotification);
+    else if (currentTarget_ == InspectorTarget::Compressor)
+        moduleEnableToggle_.setToggleState (v.comp.enabled, juce::dontSendNotification);
+    else if (currentTarget_ == InspectorTarget::DeEsser)
+        moduleEnableToggle_.setToggleState (v.deEsser.enabled, juce::dontSendNotification);
+
+    // Gate
+    gateThreshKnob_.setValue (v.gate.thresholdDb);
+    gateAttackKnob_.setValue (v.gate.attackMs);
+    gateReleaseKnob_.setValue (v.gate.releaseMs);
+    gateHoldKnob_.setValue (v.gate.holdMs);
+    gateRangeKnob_.setValue (v.gate.rangeDb);
+
+    // EQ
+    eqHpfKnob_.setValue (v.eq.hpfHz);
+    const std::array<EqBandParams, 4> bands { v.eq.lowShelf, v.eq.mid1, v.eq.mid2, v.eq.highShelf };
+    for (size_t i = 0; i < 4; ++i)
+    {
+        eqBands_[i]->freqKnob.setValue (bands[i].freqHz);
+        eqBands_[i]->gainKnob.setValue (bands[i].gainDb);
+        eqBands_[i]->qKnob.setValue (bands[i].q);
+    }
+    eqCurve_.setParams (v.eq, engine_.getCurrentSampleRate());
+
+    // Comp
+    compThreshKnob_.setValue (v.comp.thresholdDb);
+    compRatioKnob_.setValue (v.comp.ratio);
+    compAttackKnob_.setValue (v.comp.attackMs);
+    compReleaseKnob_.setValue (v.comp.releaseMs);
+    compMakeupKnob_.setValue (v.comp.makeupDb);
+
+    // De-Esser
+    deEsserFreqKnob_.setValue (v.deEsser.freqHz);
+    deEsserThreshKnob_.setValue (v.deEsser.thresholdDb);
+    deEsserMaxRedKnob_.setValue (v.deEsser.maxReductionDb);
+
+    // FX
+    fxReverbToggle_.setToggleState (r.enabled, juce::dontSendNotification);
+    fxRevRoomKnob_.setValue (r.roomSize);
+    fxRevDampKnob_.setValue (r.damping);
+    fxRevPreDelayKnob_.setValue (r.preDelayMs);
+    fxRevWetKnob_.setValue (r.wetLevel);
+
+    fxDelayToggle_.setToggleState (d.enabled, juce::dontSendNotification);
+    fxDlyTimeKnob_.setValue (d.timeMs);
+    fxDlyFeedbackKnob_.setValue (d.feedback);
+    fxDlyLowPassKnob_.setValue (d.lowPassHz);
+    fxDlyWetKnob_.setValue (d.wetLevel);
+}
+
+void EffectInspectorComponent::updateCompressorGr (float compGrDb)
+{
+    if (currentTarget_ == InspectorTarget::Compressor)
+        compGrMeter_.setGainReductionDb (compGrDb);
+}
+
+void EffectInspectorComponent::paint (juce::Graphics& g)
+{
+    const auto r = getLocalBounds().toFloat().reduced (1.0f);
+    g.setColour (theme::kPanelSurface);
+    g.fillRoundedRectangle (r, 8.0f);
+    g.setColour (theme::kBorder);
+    g.drawRoundedRectangle (r, 8.0f, 1.0f);
+
+    if (currentTarget_ == InspectorTarget::FxBus)
+    {
+        const int midX = getWidth() / 2;
+        g.setColour (theme::kBorder);
+        g.drawVerticalLine (midX, 34.0f, static_cast<float> (getHeight() - 10));
+    }
+}
+
+void EffectInspectorComponent::resized()
+{
+    auto area = getLocalBounds().reduced (12, 8);
+    auto header = area.removeFromTop (24);
+    titleLabel_.setBounds (header.removeFromLeft (280));
+    moduleEnableToggle_.setBounds (header.removeFromLeft (100));
+    area.removeFromTop (4);
+
+    if (currentTarget_ == InspectorTarget::NoiseGate)
+    {
+        const int w = std::min (130, area.getWidth() / 5);
+        auto row = area.withSizeKeepingCentre (w * 5, std::min (110, area.getHeight()));
+        gateThreshKnob_.setBounds (row.removeFromLeft (w).reduced (4));
+        gateAttackKnob_.setBounds (row.removeFromLeft (w).reduced (4));
+        gateReleaseKnob_.setBounds (row.removeFromLeft (w).reduced (4));
+        gateHoldKnob_.setBounds (row.removeFromLeft (w).reduced (4));
+        gateRangeKnob_.setBounds (row.removeFromLeft (w).reduced (4));
+    }
+    else if (currentTarget_ == InspectorTarget::VocalEq)
+    {
+        auto curveArea = area.removeFromLeft (std::max (260, static_cast<int> (static_cast<float> (area.getWidth()) * 0.40f)));
+        eqCurve_.setBounds (curveArea.reduced (2));
+        area.removeFromLeft (8);
+
+        auto hpfCol = area.removeFromLeft (72);
+        eqHpfKnob_.setBounds (hpfCol.withSizeKeepingCentre (70, std::min (96, area.getHeight())));
+        area.removeFromLeft (6);
+
+        const int bandW = area.getWidth() / 4;
+        for (size_t i = 0; i < 4; ++i)
+        {
+            auto col = area.removeFromLeft (bandW).reduced (2, 0);
+            eqBands_[i]->label.setBounds (col.removeFromTop (16));
+            auto topKnobs = col.removeFromTop (col.getHeight() / 2);
+            eqBands_[i]->gainKnob.setBounds (topKnobs.removeFromLeft (topKnobs.getWidth() / 2));
+            eqBands_[i]->freqKnob.setBounds (topKnobs);
+            eqBands_[i]->qKnob.setBounds (col.withSizeKeepingCentre (std::min (74, col.getWidth()), col.getHeight()));
+        }
+    }
+    else if (currentTarget_ == InspectorTarget::Compressor)
+    {
+        auto grArea = area.removeFromRight (std::min (220, area.getWidth() / 4));
+        compGrMeter_.setBounds (grArea.withSizeKeepingCentre (grArea.getWidth() - 12, 28));
+
+        const int w = std::min (125, area.getWidth() / 5);
+        auto row = area.withSizeKeepingCentre (w * 5, std::min (110, area.getHeight()));
+        compThreshKnob_.setBounds (row.removeFromLeft (w).reduced (4));
+        compRatioKnob_.setBounds (row.removeFromLeft (w).reduced (4));
+        compAttackKnob_.setBounds (row.removeFromLeft (w).reduced (4));
+        compReleaseKnob_.setBounds (row.removeFromLeft (w).reduced (4));
+        compMakeupKnob_.setBounds (row.removeFromLeft (w).reduced (4));
+    }
+    else if (currentTarget_ == InspectorTarget::DeEsser)
+    {
+        const int w = std::min (150, area.getWidth() / 3);
+        auto row = area.withSizeKeepingCentre (w * 3, std::min (110, area.getHeight()));
+        deEsserFreqKnob_.setBounds (row.removeFromLeft (w).reduced (6));
+        deEsserThreshKnob_.setBounds (row.removeFromLeft (w).reduced (6));
+        deEsserMaxRedKnob_.setBounds (row.removeFromLeft (w).reduced (6));
+    }
+    else if (currentTarget_ == InspectorTarget::FxBus)
+    {
+        auto leftHalf = area.removeFromLeft (area.getWidth() / 2).reduced (6, 0);
+        auto rightHalf = area.reduced (6, 0);
+
+        fxReverbToggle_.setBounds (leftHalf.removeFromTop (22));
+        const int rw = leftHalf.getWidth() / 4;
+        auto revRow = leftHalf.withSizeKeepingCentre (rw * 4, std::min (96, leftHalf.getHeight()));
+        fxRevRoomKnob_.setBounds (revRow.removeFromLeft (rw).reduced (2));
+        fxRevDampKnob_.setBounds (revRow.removeFromLeft (rw).reduced (2));
+        fxRevPreDelayKnob_.setBounds (revRow.removeFromLeft (rw).reduced (2));
+        fxRevWetKnob_.setBounds (revRow.removeFromLeft (rw).reduced (2));
+
+        fxDelayToggle_.setBounds (rightHalf.removeFromTop (22));
+        const int dw = rightHalf.getWidth() / 4;
+        auto dlyRow = rightHalf.withSizeKeepingCentre (dw * 4, std::min (96, rightHalf.getHeight()));
+        fxDlyTimeKnob_.setBounds (dlyRow.removeFromLeft (dw).reduced (2));
+        fxDlyFeedbackKnob_.setBounds (dlyRow.removeFromLeft (dw).reduced (2));
+        fxDlyLowPassKnob_.setBounds (dlyRow.removeFromLeft (dw).reduced (2));
+        fxDlyWetKnob_.setBounds (dlyRow.removeFromLeft (dw).reduced (2));
+    }
+}
+
+} // namespace voxrack

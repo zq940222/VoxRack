@@ -1,0 +1,45 @@
+name: Build and Test
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            artifact_name: VoxRack-macos
+            artifact_path: build/VoxRack_artefacts/Release/VoxRack.app
+            test_binary: ./build/VoxRackTests_artefacts/Release/VoxRackTests
+          - os: windows-latest
+            artifact_name: VoxRack-windows
+            artifact_path: build/VoxRack_artefacts/Release/VoxRack.exe
+            test_binary: ./build/VoxRackTests_artefacts/Release/VoxRackTests.exe
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake (Release)
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build VoxRack and VoxRackTests
+        run: cmake --build build --config Release --target VoxRackTests VoxRack --parallel
+
+      - name: Run VoxRackTests
+        shell: bash
+        run: ${{ matrix.test_binary }}
+
+      - name: Upload VoxRack artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_path }}
+          if-no-files-found: error
