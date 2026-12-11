@@ -1,6 +1,8 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_core/juce_core.h>
+#include <juce_events/juce_events.h>
+#include <juce_gui_basics/juce_gui_basics.h>
 
 #include "hosting/PluginManager.h"
 #include "hosting/PluginRack.h"
@@ -20,12 +22,18 @@ constexpr int kBlockSize = 256;
 class MockGainPlugin final : public juce::AudioPluginInstance
 {
 public:
-    MockGainPlugin (float initialGain, int latencySamples, juce::String pluginName = "MockGain")
+    MockGainPlugin (float initialGain,
+                    int latencySamples,
+                    juce::String pluginName = "MockGain",
+                    bool enableEditor = false,
+                    std::atomic<int>* editorDestroyedCounter = nullptr)
         : juce::AudioPluginInstance (BusesProperties()
                                          .withInput ("Input", juce::AudioChannelSet::stereo(), true)
                                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
           gain_ (initialGain),
-          name_ (std::move (pluginName))
+          name_ (std::move (pluginName)),
+          enableEditor_ (enableEditor),
+          editorDestroyedCounter_ (editorDestroyedCounter)
     {
         setLatencySamples (latencySamples);
     }
@@ -69,8 +77,34 @@ public:
         buffer.applyGain (g);
     }
 
-    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
-    bool hasEditor() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override
+    {
+        if (! enableEditor_)
+            return nullptr;
+
+        class MockEditor final : public juce::AudioProcessorEditor
+        {
+        public:
+            MockEditor (juce::AudioProcessor& proc, std::atomic<int>* counter)
+                : juce::AudioProcessorEditor (proc), counter_ (counter)
+            {
+                setSize (120, 80);
+            }
+
+            ~MockEditor() override
+            {
+                if (counter_ != nullptr)
+                    counter_->fetch_add (1, std::memory_order_acq_rel);
+            }
+
+        private:
+            std::atomic<int>* counter_ = nullptr;
+        };
+
+        return new MockEditor (*this, editorDestroyedCounter_);
+    }
+
+    bool hasEditor() const override { return enableEditor_; }
 
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
@@ -102,6 +136,8 @@ public:
 private:
     std::atomic<float> gain_ { 1.0f };
     juce::String name_;
+    bool enableEditor_ = false;
+    std::atomic<int>* editorDestroyedCounter_ = nullptr;
     std::atomic<int> prepareCount_ { 0 };
     std::atomic<double> lastSampleRate_ { 0.0 };
     std::atomic<int> lastBlockSize_ { 0 };
@@ -151,6 +187,15 @@ void fillConstant (juce::AudioBuffer<float>& buffer, float value)
         juce::FloatVectorOperations::fill (buffer.getWritePointer (ch), value, buffer.getNumSamples());
 }
 
+void flushMessageQueue()
+{
+    juce::MessageManager::callAsync ([]
+    {
+        juce::MessageManager::getInstance()->stopDispatchLoop();
+    });
+    juce::MessageManager::getInstance()->runDispatchLoop();
+}
+
 void settleFade (voxrack::PluginRack& rack, double sampleRate, int blockSize)
 {
     // Process > 25 ms so the 20 ms fade-out/fade-in envelope finishes completely
@@ -177,6 +222,7 @@ public:
         testBypassMoveSlotAndFadeEnvelope();
         testSnapshotsRestoreAndCorruptGracefulDegradation();
         testPluginManagerPersistenceAndDeadMansPedal();
+        testEditorWindowDeferredCloseSafety();
         testConcurrentProcessAndSlotMutationSafety();
     }
 
@@ -248,15 +294,28 @@ private:
         expectEquals (rack.getTotalLatencySamples(), 128, "Bypassed slot latency should not be counted");
 
         // Capture 1280 samples (~26.7 ms) across the 20 ms fade (960 samples at 48 kHz)
+        float prevSample = 0.125f;
+        float firstSampleAfterSwap = 0.0f;
+        float maxSampleStep = 0.0f;
         float minMidFade = 1.0f;
         for (int b = 0; b < 5; ++b)
         {
             fillConstant (buffer, 1.0f);
             rack.process (buffer);
             for (int s = 0; s < kBlockSize; ++s)
-                minMidFade = std::min (minMidFade, std::abs (buffer.getSample (0, s)));
+            {
+                const float sample = buffer.getSample (0, s);
+                if (b == 0 && s == 0)
+                    firstSampleAfterSwap = sample;
+
+                maxSampleStep = std::max (maxSampleStep, std::abs (sample - prevSample));
+                prevSample = sample;
+                minMidFade = std::min (minMidFade, std::abs (sample));
+            }
         }
-        expect (minMidFade < 0.02f, "20ms fade-out/fade-in around chain swap should dip near zero");
+        expectWithinAbsoluteError (firstSampleAfterSwap, 0.125f, 0.01f);
+        expect (maxSampleStep < 0.01f, "Swap fade-out/fade-in must not introduce a step discontinuity at sample 0 or block boundaries");
+        expect (minMidFade < 0.005f, "20ms fade-out/fade-in around chain swap should dip to zero at midpoint");
 
         // After fade settles, only slot 1 (0.25) should be active
         fillConstant (buffer, 1.0f);
@@ -435,9 +494,83 @@ private:
             expect (afterCrash.getKnownPlugins().getBlacklistedFiles().contains (
                         "/Library/Audio/Plug-Ins/VST3/HardCrasher.vst3"),
                     "Dead man's pedal entry from crashed scan must be blacklisted on next loadState");
+            expect (! afterCrash.getDeadMansPedalFile (tempDir).existsAsFile(),
+                    "Dead man's pedal file must be deleted after persisting crash blacklistings");
+        }
+
+        // Reload again without calling saveState() to confirm immediate XML persistence
+        {
+            voxrack::PluginManager afterSecondReload;
+            afterSecondReload.loadState (tempDir);
+            expect (afterSecondReload.getKnownPlugins().getBlacklistedFiles().contains (
+                        "/Library/Audio/Plug-Ins/VST3/HardCrasher.vst3"),
+                    "Crash-blacklisted plugin must remain persisted in known_plugins.xml across subsequent reloads");
         }
 
         tempDir.deleteRecursively();
+    }
+
+    void testEditorWindowDeferredCloseSafety()
+    {
+        beginTest ("EditorWindow closeButtonPressed defers teardown off the call stack without use-after-free");
+
+        std::atomic<int> destroyedCount { 0 };
+
+        {
+            voxrack::PluginRack rack;
+            rack.prepare (kSampleRate, kBlockSize);
+            rack.setSlotInstance (0,
+                                  std::make_unique<MockGainPlugin> (1.0f, 0, "EditorPlugin", true, &destroyedCount),
+                                  "EditorPlugin",
+                                  "mock://EditorPlugin");
+
+            rack.openEditorWindow (0);
+
+            juce::DocumentWindow* editorWin = nullptr;
+            for (int i = 0; i < juce::TopLevelWindow::getNumTopLevelWindows(); ++i)
+            {
+                if (auto* w = dynamic_cast<juce::DocumentWindow*> (juce::TopLevelWindow::getTopLevelWindow (i)))
+                {
+                    if (w->getName() == "EditorPlugin")
+                    {
+                        editorWin = w;
+                        break;
+                    }
+                }
+            }
+
+            expect (editorWin != nullptr, "openEditorWindow should create a DocumentWindow for the plugin editor");
+            if (editorWin != nullptr)
+            {
+                editorWin->closeButtonPressed();
+                expectEquals (destroyedCount.load (std::memory_order_acquire),
+                              0,
+                              "EditorWindow must not self-destroy synchronously on closeButtonPressed call stack");
+            }
+
+            flushMessageQueue();
+            expectEquals (destroyedCount.load (std::memory_order_acquire),
+                          1,
+                          "Deferred async teardown must destroy the EditorWindow cleanly");
+
+            // Also verify destroying PluginRack while an async close is pending stays safe
+            rack.openEditorWindow (0);
+            for (int i = 0; i < juce::TopLevelWindow::getNumTopLevelWindows(); ++i)
+            {
+                if (auto* w = dynamic_cast<juce::DocumentWindow*> (juce::TopLevelWindow::getTopLevelWindow (i)))
+                {
+                    if (w->getName() == "EditorPlugin")
+                    {
+                        w->closeButtonPressed();
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Pump pending async callback after PluginRack destruction (must be a safe no-op)
+        flushMessageQueue();
+        expectEquals (destroyedCount.load (std::memory_order_acquire), 2);
     }
 
     void testConcurrentProcessAndSlotMutationSafety()

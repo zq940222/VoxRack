@@ -48,8 +48,17 @@ public:
         setVisible (true);
     }
 
+    ~EditorWindow() override
+    {
+        if (auto* editor = dynamic_cast<juce::AudioProcessorEditor*> (getContentComponent()))
+            editor->processor.editorBeingDeleted (editor);
+
+        clearContentComponent();
+    }
+
     void closeButtonPressed() override
     {
+        setVisible (false);
         if (onClose_)
             onClose_();
     }
@@ -69,6 +78,7 @@ PluginRack::PluginRack (int numSlots)
 
 PluginRack::~PluginRack()
 {
+    aliveToken_->store (false, std::memory_order_release);
     closeAllEditorWindows();
 
     const juce::ScopedLock lock (stateMutex_);
@@ -192,6 +202,7 @@ void PluginRack::process (juce::AudioBuffer<float>& buffer) noexcept
             {
                 lastProcessedGeneration_ = chain->generation;
                 currentFadeTotalSamples_ = fadeTotalSamples_.load (std::memory_order_acquire);
+                fadeStartSamples_ = lastOutputSamples_;
                 fadeSampleIndex_ = 0;
                 fadeActive_ = true;
             }
@@ -219,14 +230,24 @@ void PluginRack::process (juce::AudioBuffer<float>& buffer) noexcept
 
             for (int s = 0; s < numSamples; ++s)
             {
-                float envGain = 1.0f;
                 if (fadeSampleIndex_ < halfFade)
                 {
-                    envGain = 1.0f - (static_cast<float> (fadeSampleIndex_) / static_cast<float> (halfFade));
+                    // First 10 ms: smoothly ramp held previous output down to 0.0 (no step discontinuity at sample 0)
+                    const float fadeOutGain = 1.0f - (static_cast<float> (fadeSampleIndex_ + 1) / static_cast<float> (halfFade));
+                    for (int ch = 0; ch < numChannels; ++ch)
+                    {
+                        const float prev = (ch < kMaxFadeChannels)
+                                               ? fadeStartSamples_[static_cast<size_t> (ch)]
+                                               : 0.0f;
+                        buffer.getWritePointer (ch)[s] = prev * fadeOutGain;
+                    }
                 }
                 else if (fadeSampleIndex_ < currentFadeTotalSamples_)
                 {
-                    envGain = static_cast<float> (fadeSampleIndex_ - halfFade) / static_cast<float> (secondHalf);
+                    // Second 10 ms: smoothly ramp new chain output up from 0.0 to 1.0
+                    const float fadeInGain = static_cast<float> (fadeSampleIndex_ - halfFade) / static_cast<float> (secondHalf);
+                    for (int ch = 0; ch < numChannels; ++ch)
+                        buffer.getWritePointer (ch)[s] *= fadeInGain;
                 }
                 else
                 {
@@ -234,15 +255,16 @@ void PluginRack::process (juce::AudioBuffer<float>& buffer) noexcept
                     break;
                 }
 
-                for (int ch = 0; ch < numChannels; ++ch)
-                    buffer.getWritePointer (ch)[s] *= envGain;
-
                 ++fadeSampleIndex_;
             }
 
             if (fadeSampleIndex_ >= currentFadeTotalSamples_)
                 fadeActive_ = false;
         }
+
+        const int trackedChannels = std::min (numChannels, kMaxFadeChannels);
+        for (int ch = 0; ch < trackedChannels; ++ch)
+            lastOutputSamples_[static_cast<size_t> (ch)] = buffer.getReadPointer (ch)[numSamples - 1];
     }
 
     inFlightProcess_.fetch_sub (1, std::memory_order_release);
@@ -256,14 +278,15 @@ void PluginRack::setSlotInstance (int slotIndex,
     if (! isValidSlotIndex (slotIndex))
         return;
 
+    std::unique_ptr<EditorWindow> oldEditorWindow;
     std::unique_ptr<juce::AudioPluginInstance> oldInstance;
 
     {
         const juce::ScopedLock lock (stateMutex_);
         auto& slot = slots_[static_cast<size_t> (slotIndex)];
 
-        // Close any open editor window before swapping out the plugin instance
-        slot.editorWindow.reset();
+        // Detach any open editor window; destroy it outside stateMutex_ before oldInstance
+        oldEditorWindow = std::move (slot.editorWindow);
 
         if (instance != nullptr && prepared_)
         {
@@ -280,6 +303,7 @@ void PluginRack::setSlotInstance (int slotIndex,
         publishChainLocked();
     }
 
+    oldEditorWindow.reset();
     if (oldInstance != nullptr)
         oldInstance->releaseResources();
 }
@@ -289,13 +313,14 @@ void PluginRack::clearSlot (int slotIndex)
     if (! isValidSlotIndex (slotIndex))
         return;
 
+    std::unique_ptr<EditorWindow> oldEditorWindow;
     std::unique_ptr<juce::AudioPluginInstance> oldInstance;
 
     {
         const juce::ScopedLock lock (stateMutex_);
         auto& slot = slots_[static_cast<size_t> (slotIndex)];
 
-        slot.editorWindow.reset();
+        oldEditorWindow = std::move (slot.editorWindow);
         oldInstance = std::move (slot.instance);
         slot.displayName.clear();
         slot.identifier.clear();
@@ -304,6 +329,7 @@ void PluginRack::clearSlot (int slotIndex)
         publishChainLocked();
     }
 
+    oldEditorWindow.reset();
     if (oldInstance != nullptr)
         oldInstance->releaseResources();
 }
@@ -510,30 +536,51 @@ void PluginRack::openEditorWindow (int slotIndex)
 
     const juce::String title = slot.displayName.isNotEmpty() ? slot.displayName : slot.instance->getName();
     auto* instancePtr = slot.instance.get();
+    auto aliveToken = aliveToken_;
 
     slot.editorWindow = std::make_unique<EditorWindow> (
         title,
         std::move (editor),
-        [this, instancePtr]()
+        [this, aliveToken = std::move (aliveToken), instancePtr]()
         {
-            const juce::ScopedLock closeLock (stateMutex_);
-            for (int i = 0; i < numSlots_; ++i)
+            // Defer teardown off the EditorWindow::closeButtonPressed call stack
+            // and destroy the window after releasing stateMutex_.
+            juce::MessageManager::callAsync ([this, aliveToken, instancePtr]()
             {
-                auto& s = slots_[static_cast<size_t> (i)];
-                if (s.instance.get() == instancePtr)
+                if (! aliveToken->load (std::memory_order_acquire))
+                    return;
+
+                std::unique_ptr<EditorWindow> windowToDestroy;
                 {
-                    s.editorWindow.reset();
-                    break;
+                    const juce::ScopedLock closeLock (stateMutex_);
+                    for (int i = 0; i < numSlots_; ++i)
+                    {
+                        auto& s = slots_[static_cast<size_t> (i)];
+                        if (s.instance.get() == instancePtr)
+                        {
+                            windowToDestroy = std::move (s.editorWindow);
+                            break;
+                        }
+                    }
                 }
-            }
+                windowToDestroy.reset();
+            });
         });
 }
 
 void PluginRack::closeAllEditorWindows()
 {
-    const juce::ScopedLock lock (stateMutex_);
-    for (int i = 0; i < numSlots_; ++i)
-        slots_[static_cast<size_t> (i)].editorWindow.reset();
+    std::vector<std::unique_ptr<EditorWindow>> windowsToDestroy;
+    {
+        const juce::ScopedLock lock (stateMutex_);
+        for (int i = 0; i < numSlots_; ++i)
+        {
+            auto& w = slots_[static_cast<size_t> (i)].editorWindow;
+            if (w != nullptr)
+                windowsToDestroy.push_back (std::move (w));
+        }
+    }
+    windowsToDestroy.clear();
 }
 
 int PluginRack::getNumSlots() const noexcept

@@ -39,6 +39,7 @@ class PluginRack
 public:
     static constexpr int kDefaultSlots = 4;
     static constexpr int kMaxSlots = 8;
+    static constexpr int kMaxFadeChannels = 8;
 
     explicit PluginRack (int numSlots = kDefaultSlots);
     ~PluginRack();
@@ -100,6 +101,7 @@ private:
     void drainAudioThread() const noexcept;
 
     const int numSlots_;
+    std::shared_ptr<std::atomic<bool>> aliveToken_ { std::make_shared<std::atomic<bool>> (true) };
     mutable juce::CriticalSection stateMutex_; // Non-RT threads only; never acquired in process()
     std::array<SlotData, static_cast<size_t> (kMaxSlots)> slots_;
 
@@ -118,6 +120,8 @@ private:
 
     // Audio-thread-only state (never touched outside process())
     juce::MidiBuffer emptyMidiBuffer_;
+    std::array<float, static_cast<size_t> (kMaxFadeChannels)> lastOutputSamples_ {};
+    std::array<float, static_cast<size_t> (kMaxFadeChannels)> fadeStartSamples_ {};
     bool hasProcessedOnce_ = false;
     uint64_t lastProcessedGeneration_ = 0;
     bool fadeActive_ = false;

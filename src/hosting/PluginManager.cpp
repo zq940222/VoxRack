@@ -62,7 +62,21 @@ void PluginManager::loadState (const juce::File& storageDir)
 
     const juce::File deadMansPedal = getDeadMansPedalFile (storageDir);
     if (deadMansPedal.existsAsFile())
-        juce::PluginDirectoryScanner::applyBlacklistingsFromDeadMansPedal (knownPlugins_, deadMansPedal);
+    {
+        const bool hadPendingCrashEntries = deadMansPedal.loadFileAsString().trim().isNotEmpty();
+        if (hadPendingCrashEntries)
+        {
+            juce::PluginDirectoryScanner::applyBlacklistingsFromDeadMansPedal (knownPlugins_, deadMansPedal);
+
+            if (! storageDir.exists())
+                storageDir.createDirectory();
+
+            if (auto xml = knownPlugins_.createXml())
+                xml->writeTo (xmlFile);
+        }
+
+        deadMansPedal.deleteFile();
+    }
 }
 
 void PluginManager::saveState (const juce::File& storageDir)
