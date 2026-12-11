@@ -29,6 +29,8 @@ add_library(VoxRackCore STATIC
     src/audio/MultiStemRecorder.cpp
     src/audio/BackingTrackPlayer.h
     src/audio/BackingTrackPlayer.cpp
+    src/audio/VoxRackEngine.h
+    src/audio/VoxRackEngine.cpp
     src/dsp/VocalDspParams.h
     src/dsp/VocalChannelDsp.h
     src/dsp/VocalChannelDsp.cpp
@@ -42,6 +44,8 @@ add_library(VoxRackCore STATIC
     src/hosting/PluginManager.cpp
     src/hosting/PluginRack.h
     src/hosting/PluginRack.cpp
+    src/state/SceneManager.h
+    src/state/SceneManager.cpp
 )
 
 target_include_directories(VoxRackCore
@@ -127,6 +131,7 @@ target_sources(VoxRackTests
         tests/RecorderTests.cpp
         tests/BackingTrackTests.cpp
         tests/PluginRackTests.cpp
+        tests/EngineAndSceneTests.cpp
 )
 
 target_link_libraries(VoxRackTests
