@@ -100,6 +100,16 @@ juce_add_gui_app(VoxRack
 target_sources(VoxRack
     PRIVATE
         src/Main.cpp
+        src/ui/VoxRackLookAndFeel.h
+        src/ui/VoxRackLookAndFeel.cpp
+        src/ui/TopBarComponent.h
+        src/ui/TopBarComponent.cpp
+        src/ui/ChannelStripComponents.h
+        src/ui/ChannelStripComponents.cpp
+        src/ui/EffectInspectorComponent.h
+        src/ui/EffectInspectorComponent.cpp
+        src/ui/SettingsDialog.h
+        src/ui/SettingsDialog.cpp
         src/ui/MainComponent.h
         src/ui/MainComponent.cpp
 )

@@ -10,13 +10,14 @@ class MainWindow final : public juce::DocumentWindow
 public:
     explicit MainWindow (const juce::String& name)
         : DocumentWindow (name,
-                          juce::Colour (0xff121418),
+                          juce::Colour (0xff15171c),
                           DocumentWindow::allButtons)
     {
         setUsingNativeTitleBar (true);
         setContentOwned (new voxrack::MainComponent(), true);
         setResizable (true, true);
-        centreWithSize (getWidth(), getHeight());
+        setResizeLimits (1024, 640, 3840, 2160);
+        centreWithSize (1280, 760);
         setVisible (true);
     }
 

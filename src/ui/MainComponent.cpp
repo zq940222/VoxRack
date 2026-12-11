@@ -3,21 +3,353 @@
 namespace voxrack {
 
 MainComponent::MainComponent()
+    : storageDir_ (juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                       .getChildFile ("VoxRack")),
+      recordingDir_ (juce::File::getSpecialLocation (juce::File::userMusicDirectory)
+                         .getChildFile ("VoxRack Recordings")),
+      micStrip_ (engine_, pluginManager_),
+      bgmStrip_ (engine_),
+      fxStrip_ (engine_),
+      masterStrip_ (engine_),
+      inspector_ (engine_)
 {
-    setSize (1200, 760);
+    juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel_);
+    setLookAndFeel (&lookAndFeel_);
+
+    addAndMakeVisible (topBar_);
+    addAndMakeVisible (micStrip_);
+    addAndMakeVisible (bgmStrip_);
+    addAndMakeVisible (fxStrip_);
+    addAndMakeVisible (masterStrip_);
+    addAndMakeVisible (inspector_);
+
+    // Wire TopBar callbacks
+    topBar_.onSelectScene = [this] (const juce::String& id) { handleSelectScene (id); };
+    topBar_.onDeleteUserScene = [this] (const juce::String& id) { handleDeleteUserScene (id); };
+    topBar_.onSaveSceneClicked = [this] { handleSaveScene(); };
+    topBar_.onToggleRecordClicked = [this] { handleToggleRecord(); };
+    topBar_.onOpenRecordDirClicked = [this] { handleOpenRecordDirectory(); };
+    topBar_.onToggleMonitor = [this] (bool enabled)
+    {
+        auto m = engine_.getMixerParams();
+        m.softwareMonitorEnabled = enabled;
+        engine_.setMixerParams (m);
+    };
+    topBar_.onOpenSettingsClicked = [this] { openSettingsWindow (0); };
+
+    // Wire ChannelStrip & Inspector cross-sync callbacks
+    micStrip_.onInspectModule = [this] (InspectorTarget target) { selectInspectorTarget (target); };
+    micStrip_.onOpenPluginSettings = [this] { openSettingsWindow (1); };
+    micStrip_.onParamsChanged = [this] { inspector_.syncFromEngine(); };
+    micStrip_.onStatusMessage = [this] (const juce::String& msg, bool isErr)
+    {
+        topBar_.setStatusMessage (msg, isErr);
+    };
+
+    bgmStrip_.onStatusMessage = [this] (const juce::String& msg, bool isErr)
+    {
+        topBar_.setStatusMessage (msg, isErr);
+    };
+
+    fxStrip_.onInspectModule = [this] (InspectorTarget target) { selectInspectorTarget (target); };
+    fxStrip_.onParamsChanged = [this] { inspector_.syncFromEngine(); };
+
+    inspector_.onParamsChanged = [this]
+    {
+        micStrip_.syncFromEngine();
+        fxStrip_.syncFromEngine();
+    };
+
+    initializeAudioAndState();
+
+    setSize (1280, 760);
+    startTimerHz (30);
+}
+
+MainComponent::~MainComponent()
+{
+    stopTimer();
+
+    juce::ModalComponentManager::getInstance()->cancelAllModalComponents();
+    settingsWindow_.reset();
+
+    if (engine_.getRecorder().isRecording())
+        engine_.getRecorder().stopRecording();
+
+    engine_.getPluginRack().closeAllEditorWindows();
+    engine_.disableSecondaryStreamOutput();
+    engine_.getPrimaryDeviceManager().removeAudioCallback (&engine_);
+
+    savePersistentState();
+    setLookAndFeel (nullptr);
+    juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+}
+
+void MainComponent::initializeAudioAndState()
+{
+    storageDir_.createDirectory();
+
+    pluginManager_.loadState (storageDir_);
+    sceneManager_.loadUserPresets (storageDir_.getChildFile ("scenes.json"));
+    factoryPresets_ = SceneManager::createFactoryPresets();
+
+    // Initialize primary audio device (fallback to 0 inputs if no microphone attached)
+    auto& dm = engine_.getPrimaryDeviceManager();
+    auto err = dm.initialiseWithDefaultDevices (1, 2);
+    if (err.isNotEmpty())
+        err = dm.initialiseWithDefaultDevices (0, 2);
+    dm.addAudioCallback (&engine_);
+
+    if (err.isNotEmpty())
+        topBar_.setStatusMessage ("音频设备初始化提示: " + err, true);
+    else
+        topBar_.setStatusMessage ("就绪 · 音频引擎运行中", false);
+
+    // Apply first factory preset (直播聊天) on startup
+    if (! factoryPresets_.empty())
+    {
+        juce::String applyErr;
+        if (sceneManager_.applySceneToEngine (factoryPresets_.front(), engine_, &pluginManager_, applyErr))
+            activePresetId_ = factoryPresets_.front().id;
+    }
+
+    refreshSceneButtons();
+    selectInspectorTarget (InspectorTarget::VocalEq);
+    syncAllUiFromEngine();
+}
+
+void MainComponent::savePersistentState()
+{
+    storageDir_.createDirectory();
+    sceneManager_.saveUserPresets (storageDir_.getChildFile ("scenes.json"));
+    pluginManager_.saveState (storageDir_);
+}
+
+void MainComponent::refreshSceneButtons()
+{
+    topBar_.setScenes (factoryPresets_, sceneManager_.getUserPresets(), activePresetId_);
+}
+
+void MainComponent::syncAllUiFromEngine()
+{
+    topBar_.setMonitorEnabled (engine_.getMixerParams().softwareMonitorEnabled);
+    micStrip_.syncFromEngine();
+    bgmStrip_.syncFromEngine();
+    fxStrip_.syncFromEngine();
+    masterStrip_.syncFromEngine();
+    inspector_.syncFromEngine();
+}
+
+void MainComponent::selectInspectorTarget (InspectorTarget target)
+{
+    inspector_.setTarget (target);
+    micStrip_.setSelectedInspector (target);
+    fxStrip_.setSelectedInspector (target);
+}
+
+void MainComponent::handleSelectScene (const juce::String& presetId)
+{
+    const ScenePreset* found = nullptr;
+    for (const auto& p : factoryPresets_)
+    {
+        if (p.id == presetId)
+        {
+            found = &p;
+            break;
+        }
+    }
+    if (found == nullptr)
+    {
+        for (const auto& p : sceneManager_.getUserPresets())
+        {
+            if (p.id == presetId)
+            {
+                found = &p;
+                break;
+            }
+        }
+    }
+    if (found == nullptr)
+        return;
+
+    juce::String errorOut;
+    if (! sceneManager_.applySceneToEngine (*found, engine_, &pluginManager_, errorOut))
+    {
+        topBar_.setStatusMessage (errorOut, true);
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                "无法切换场景",
+                                                errorOut,
+                                                "知道了");
+        return;
+    }
+
+    activePresetId_ = found->id;
+    refreshSceneButtons();
+    syncAllUiFromEngine();
+    topBar_.setStatusMessage ("已切换场景: " + found->name, false);
+}
+
+void MainComponent::handleSaveScene()
+{
+    auto* aw = new juce::AlertWindow ("保存当前场景",
+                                      "请输入新场景名称（将保存混音、内置效果及插件链状态）:",
+                                      juce::MessageBoxIconType::QuestionIcon);
+    aw->addTextEditor ("sceneName", "我的场景 " + juce::String (sceneManager_.getUserPresets().size() + 1), "场景名称:");
+    aw->addButton ("保存", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    aw->addButton ("取消", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    aw->enterModalState (true,
+                         juce::ModalCallbackFunction::create ([safeThis, aw] (int result)
+                         {
+                             if (result != 1 || safeThis == nullptr)
+                                 return;
+
+                             const auto name = aw->getTextEditorContents ("sceneName").trim();
+                             if (name.isEmpty())
+                                 return;
+
+                             ScenePreset preset;
+                             preset.id = "user_" + juce::Uuid().toString();
+                             preset.name = name;
+                             preset.isFactory = false;
+                             preset.mixer = safeThis->engine_.getMixerParams();
+                             preset.vocal = safeThis->engine_.getVocalChainParams();
+                             preset.reverb = safeThis->engine_.getReverbParams();
+                             preset.delay = safeThis->engine_.getDelayParams();
+                             preset.ducker = safeThis->engine_.getAutoDuckerParams();
+                             preset.plugins = safeThis->engine_.getPluginRack().captureSnapshots();
+
+                             safeThis->sceneManager_.addOrUpdateUserPreset (preset);
+                             safeThis->activePresetId_ = preset.id;
+                             safeThis->savePersistentState();
+                             safeThis->refreshSceneButtons();
+                             safeThis->topBar_.setStatusMessage ("已保存场景: " + name, false);
+                         }),
+                         true);
+}
+
+void MainComponent::handleDeleteUserScene (const juce::String& presetId)
+{
+    if (sceneManager_.deleteUserPreset (presetId))
+    {
+        if (activePresetId_ == presetId)
+            activePresetId_.clear();
+        savePersistentState();
+        refreshSceneButtons();
+        topBar_.setStatusMessage ("已删除用户场景", false);
+    }
+}
+
+void MainComponent::handleToggleRecord()
+{
+    auto& recorder = engine_.getRecorder();
+    if (recorder.isRecording())
+    {
+        recorder.stopRecording();
+        topBar_.setRecordingState (false, 0.0);
+        topBar_.setStatusMessage ("录音已保存至: " + recorder.getLastRecordingDirectory().getFileName(), false);
+        return;
+    }
+
+    const auto selection = topBar_.getStemSelection();
+    if (! selection.recordDry && ! selection.recordWet && ! selection.recordMix)
+    {
+        topBar_.setStatusMessage ("请至少勾选一个录音分轨（干声 / 湿声 / 混音）", true);
+        return;
+    }
+
+    recordingDir_.createDirectory();
+    const int latencySamples = engine_.getPluginRack().getTotalLatencySamples();
+    if (recorder.startRecording (recordingDir_, selection, latencySamples))
+    {
+        topBar_.setRecordingState (true, 0.0);
+        topBar_.setStatusMessage ("正在多轨录音 (24-bit WAV)...", false);
+    }
+    else
+    {
+        topBar_.setStatusMessage ("启动录音失败，请检查磁盘权限与空间", true);
+    }
+}
+
+void MainComponent::handleOpenRecordDirectory()
+{
+    auto targetDir = engine_.getRecorder().getLastRecordingDirectory();
+    if (! targetDir.isDirectory())
+    {
+        recordingDir_.createDirectory();
+        targetDir = recordingDir_;
+    }
+    targetDir.revealToUser();
+}
+
+void MainComponent::openSettingsWindow (int tabIndex)
+{
+    if (settingsWindow_ != nullptr)
+    {
+        settingsWindow_->selectTab (tabIndex);
+        return;
+    }
+
+    settingsWindow_ = std::make_unique<SettingsDialogWindow> (
+        engine_,
+        pluginManager_,
+        storageDir_,
+        tabIndex,
+        [this]
+        {
+            settingsWindow_.reset();
+            savePersistentState();
+        });
+}
+
+void MainComponent::timerCallback()
+{
+    const auto levels = engine_.getMeterLevels();
+
+    micStrip_.updateMeter (levels.micPeakDb);
+    bgmStrip_.updateRealtime (levels.bgmPeakDb, levels.duckGrDb);
+    fxStrip_.updateMeter (levels.fxPeakDb);
+    masterStrip_.updateMeters (levels.monitorPeakDb, levels.streamPeakDb);
+    inspector_.updateCompressorGr (levels.compGrDb);
+
+    const auto& recorder = engine_.getRecorder();
+    topBar_.setRecordingState (recorder.isRecording(), recorder.getRecordedSeconds());
 }
 
 void MainComponent::paint (juce::Graphics& g)
 {
-    g.fillAll (juce::Colour (0xff121418));
-
-    g.setColour (juce::Colours::white);
-    g.setFont (juce::FontOptions (24.0f, juce::Font::bold));
-    g.drawText ("VoxRack", getLocalBounds(), juce::Justification::centred, true);
+    g.fillAll (theme::kBackground);
 }
 
 void MainComponent::resized()
 {
+    auto area = getLocalBounds();
+
+    // Top bar (brand, scenes, record cluster, monitor, settings)
+    topBar_.setBounds (area.removeFromTop (76));
+
+    auto body = area.reduced (8);
+
+    // Bottom docked effect inspector (~208px)
+    const int inspectorH = std::clamp (static_cast<int> (static_cast<float> (body.getHeight()) * 0.31f), 192, 232);
+    inspector_.setBounds (body.removeFromBottom (inspectorH));
+    body.removeFromBottom (8);
+
+    // 4 vertical channel strips side-by-side
+    const int gap = 8;
+    const float totalW = static_cast<float> (body.getWidth() - gap * 3);
+    const int micW = static_cast<int> (totalW * 0.30f);
+    const int bgmW = static_cast<int> (totalW * 0.26f);
+    const int fxW = static_cast<int> (totalW * 0.22f);
+
+    micStrip_.setBounds (body.removeFromLeft (micW));
+    body.removeFromLeft (gap);
+    bgmStrip_.setBounds (body.removeFromLeft (bgmW));
+    body.removeFromLeft (gap);
+    fxStrip_.setBounds (body.removeFromLeft (fxW));
+    body.removeFromLeft (gap);
+    masterStrip_.setBounds (body);
 }
 
 } // namespace voxrack
