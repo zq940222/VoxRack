@@ -10,19 +10,22 @@ inline juce::String u8 (const char* utf8Text)
 }
 
 namespace theme {
-inline const juce::Colour kBackground     { 0xff15171c };
-inline const juce::Colour kPanelSurface   { 0xff1e2128 };
-inline const juce::Colour kPanelElevated  { 0xff262a34 };
-inline const juce::Colour kControlBg      { 0xff111318 };
-inline const juce::Colour kBorder         { 0xff2e3440 };
-inline const juce::Colour kBorderLight    { 0xff3b4252 };
-inline const juce::Colour kTextPrimary    { 0xfff1f5f9 };
+inline const juce::Colour kBackground     { 0xff0d0f14 };
+inline const juce::Colour kPanelSurface   { 0xff161a23 };
+inline const juce::Colour kPanelElevated  { 0xff222735 };
+inline const juce::Colour kControlBg      { 0xff090b10 };
+inline const juce::Colour kBorder         { 0xff252b38 };
+inline const juce::Colour kBorderLight    { 0xff363f52 };
+inline const juce::Colour kGlassRim       { 0x1affffff };
+inline const juce::Colour kTextPrimary    { 0xfff3f6fc };
 inline const juce::Colour kTextSecondary  { 0xff94a3b8 };
-inline const juce::Colour kTextMuted      { 0xff64748b };
+inline const juce::Colour kTextMuted      { 0xff5a667a };
 inline const juce::Colour kAccentCyan     { 0xff38bdf8 };
-inline const juce::Colour kAccentCyanDim  { 0xff0ea5e9 };
-inline const juce::Colour kRecordCrimson  { 0xffef4444 };
-inline const juce::Colour kSuccessGreen   { 0xff22c55e };
+inline const juce::Colour kAccentCyanDim  { 0xff0284c7 };
+inline const juce::Colour kAccentViolet   { 0xffa78bfa };
+inline const juce::Colour kAccentEmerald  { 0xff10b981 };
+inline const juce::Colour kRecordCrimson  { 0xfff43f5e };
+inline const juce::Colour kSuccessGreen   { 0xff10b981 };
 inline const juce::Colour kWarningAmber   { 0xfff59e0b };
 } // namespace theme
 

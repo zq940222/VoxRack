@@ -221,15 +221,63 @@ juce::String TopBarComponent::formatTimeMmSs (double seconds)
 
 void TopBarComponent::paint (juce::Graphics& g)
 {
-    g.fillAll (theme::kPanelSurface);
+    const auto bounds = getLocalBounds().toFloat();
 
-    // Subtle cyan brand accent dot
+    // Brushed obsidian console header gradient
+    juce::ColourGradient bgGrad (juce::Colour (0xff1a1f2b), 0.0f, 0.0f,
+                                 juce::Colour (0xff11141c), 0.0f, bounds.getBottom(), false);
+    g.setGradientFill (bgGrad);
+    g.fillRect (bounds);
+
+    // Subtle top specular rim
+    g.setColour (theme::kGlassRim);
+    g.drawHorizontalLine (0, 0.0f, bounds.getWidth());
+
+    // Custom glowing 3-bar VoxRack emblem icon
+    const auto emblem = juce::Rectangle<float> (12.0f, 10.0f, 24.0f, 24.0f);
+    g.setColour (theme::kAccentCyan.withAlpha (0.14f));
+    g.fillRoundedRectangle (emblem.expanded (1.5f), 7.5f);
+    juce::ColourGradient badgeGrad (juce::Colour (0xff1d2738), emblem.getX(), emblem.getY(),
+                                    juce::Colour (0xff0e131d), emblem.getX(), emblem.getBottom(), false);
+    g.setGradientFill (badgeGrad);
+    g.fillRoundedRectangle (emblem, 6.0f);
+    g.setColour (theme::kAccentCyan.withAlpha (0.65f));
+    g.drawRoundedRectangle (emblem, 6.0f, 1.0f);
+
+    // 3 glowing waveform bars inside emblem
     g.setColour (theme::kAccentCyan);
-    g.fillEllipse (12.0f, 16.0f, 8.0f, 8.0f);
+    g.fillRoundedRectangle (emblem.getX() + 5.0f, emblem.getY() + 9.0f, 3.0f, 10.0f, 1.5f);
+    g.setColour (theme::kAccentCyan.brighter (0.35f));
+    g.fillRoundedRectangle (emblem.getX() + 10.5f, emblem.getY() + 5.0f, 3.0f, 14.0f, 1.5f);
+    g.setColour (theme::kAccentViolet);
+    g.fillRoundedRectangle (emblem.getX() + 16.0f, emblem.getY() + 8.0f, 3.0f, 11.0f, 1.5f);
 
-    // Bottom divider
-    g.setColour (theme::kBorder);
-    g.drawHorizontalLine (getHeight() - 1, 0.0f, static_cast<float> (getWidth()));
+    // Recessed OLED pod around the Record cluster
+    if (! recordButton_.getBounds().isEmpty() && ! openDirButton_.getBounds().isEmpty())
+    {
+        const auto pod = recordButton_.getBounds().getUnion (openDirButton_.getBounds()).toFloat().expanded (5.0f, 3.0f);
+        g.setColour (theme::kControlBg);
+        g.fillRoundedRectangle (pod, 7.0f);
+        g.setColour (isRecording_ ? theme::kRecordCrimson.withAlpha (0.65f) : theme::kBorderLight.withAlpha (0.65f));
+        g.drawRoundedRectangle (pod, 7.0f, 1.0f);
+    }
+
+    // Recessed Scene Preset Dock
+    if (! sceneButtons_.empty())
+    {
+        auto dock = sceneButtons_.front()->getBounds();
+        for (const auto& btn : sceneButtons_)
+            dock = dock.getUnion (btn->getBounds());
+        const auto dockF = dock.toFloat().expanded (4.0f, 2.0f);
+        g.setColour (theme::kControlBg.withAlpha (0.85f));
+        g.fillRoundedRectangle (dockF, 7.0f);
+        g.setColour (theme::kBorder.withAlpha (0.9f));
+        g.drawRoundedRectangle (dockF, 7.0f, 1.0f);
+    }
+
+    // Bottom metallic divider
+    g.setColour (theme::kBorderLight.withAlpha (0.75f));
+    g.drawHorizontalLine (getHeight() - 1, 0.0f, bounds.getWidth());
 }
 
 void TopBarComponent::resized()
@@ -238,41 +286,42 @@ void TopBarComponent::resized()
 
     // Top row: Brand + Right-side controls (Monitor, Settings, Record cluster)
     auto topRow = area.removeFromTop (32);
-    brandLabel_.setBounds (topRow.removeFromLeft (106).withTrimmedLeft (14));
+    brandLabel_.setBounds (topRow.removeFromLeft (124).withTrimmedLeft (32));
 
-    settingsButton_.setBounds (topRow.removeFromRight (74).reduced (2, 1));
+    settingsButton_.setBounds (topRow.removeFromRight (76).reduced (2, 1));
     topRow.removeFromRight (6);
-    monitorToggleButton_.setBounds (topRow.removeFromRight (88).reduced (2, 1));
-    topRow.removeFromRight (12);
+    monitorToggleButton_.setBounds (topRow.removeFromRight (90).reduced (2, 1));
+    topRow.removeFromRight (16);
 
     // Record cluster on right-center
     openDirButton_.setBounds (topRow.removeFromRight (68).reduced (2, 2));
     mixStemToggle_.setBounds (topRow.removeFromRight (52));
     wetStemToggle_.setBounds (topRow.removeFromRight (52));
     dryStemToggle_.setBounds (topRow.removeFromRight (52));
-    recordTimerLabel_.setBounds (topRow.removeFromRight (54));
-    recordButton_.setBounds (topRow.removeFromRight (82).reduced (2, 1));
+    recordTimerLabel_.setBounds (topRow.removeFromRight (56));
+    recordButton_.setBounds (topRow.removeFromRight (84).reduced (2, 1));
 
     // Remaining middle space on top row for status message
-    topRow.removeFromRight (8);
+    topRow.removeFromRight (14);
     statusLabel_.setBounds (topRow);
 
     // Second row: Scene preset pills + Save Scene button
-    area.removeFromTop (5);
+    area.removeFromTop (6);
     auto sceneRow = area.removeFromTop (26);
-    saveSceneButton_.setBounds (sceneRow.removeFromRight (84).reduced (2, 0));
-    sceneRow.removeFromRight (6);
+    saveSceneButton_.setBounds (sceneRow.removeFromRight (88).reduced (2, 0));
+    sceneRow.removeFromRight (8);
 
     const int numScenes = static_cast<int> (sceneButtons_.size());
     if (numScenes > 0)
     {
-        const int maxPillW = 96;
+        sceneRow.removeFromLeft (4);
+        const int maxPillW = 98;
         const int pillW = std::min (maxPillW, std::max (60, sceneRow.getWidth() / numScenes - 4));
         for (auto& btn : sceneButtons_)
         {
             if (sceneRow.getWidth() < 48)
                 break;
-            btn->setBounds (sceneRow.removeFromLeft (pillW).reduced (2, 0));
+            btn->setBounds (sceneRow.removeFromLeft (pillW).reduced (2, 1));
             sceneRow.removeFromLeft (2);
         }
     }

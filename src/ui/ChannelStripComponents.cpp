@@ -15,26 +15,53 @@ void configureStripHeader (juce::Label& label, const juce::String& text, juce::C
     label.setJustificationType (juce::Justification::centred);
 }
 
-void configureVerticalFader (juce::Slider& fader)
+void configureVerticalFader (juce::Slider& fader, juce::Colour accent = theme::kAccentCyan)
 {
     fader.setSliderStyle (juce::Slider::LinearVertical);
     fader.setRange (-60.0, 12.0, 0.1);
     fader.setSkewFactorFromMidPoint (-12.0);
     fader.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 16);
     fader.setTextValueSuffix (" dB");
+    fader.setColour (juce::Slider::trackColourId, accent);
+    fader.setColour (juce::Slider::thumbColourId, accent);
 }
 
 void drawStripCard (juce::Graphics& g, juce::Rectangle<int> bounds, juce::Colour topAccent)
 {
     const auto r = bounds.toFloat().reduced (1.0f);
-    g.setColour (theme::kPanelSurface);
-    g.fillRoundedRectangle (r, 8.0f);
 
-    g.setColour (topAccent.withAlpha (0.85f));
-    g.fillRoundedRectangle (r.getX() + 1.0f, r.getY() + 1.0f, r.getWidth() - 2.0f, 3.0f, 2.0f);
+    // Subtle cast drop shadow
+    g.setColour (juce::Colours::black.withAlpha (0.45f));
+    g.fillRoundedRectangle (r.translated (0.0f, 2.0f), 10.0f);
 
-    g.setColour (theme::kBorder);
-    g.drawRoundedRectangle (r, 8.0f, 1.0f);
+    // Vertical brushed anodized chassis gradient
+    juce::ColourGradient cardGrad (juce::Colour (0xff1c212c), r.getX(), r.getY(),
+                                   juce::Colour (0xff12151d), r.getX(), r.getBottom(), false);
+    g.setGradientFill (cardGrad);
+    g.fillRoundedRectangle (r, 9.0f);
+
+    // Soft top ambient accent wash (hardware channel glow)
+    {
+        juce::Graphics::ScopedSaveState clipState (g);
+        juce::Path clipPath;
+        clipPath.addRoundedRectangle (r, 9.0f);
+        g.reduceClipRegion (clipPath);
+
+        juce::ColourGradient glowGrad (topAccent.withAlpha (0.14f), r.getCentreX(), r.getY(),
+                                       topAccent.withAlpha (0.0f), r.getCentreX(), r.getY() + 44.0f, false);
+        g.setGradientFill (glowGrad);
+        g.fillRect (r.getX(), r.getY(), r.getWidth(), 44.0f);
+
+        // Glowing 3px channel-identity accent bar across top
+        g.setColour (topAccent.withAlpha (0.92f));
+        g.fillRect (r.getX(), r.getY(), r.getWidth(), 3.0f);
+    }
+
+    // Subtle top specular inner rim & outer border
+    g.setColour (theme::kGlassRim);
+    g.drawHorizontalLine (static_cast<int> (r.getY()) + 3, r.getX() + 6.0f, r.getRight() - 6.0f);
+    g.setColour (theme::kBorderLight.withAlpha (0.65f));
+    g.drawRoundedRectangle (r, 9.0f, 1.0f);
 }
 
 bool isSupportedAudioFile (const juce::String& path)
@@ -77,20 +104,44 @@ void MicChannelStrip::BuiltInModuleRow::setSelected (bool selected)
 void MicChannelStrip::BuiltInModuleRow::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat().reduced (0.5f);
-    g.setColour (selected_ ? theme::kPanelElevated.brighter (0.12f) : theme::kControlBg);
-    g.fillRoundedRectangle (bounds, 4.0f);
 
-    g.setColour (selected_ ? theme::kAccentCyan : theme::kBorder);
-    g.drawRoundedRectangle (bounds, 4.0f, selected_ ? 1.4f : 1.0f);
+    juce::ColourGradient bgGrad (selected_ ? juce::Colour (0xff263144) : juce::Colour (0xff151923),
+                                 bounds.getX(), bounds.getY(),
+                                 selected_ ? juce::Colour (0xff1a2232) : juce::Colour (0xff0e1118),
+                                 bounds.getX(), bounds.getBottom(), false);
+    g.setGradientFill (bgGrad);
+    g.fillRoundedRectangle (bounds, 5.0f);
 
-    // Bypass indicator dot
-    const auto dot = dotBounds_.toFloat().reduced (5.0f);
-    g.setColour (enabled_ ? theme::kSuccessGreen : theme::kTextMuted.withAlpha (0.5f));
-    g.fillEllipse (dot);
+    if (selected_)
+    {
+        // Glowing left selection accent bar
+        g.setColour (theme::kAccentCyan);
+        g.fillRoundedRectangle (bounds.getX() + 1.0f, bounds.getY() + 3.0f, 2.5f, bounds.getHeight() - 6.0f, 1.2f);
+    }
+
+    g.setColour (selected_ ? theme::kAccentCyan.withAlpha (0.80f) : theme::kBorderLight.withAlpha (0.55f));
+    g.drawRoundedRectangle (bounds, 5.0f, selected_ ? 1.2f : 0.9f);
+
+    // Illuminated LED power dot with soft halo
+    const auto dot = dotBounds_.toFloat().reduced (5.5f).translated (2.0f, 0.0f);
+    if (enabled_)
+    {
+        g.setColour (theme::kAccentEmerald.withAlpha (0.28f));
+        g.fillEllipse (dot.expanded (2.5f));
+        g.setColour (theme::kAccentEmerald);
+        g.fillEllipse (dot);
+    }
+    else
+    {
+        g.setColour (theme::kControlBg);
+        g.fillEllipse (dot);
+        g.setColour (theme::kTextMuted.withAlpha (0.55f));
+        g.drawEllipse (dot, 1.0f);
+    }
 
     g.setColour (enabled_ ? theme::kTextPrimary : theme::kTextSecondary);
     g.setFont (VoxRackLookAndFeel::makeFont (12.0f, selected_));
-    g.drawFittedText (title_, getLocalBounds().withTrimmedLeft (24).withTrimmedRight (6),
+    g.drawFittedText (title_, getLocalBounds().withTrimmedLeft (26).withTrimmedRight (6),
                       juce::Justification::centredLeft, 1);
 }
 
@@ -139,29 +190,50 @@ void MicChannelStrip::PluginSlotRow::setSlotState (bool occupied, const juce::St
 void MicChannelStrip::PluginSlotRow::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat().reduced (0.5f);
-    g.setColour (occupied_ ? theme::kPanelElevated : theme::kControlBg.withAlpha (0.7f));
-    g.fillRoundedRectangle (bounds, 4.0f);
-
-    g.setColour (occupied_ && ! bypassed_ ? theme::kAccentCyan.withAlpha (0.55f) : theme::kBorder);
-    g.drawRoundedRectangle (bounds, 4.0f, 1.0f);
 
     if (occupied_)
     {
-        const auto dot = bypassBounds_.toFloat().reduced (5.0f);
-        g.setColour (bypassed_ ? theme::kTextMuted : theme::kAccentCyan);
-        g.fillEllipse (dot);
+        juce::ColourGradient cardGrad (juce::Colour (0xff242b3a), bounds.getX(), bounds.getY(),
+                                       juce::Colour (0xff171b25), bounds.getX(), bounds.getBottom(), false);
+        g.setGradientFill (cardGrad);
+        g.fillRoundedRectangle (bounds, 5.0f);
+
+        g.setColour (! bypassed_ ? theme::kAccentCyan.withAlpha (0.65f) : theme::kBorderLight.withAlpha (0.55f));
+        g.drawRoundedRectangle (bounds, 5.0f, 1.0f);
+
+        const auto dot = bypassBounds_.toFloat().reduced (5.5f).translated (1.5f, 0.0f);
+        if (! bypassed_)
+        {
+            g.setColour (theme::kAccentCyan.withAlpha (0.28f));
+            g.fillEllipse (dot.expanded (2.2f));
+            g.setColour (theme::kAccentCyan);
+            g.fillEllipse (dot);
+        }
+        else
+        {
+            g.setColour (theme::kControlBg);
+            g.fillEllipse (dot);
+            g.setColour (theme::kTextMuted);
+            g.drawEllipse (dot, 1.0f);
+        }
 
         g.setColour (bypassed_ ? theme::kTextMuted : theme::kTextPrimary);
-        g.setFont (VoxRackLookAndFeel::makeFont (11.5f, false));
+        g.setFont (VoxRackLookAndFeel::makeFont (11.5f, ! bypassed_));
         g.drawFittedText (displayName_,
-                          getLocalBounds().withTrimmedLeft (22).withTrimmedRight (6),
+                          getLocalBounds().withTrimmedLeft (24).withTrimmedRight (8),
                           juce::Justification::centredLeft, 1);
     }
     else
     {
+        g.setColour (theme::kControlBg.withAlpha (0.85f));
+        g.fillRoundedRectangle (bounds, 5.0f);
+
+        g.setColour (theme::kBorder.withAlpha (0.90f));
+        g.drawRoundedRectangle (bounds, 5.0f, 0.9f);
+
         g.setColour (theme::kTextMuted);
         g.setFont (VoxRackLookAndFeel::makeFont (11.0f, false));
-        g.drawFittedText (u8 ("+ 插件槽 ") + juce::String (slotIndex_ + 1),
+        g.drawFittedText (u8 ("+ 插入插件 ") + juce::String (slotIndex_ + 1),
                           getLocalBounds().reduced (6, 0),
                           juce::Justification::centred, 1);
     }
@@ -709,7 +781,7 @@ BgmChannelStrip::BgmChannelStrip (VoxRackEngine& engine)
 
     addAndMakeVisible (duckGrMeter_);
 
-    configureVerticalFader (fader_);
+    configureVerticalFader (fader_, theme::kAccentEmerald);
     fader_.onValueChange = [this]
     {
         auto m = engine_.getMixerParams();
@@ -952,7 +1024,7 @@ FxChannelStrip::FxChannelStrip (VoxRackEngine& engine)
     };
     addAndMakeVisible (inspectFxButton_);
 
-    configureVerticalFader (fader_);
+    configureVerticalFader (fader_, theme::kAccentViolet);
     fader_.onValueChange = [this]
     {
         auto m = engine_.getMixerParams();

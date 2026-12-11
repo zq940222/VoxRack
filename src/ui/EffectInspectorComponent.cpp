@@ -62,12 +62,16 @@ float EffectInspectorComponent::EqCurveDisplay::yToDb (float y, juce::Rectangle<
 void EffectInspectorComponent::EqCurveDisplay::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
-    g.setColour (theme::kControlBg);
-    g.fillRoundedRectangle (bounds, 6.0f);
-    g.setColour (theme::kBorder);
-    g.drawRoundedRectangle (bounds, 6.0f, 1.0f);
 
-    const auto plot = bounds.reduced (22.0f, 14.0f);
+    // Deep OLED glass backdrop with subtle radial center sheen
+    juce::ColourGradient oledGrad (juce::Colour (0xff101520), bounds.getCentreX(), bounds.getCentreY(),
+                                   juce::Colour (0xff07090e), bounds.getX(), bounds.getBottom(), true);
+    g.setGradientFill (oledGrad);
+    g.fillRoundedRectangle (bounds, 8.0f);
+    g.setColour (theme::kBorderLight.withAlpha (0.65f));
+    g.drawRoundedRectangle (bounds, 8.0f, 1.0f);
+
+    const auto plot = bounds.reduced (24.0f, 15.0f);
     if (plot.getWidth() < 20.0f || plot.getHeight() < 20.0f)
         return;
 
@@ -77,7 +81,7 @@ void EffectInspectorComponent::EqCurveDisplay::paint (juce::Graphics& g)
     for (float f : gridFreqs)
     {
         const float x = freqToX (f, plot);
-        g.setColour (theme::kBorder.withAlpha (0.65f));
+        g.setColour (theme::kBorder.withAlpha (0.55f));
         g.drawVerticalLine (static_cast<int> (std::round (x)), plot.getY(), plot.getBottom());
 
         g.setColour (theme::kTextMuted);
@@ -91,7 +95,7 @@ void EffectInspectorComponent::EqCurveDisplay::paint (juce::Graphics& g)
     for (float db : { -12.0f, -6.0f, 0.0f, 6.0f, 12.0f })
     {
         const float y = dbToY (db, plot);
-        g.setColour (db == 0.0f ? theme::kBorderLight : theme::kBorder.withAlpha (0.55f));
+        g.setColour (db == 0.0f ? theme::kBorderLight.withAlpha (0.85f) : theme::kBorder.withAlpha (0.45f));
         g.drawHorizontalLine (static_cast<int> (std::round (y)), plot.getX(), plot.getRight());
     }
 
@@ -157,28 +161,41 @@ void EffectInspectorComponent::EqCurveDisplay::paint (juce::Graphics& g)
     fillPath.closeSubPath();
 
     const auto curveColour = params_.enabled ? theme::kAccentCyan : theme::kTextMuted;
-    g.setColour (curveColour.withAlpha (0.16f));
+    juce::ColourGradient fillGrad (curveColour.withAlpha (0.28f), plot.getCentreX(), plot.getY(),
+                                   curveColour.withAlpha (0.03f), plot.getCentreX(), plot.getBottom(), false);
+    g.setGradientFill (fillGrad);
     g.fillPath (fillPath);
 
-    g.setColour (curveColour);
-    g.strokePath (curvePath, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    // Soft outer bloom + crisp core EQ curve
+    g.setColour (curveColour.withAlpha (0.20f));
+    g.strokePath (curvePath, juce::PathStrokeType (5.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour (curveColour.brighter (0.15f));
+    g.strokePath (curvePath, juce::PathStrokeType (2.1f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-    // Draggable band nodes
+    // Color-coded luminous draggable band handles
     const std::array<EqBandParams, 4> bands {
         params_.lowShelf, params_.mid1, params_.mid2, params_.highShelf
     };
     const std::array<const char*, 4> labels { "L", "1", "2", "H" };
+    const std::array<juce::Colour, 4> bandCols {
+        theme::kWarningAmber, theme::kAccentCyan, theme::kAccentViolet, theme::kAccentEmerald
+    };
 
     for (size_t i = 0; i < 4; ++i)
     {
         const float cx = freqToX (bands[i].freqHz, plot);
         const float cy = dbToY (bands[i].gainDb, plot);
-        const float r = (draggedBand_ == static_cast<int> (i)) ? 8.0f : 6.5f;
+        const bool isDragged = (draggedBand_ == static_cast<int> (i));
+        const float r = isDragged ? 8.5f : 7.0f;
+        const auto col = params_.enabled ? bandCols[i] : theme::kTextMuted;
 
-        g.setColour (theme::kPanelSurface);
+        g.setColour (col.withAlpha (isDragged ? 0.35f : 0.18f));
+        g.fillEllipse (cx - r - 3.0f, cy - r - 3.0f, (r + 3.0f) * 2.0f, (r + 3.0f) * 2.0f);
+
+        g.setColour (juce::Colour (0xff121620));
         g.fillEllipse (cx - r, cy - r, r * 2.0f, r * 2.0f);
-        g.setColour (curveColour);
-        g.drawEllipse (cx - r, cy - r, r * 2.0f, r * 2.0f, 1.8f);
+        g.setColour (col);
+        g.drawEllipse (cx - r, cy - r, r * 2.0f, r * 2.0f, 2.0f);
 
         g.setColour (theme::kTextPrimary);
         g.setFont (VoxRackLookAndFeel::makeFont (9.0f, true));
@@ -563,16 +580,26 @@ void EffectInspectorComponent::updateCompressorGr (float compGrDb)
 void EffectInspectorComponent::paint (juce::Graphics& g)
 {
     const auto r = getLocalBounds().toFloat().reduced (1.0f);
-    g.setColour (theme::kPanelSurface);
-    g.fillRoundedRectangle (r, 8.0f);
-    g.setColour (theme::kBorder);
-    g.drawRoundedRectangle (r, 8.0f, 1.0f);
+
+    juce::ColourGradient dockGrad (juce::Colour (0xff1a1f2a), r.getX(), r.getY(),
+                                   juce::Colour (0xff11141c), r.getX(), r.getBottom(), false);
+    g.setGradientFill (dockGrad);
+    g.fillRoundedRectangle (r, 9.0f);
+
+    // Subtle top cyan accent line & header separator
+    g.setColour (theme::kGlassRim);
+    g.drawHorizontalLine (static_cast<int> (r.getY()) + 1, r.getX() + 10.0f, r.getRight() - 10.0f);
+    g.setColour (theme::kBorderLight.withAlpha (0.65f));
+    g.drawRoundedRectangle (r, 9.0f, 1.0f);
+
+    g.setColour (theme::kBorder.withAlpha (0.85f));
+    g.drawHorizontalLine (35, r.getX() + 10.0f, r.getRight() - 10.0f);
 
     if (currentTarget_ == InspectorTarget::FxBus)
     {
         const int midX = getWidth() / 2;
-        g.setColour (theme::kBorder);
-        g.drawVerticalLine (midX, 34.0f, static_cast<float> (getHeight() - 10));
+        g.setColour (theme::kBorderLight.withAlpha (0.55f));
+        g.drawVerticalLine (midX, 42.0f, static_cast<float> (getHeight() - 12));
     }
 }
 
