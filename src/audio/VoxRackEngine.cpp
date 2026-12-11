@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <thread>
 
 namespace voxrack {
 
@@ -105,6 +106,58 @@ void VoxRackEngine::prepareForTesting (double sampleRate, int blockSize)
     prepareInternal (sampleRate, blockSize);
 }
 
+void VoxRackEngine::quiescePrimaryStreamPushes() const noexcept
+{
+    while (inFlightStreamPushes_.load (std::memory_order_seq_cst) > 0)
+        std::this_thread::yield();
+}
+
+bool VoxRackEngine::openSecondaryDeviceLocked (const juce::String& deviceTypeName,
+                                               const juce::String& outputDeviceName,
+                                               double sampleRate,
+                                               int bufferSize)
+{
+    if (outputDeviceName.isEmpty())
+        return false;
+
+    const auto& availableTypes = secondaryDeviceManager_.getAvailableDeviceTypes();
+
+    juce::String resolvedType = deviceTypeName;
+    if (resolvedType.isEmpty())
+        resolvedType = primaryDeviceManager_.getCurrentAudioDeviceType();
+    if (resolvedType.isEmpty())
+        resolvedType = secondaryDeviceManager_.getCurrentAudioDeviceType();
+    if (resolvedType.isEmpty() && ! availableTypes.isEmpty())
+        resolvedType = availableTypes.getFirst()->getTypeName();
+
+    if (resolvedType.isNotEmpty())
+        secondaryDeviceManager_.setCurrentAudioDeviceType (resolvedType, true);
+
+    juce::AudioDeviceManager::AudioDeviceSetup setup;
+    secondaryDeviceManager_.getAudioDeviceSetup (setup);
+    setup.inputDeviceName.clear();
+    setup.outputDeviceName = outputDeviceName;
+    setup.useDefaultInputChannels = false;
+    setup.useDefaultOutputChannels = true;
+    setup.inputChannels.clear();
+    setup.sampleRate = sampleRate;
+    setup.bufferSize = bufferSize;
+
+    const juce::String err = secondaryDeviceManager_.setAudioDeviceSetup (setup, true);
+    if (err.isNotEmpty())
+    {
+        secondaryDeviceManager_.closeAudioDevice();
+        return false;
+    }
+
+    streamBridgeFifo_.reset();
+    secondaryDeviceManager_.addAudioCallback (&secondaryCallback_);
+    secondaryOutputDeviceType_ = resolvedType;
+    secondaryOutputDeviceName_ = outputDeviceName;
+    secondaryOutputEnabled_.store (true, std::memory_order_seq_cst);
+    return true;
+}
+
 void VoxRackEngine::prepareInternal (double sampleRate, int blockSize)
 {
     const double safeRate = (std::isfinite (sampleRate) && sampleRate > 0.0) ? sampleRate : 48000.0;
@@ -114,6 +167,24 @@ void VoxRackEngine::prepareInternal (double sampleRate, int blockSize)
     if (recorder_.isRecording())
         recorder_.stopRecording();
 
+    // Stop secondary output and quiesce both producer & consumer before mutating streamBridgeFifo_
+    bool restartSecondary = false;
+    juce::String savedSecondaryType;
+    juce::String savedSecondaryDevice;
+    {
+        const juce::ScopedLock sl (secondaryStateMutex_);
+        restartSecondary = secondaryOutputEnabled_.exchange (false, std::memory_order_seq_cst);
+        quiescePrimaryStreamPushes();
+
+        if (restartSecondary)
+        {
+            savedSecondaryType = secondaryOutputDeviceType_;
+            savedSecondaryDevice = secondaryOutputDeviceName_;
+            secondaryDeviceManager_.removeAudioCallback (&secondaryCallback_);
+            secondaryDeviceManager_.closeAudioDevice();
+        }
+    }
+
     currentSampleRate_.store (safeRate, std::memory_order_release);
     currentBufferSize_.store (safeBlockSize, std::memory_order_release);
     preparedBlockSize_ = safeBlockSize;
@@ -121,6 +192,8 @@ void VoxRackEngine::prepareInternal (double sampleRate, int blockSize)
     // Pre-allocate all stereo scratch buffers (zero allocations during audio callbacks)
     micBuf_.setSize (2, preparedBlockSize_, false, true, false);
     dryTapBuf_.setSize (2, preparedBlockSize_, false, true, false);
+    zeroSidechainBuf_.setSize (2, preparedBlockSize_, false, true, false);
+    zeroSidechainBuf_.clear();
     fxBusBuf_.setSize (2, preparedBlockSize_, false, true, false);
     vocalWetBuf_.setSize (2, preparedBlockSize_, false, true, false);
     bgmBuf_.setSize (2, preparedBlockSize_, false, true, false);
@@ -143,6 +216,18 @@ void VoxRackEngine::prepareInternal (double sampleRate, int blockSize)
     streamBridgeFifo_.prepare (safeRate, fifoCapacity, fifoTargetFill);
 
     pullLatestMixerParams();
+
+    // Re-open secondary output at the new sample rate / block size if it was previously active
+    if (restartSecondary && savedSecondaryDevice.isNotEmpty())
+    {
+        const juce::ScopedLock sl (secondaryStateMutex_);
+        if (! openSecondaryDeviceLocked (savedSecondaryType, savedSecondaryDevice, safeRate, safeBlockSize))
+        {
+            secondaryOutputDeviceType_.clear();
+            secondaryOutputDeviceName_.clear();
+            secondaryOutputEnabled_.store (false, std::memory_order_seq_cst);
+        }
+    }
 }
 
 void VoxRackEngine::processBlockForTesting (const juce::AudioBuffer<float>& micIn,
@@ -211,41 +296,23 @@ bool VoxRackEngine::enableSecondaryStreamOutput (const juce::String& deviceTypeN
         return false;
 
     const juce::ScopedLock sl (secondaryStateMutex_);
+    quiescePrimaryStreamPushes();
 
-    if (deviceTypeName.isNotEmpty())
-        secondaryDeviceManager_.setCurrentAudioDeviceType (deviceTypeName, true);
-
-    juce::AudioDeviceManager::AudioDeviceSetup setup;
-    secondaryDeviceManager_.getAudioDeviceSetup (setup);
-    setup.inputDeviceName.clear();
-    setup.outputDeviceName = outputDeviceName;
-    setup.useDefaultInputChannels = false;
-    setup.useDefaultOutputChannels = true;
-    setup.inputChannels.clear();
-    setup.sampleRate = currentSampleRate_.load (std::memory_order_acquire);
-    setup.bufferSize = currentBufferSize_.load (std::memory_order_acquire);
-
-    const juce::String err = secondaryDeviceManager_.setAudioDeviceSetup (setup, true);
-    if (err.isNotEmpty())
-    {
-        secondaryDeviceManager_.closeAudioDevice();
-        return false;
-    }
-
-    streamBridgeFifo_.reset();
-    secondaryDeviceManager_.addAudioCallback (&secondaryCallback_);
-    secondaryOutputDeviceName_ = outputDeviceName;
-    secondaryOutputEnabled_.store (true, std::memory_order_release);
-    return true;
+    return openSecondaryDeviceLocked (deviceTypeName,
+                                      outputDeviceName,
+                                      currentSampleRate_.load (std::memory_order_acquire),
+                                      currentBufferSize_.load (std::memory_order_acquire));
 }
 
 void VoxRackEngine::disableSecondaryStreamOutput()
 {
-    secondaryOutputEnabled_.store (false, std::memory_order_release);
-
     const juce::ScopedLock sl (secondaryStateMutex_);
+    secondaryOutputEnabled_.store (false, std::memory_order_seq_cst);
+    quiescePrimaryStreamPushes();
+
     secondaryDeviceManager_.removeAudioCallback (&secondaryCallback_);
     secondaryDeviceManager_.closeAudioDevice();
+    secondaryOutputDeviceType_.clear();
     secondaryOutputDeviceName_.clear();
 }
 
@@ -406,7 +473,6 @@ void VoxRackEngine::audioDeviceIOCallbackWithContext (
     if (numSamples <= 0)
         return;
 
-    const bool useSecondary = secondaryOutputEnabled_.load (std::memory_order_acquire);
     const int safeInChannels = (inputChannelData != nullptr) ? std::min (numInputChannels, 2) : 0;
 
     int offset = 0;
@@ -434,13 +500,19 @@ void VoxRackEngine::audioDeviceIOCallbackWithContext (
                                                    chunk);
         }
 
-        // Route Stream -> secondary FIFO OR primary Ch 2-3
+        // Route Stream -> secondary FIFO (with Dekker in-flight guard) OR primary Ch 2-3
+        inFlightStreamPushes_.fetch_add (1, std::memory_order_seq_cst);
+        const bool useSecondary = secondaryOutputEnabled_.load (std::memory_order_seq_cst);
         if (useSecondary)
         {
             streamBridgeFifo_.pushStereo (streamBuf_.getReadPointer (0),
                                           streamBuf_.getReadPointer (1),
                                           chunk);
+        }
+        inFlightStreamPushes_.fetch_sub (1, std::memory_order_release);
 
+        if (useSecondary)
+        {
             if (outputChannelData != nullptr)
             {
                 for (int ch = 2; ch < numOutputChannels; ++ch)
@@ -502,6 +574,7 @@ void VoxRackEngine::processChunk (const float* const* micInputChannelData,
     // Non-owning views over pre-allocated stereo scratch buffers (zero heap allocations)
     float* micPtrs[2] = { micBuf_.getWritePointer (0), micBuf_.getWritePointer (1) };
     float* dryPtrs[2] = { dryTapBuf_.getWritePointer (0), dryTapBuf_.getWritePointer (1) };
+    float* zeroScPtrs[2] = { zeroSidechainBuf_.getWritePointer (0), zeroSidechainBuf_.getWritePointer (1) };
     float* fxPtrs[2] = { fxBusBuf_.getWritePointer (0), fxBusBuf_.getWritePointer (1) };
     float* wetPtrs[2] = { vocalWetBuf_.getWritePointer (0), vocalWetBuf_.getWritePointer (1) };
     float* bgmPtrs[2] = { bgmBuf_.getWritePointer (0), bgmBuf_.getWritePointer (1) };
@@ -510,6 +583,7 @@ void VoxRackEngine::processChunk (const float* const* micInputChannelData,
 
     juce::AudioBuffer<float> micView (micPtrs, 2, chunkSamples);
     juce::AudioBuffer<float> dryTapView (dryPtrs, 2, chunkSamples);
+    juce::AudioBuffer<float> zeroSidechainView (zeroScPtrs, 2, chunkSamples);
     juce::AudioBuffer<float> fxView (fxPtrs, 2, chunkSamples);
     juce::AudioBuffer<float> vocalWetView (wetPtrs, 2, chunkSamples);
     juce::AudioBuffer<float> bgmView (bgmPtrs, 2, chunkSamples);
@@ -556,10 +630,10 @@ void VoxRackEngine::processChunk (const float* const* micInputChannelData,
         juce::FloatVectorOperations::add (wetPtrs[ch], fxPtrs[ch], chunkSamples);
     }
 
-    // 6. BGM Backing Track -> Auto-Ducker (sidechained from dryTap) -> BGM Fader / Mute / MicSolo
+    // 6. BGM Backing Track -> Auto-Ducker (sidechained from dryTap, or silence when mic is muted) -> BGM Fader / Mute / MicSolo
     bgmView.clear();
     backingTrackPlayer_.renderNextBlock (bgmView);
-    autoDucker_.process (bgmView, dryTapView);
+    autoDucker_.process (bgmView, activeMixer_.micMute ? zeroSidechainView : dryTapView);
 
     const float bgmFaderGain = (activeMixer_.bgmMute || activeMixer_.micSolo)
                                    ? 0.0f

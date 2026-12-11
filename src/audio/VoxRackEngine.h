@@ -125,6 +125,11 @@ private:
     };
 
     void prepareInternal (double sampleRate, int blockSize);
+    void quiescePrimaryStreamPushes() const noexcept;
+    bool openSecondaryDeviceLocked (const juce::String& deviceTypeName,
+                                    const juce::String& outputDeviceName,
+                                    double sampleRate,
+                                    int bufferSize);
     void pullLatestMixerParams() noexcept;
     void processChunk (const float* const* micInputChannelData,
                        int numMicInputChannels,
@@ -142,6 +147,8 @@ private:
 
     mutable juce::CriticalSection secondaryStateMutex_; // Non-RT only
     std::atomic<bool> secondaryOutputEnabled_ { false };
+    std::atomic<int> inFlightStreamPushes_ { 0 };
+    juce::String secondaryOutputDeviceType_;
     juce::String secondaryOutputDeviceName_;
 
     // Subsystems
@@ -177,6 +184,7 @@ private:
     // Pre-allocated stereo scratch buffers (allocated ONLY in prepareInternal)
     juce::AudioBuffer<float> micBuf_;
     juce::AudioBuffer<float> dryTapBuf_;
+    juce::AudioBuffer<float> zeroSidechainBuf_;
     juce::AudioBuffer<float> fxBusBuf_;
     juce::AudioBuffer<float> vocalWetBuf_;
     juce::AudioBuffer<float> bgmBuf_;

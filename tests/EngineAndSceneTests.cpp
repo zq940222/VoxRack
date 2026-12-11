@@ -5,8 +5,10 @@
 #include "audio/VoxRackEngine.h"
 #include "state/SceneManager.h"
 
+#include <atomic>
 #include <cmath>
 #include <memory>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -100,6 +102,8 @@ public:
         testSampleRateChangeWhileRecording();
         testFactoryPresetsAndJsonRoundTrip();
         testRecordingActiveSceneGuard();
+        testMutedMicDoesNotDuckBgm();
+        testConcurrentCallbackAndSecondaryToggleSafety();
     }
 
 private:
@@ -559,6 +563,184 @@ private:
 
         engine.getRecorder().stopRecording();
         tempDir.deleteRecursively();
+    }
+
+    void testMutedMicDoesNotDuckBgm()
+    {
+        beginTest ("Muted mic does not duck BGM via AutoDucker");
+
+        const juce::File tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                       .getChildFile ("voxrack_test_muteduck_" + juce::Uuid().toString());
+        expect (tempDir.createDirectory().wasOk());
+        const juce::File bgmFile = tempDir.getChildFile ("bgm.wav");
+
+        constexpr double sampleRate = 48000.0;
+        constexpr int blockSize = 512;
+        const float bgmAmp = juce::Decibels::decibelsToGain (-12.0f);
+        expect (writeSineWavFile (bgmFile, sampleRate, 2.0, 440.0, bgmAmp));
+
+        voxrack::VoxRackEngine engine;
+        engine.prepareForTesting (sampleRate, blockSize);
+        expect (engine.getBackingTrackPlayer().loadFile (bgmFile));
+        engine.getBackingTrackPlayer().setLooping (true);
+        engine.getBackingTrackPlayer().play();
+        juce::Thread::sleep (50);
+
+        voxrack::AutoDuckerParams ducker {};
+        ducker.enabled = true;
+        ducker.thresholdDb = -30.0f;
+        ducker.depthDb = -12.0f;
+        ducker.releaseMs = 40.0f;
+        engine.setAutoDuckerParams (ducker);
+
+        voxrack::MixerParams mixer {};
+        mixer.micGainDb = 0.0f;
+        mixer.micMonoToStereo = true;
+        mixer.micFaderDb = 0.0f;
+        mixer.micMute = false;
+        mixer.bgmFaderDb = 0.0f;
+        mixer.bgmMute = false;
+        mixer.softwareMonitorEnabled = false; // monitorOut carries BGM only
+        engine.setMixerParams (mixer);
+
+        juce::AudioBuffer<float> micIn (1, blockSize);
+        juce::AudioBuffer<float> monitorOut (2, blockSize);
+        juce::AudioBuffer<float> streamOut (2, blockSize);
+        const float micAmp = juce::Decibels::decibelsToGain (-6.0f);
+        double micPhase = 0.0;
+
+        // 1. Active (unmuted) mic MUST duck BGM
+        for (int b = 0; b < 12; ++b)
+        {
+            fillSine (micIn, sampleRate, 1000.0, micAmp, micPhase);
+            engine.processBlockForTesting (micIn, monitorOut, streamOut);
+        }
+
+        const float duckedGrDb = engine.getMeterLevels().duckGrDb;
+        const float duckedBgmPeakDb = juce::Decibels::gainToDecibels (
+            monitorOut.getMagnitude (0, blockSize), -120.0f);
+        expectLessThan (duckedGrDb, -6.0f);
+        expectLessThan (duckedBgmPeakDb, -18.0f);
+
+        // 2. Muted mic MUST NOT duck BGM (ducking recovers to ~0 dB despite loud mic input)
+        mixer.micMute = true;
+        engine.setMixerParams (mixer);
+
+        for (int b = 0; b < 30; ++b) // ~320 ms > 40 ms release
+        {
+            fillSine (micIn, sampleRate, 1000.0, micAmp, micPhase);
+            engine.processBlockForTesting (micIn, monitorOut, streamOut);
+        }
+
+        const float recoveredGrDb = engine.getMeterLevels().duckGrDb;
+        const float recoveredMonPeakDb = juce::Decibels::gainToDecibels (
+            monitorOut.getMagnitude (0, blockSize), -120.0f);
+        const float recoveredStrPeakDb = juce::Decibels::gainToDecibels (
+            streamOut.getMagnitude (0, blockSize), -120.0f);
+
+        expectGreaterThan (recoveredGrDb, -0.5f);
+        expectGreaterThan (recoveredMonPeakDb, -14.0f);
+        expectGreaterThan (recoveredStrPeakDb, -14.0f);
+
+        engine.getBackingTrackPlayer().unload();
+        tempDir.deleteRecursively();
+    }
+
+    void testConcurrentCallbackAndSecondaryToggleSafety()
+    {
+        beginTest ("Concurrent audio callbacks, secondary output toggles, and re-prepare stay safe");
+
+        voxrack::VoxRackEngine engine;
+        constexpr double sr = 48000.0;
+        constexpr int blockSize = 256;
+        engine.prepareForTesting (sr, blockSize);
+
+        std::atomic<bool> stopAudio { false };
+        std::atomic<bool> hadNonFinite { false };
+
+        std::thread audioThread ([&]
+        {
+            juce::AudioBuffer<float> inBuf (1, blockSize);
+            juce::AudioBuffer<float> outBuf (4, blockSize);
+            double phase = 0.0;
+            const juce::AudioIODeviceCallbackContext ctx {};
+
+            while (! stopAudio.load (std::memory_order_acquire))
+            {
+                fillSine (inBuf, sr, 440.0, 0.25f, phase);
+                outBuf.clear();
+
+                const float* inPtrs[1] = { inBuf.getReadPointer (0) };
+                float* outPtrs[4] = {
+                    outBuf.getWritePointer (0),
+                    outBuf.getWritePointer (1),
+                    outBuf.getWritePointer (2),
+                    outBuf.getWritePointer (3)
+                };
+
+                engine.audioDeviceIOCallbackWithContext (inPtrs, 1, outPtrs, 4, blockSize, ctx);
+
+                for (int ch = 0; ch < 4; ++ch)
+                {
+                    const float* p = outBuf.getReadPointer (ch);
+                    for (int i = 0; i < blockSize; ++i)
+                    {
+                        if (! std::isfinite (p[i]))
+                            hadNonFinite.store (true, std::memory_order_relaxed);
+                    }
+                }
+            }
+        });
+
+        // Concurrently toggle secondary output (including empty deviceTypeName fallback) and mixer params
+        for (int i = 0; i < 15; ++i)
+        {
+            voxrack::MixerParams m = engine.getMixerParams();
+            m.micMute = (i % 2 == 0);
+            engine.setMixerParams (m);
+
+            // Empty deviceTypeName should fall back safely and return false for a bogus device name
+            const bool opened = engine.enableSecondaryStreamOutput ("", "VoxRack_NonExistent_Device_XYZ");
+            expect (! opened);
+            expect (! engine.isSecondaryStreamOutputEnabled());
+            engine.disableSecondaryStreamOutput();
+        }
+
+        stopAudio.store (true, std::memory_order_release);
+        audioThread.join();
+        expect (! hadNonFinite.load (std::memory_order_acquire));
+
+        // Re-prepare across multiple sample rates and block sizes cleanly
+        const std::pair<double, int> configs[] = {
+            { 44100.0, 512 },
+            { 96000.0, 128 },
+            { 48000.0, 256 }
+        };
+
+        for (const auto& [rate, bs] : configs)
+        {
+            engine.prepareForTesting (rate, bs);
+            expectWithinAbsoluteError (engine.getCurrentSampleRate(), rate, 1.0e-6);
+            expectEquals (engine.getCurrentBufferSize(), bs);
+
+            juce::AudioBuffer<float> inBuf (1, bs);
+            juce::AudioBuffer<float> monOut (2, bs);
+            juce::AudioBuffer<float> strOut (2, bs);
+            double phase = 0.0;
+            fillSine (inBuf, rate, 440.0, 0.25f, phase);
+            engine.processBlockForTesting (inBuf, monOut, strOut);
+
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const float* m = monOut.getReadPointer (ch);
+                const float* s = strOut.getReadPointer (ch);
+                for (int i = 0; i < bs; ++i)
+                {
+                    expect (std::isfinite (m[i]));
+                    expect (std::isfinite (s[i]));
+                }
+            }
+        }
     }
 };
 
