@@ -1,2 +1,19 @@
 .worktrees/
 .superpowers/
+
+# Build directories
+build/
+cmake-build-*/
+out/
+
+# IDE & OS files
+.DS_Store
+Thumbs.db
+*.user
+.vscode/
+.idea/
+*.xcodeproj/
+*.xcworkspace/
+compile_commands.json
+.cache/
+
