@@ -18,3 +18,9 @@ compile_commands.json
 .cache/
 
 dist/
+
+# Website
+node_modules/
+website/dist/
+*.tsbuildinfo
+
