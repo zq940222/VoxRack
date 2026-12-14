@@ -11,6 +11,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <thread>
 
 namespace voxrack {
 
@@ -42,7 +43,10 @@ public:
     void setUseMessageThreadForSceneOps (bool enabled) noexcept;
     bool getUseMessageThreadForSceneOps() const noexcept;
 
+    void setExecutablePathOverride (const juce::String& path); // optional override for isolated tests
+
     std::function<void()> onExternalStateMutated;
+    std::function<void()> onPrepareQuitForUpdate;
 
 private:
     struct CallbackGate
@@ -59,6 +63,8 @@ private:
 
     void handleClientConnection (juce::StreamingSocket& client, const juce::ThreadPoolJob* job);
     void notifyExternalStateMutated (const std::shared_ptr<CallbackGate>& gate);
+    juce::String getResolvedExecutablePath() const;
+    void dispatchPrepareQuitForUpdate (const std::shared_ptr<CallbackGate>& gate);
 
     void handleGetStatus (juce::StreamingSocket& client);
     void handleGetState (juce::StreamingSocket& client);
@@ -82,6 +88,8 @@ private:
                               const juce::String& body,
                               const std::shared_ptr<CallbackGate>& gate,
                               const juce::ThreadPoolJob* job);
+    void handlePostPrepareUpdateQuit (juce::StreamingSocket& client,
+                                      const std::shared_ptr<CallbackGate>& gate);
 
     VoxRackEngine& engine_;
     SceneManager& sceneManager_;
@@ -91,14 +99,17 @@ private:
     mutable juce::CriticalSection lifecycleMutex_;
     mutable juce::CriticalSection controlMutex_;
     mutable juce::CriticalSection stateInfoMutex_;
+    juce::CriticalSection quitThreadMutex_;
 
     juce::StreamingSocket listener_;
     std::unique_ptr<juce::ThreadPool> workerPool_;
     juce::File storageDir_;
     juce::File runtimeFile_;
     juce::String authToken_;
+    juce::String executablePathOverride_;
     juce::String activeSceneId_;
     std::shared_ptr<CallbackGate> callbackGate_;
+    std::thread quitThread_;
 
     juce::WaitableEvent stopEvent_ { true }; // manual-reset event to wake all waiting workers on stop()
     std::atomic<bool> stopping_ { false };

@@ -8,6 +8,7 @@
 #include "dsp/VoiceAnalyzer.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <iomanip>
 #include <istream>
@@ -199,7 +200,8 @@ void printUsage (std::ostream& out)
          << "  voxrack-cli prompt [--goal <text>] [--seconds 5] [--no-capture] [--file <path>]\n"
          << "  voxrack-cli skill install [--target all|antigravity|codex|claude] [--dir <path>] [--json]\n"
          << "  voxrack-cli skill mcp-config\n"
-         << "  voxrack-cli mcp\n\n"
+         << "  voxrack-cli mcp\n"
+         << "  voxrack-cli update [--check] [--yes] [--no-restart] [--json]\n\n"
          << "Global Options:\n"
          << "  --storage-dir <path>   Override VoxRack AppData directory (runtime.json / scenes.json)\n"
          << "  -h, --help             Show this help message\n"
@@ -1054,6 +1056,344 @@ int handleSkill (const juce::StringArray& args, const juce::File& selfExe, std::
     return (errors.isEmpty() && ! installed.isEmpty()) ? 0 : 1;
 }
 
+juce::var buildUpdateCheckJson (const UpdateCheckResult& checkRes)
+{
+    auto* root = new juce::DynamicObject();
+    root->setProperty ("ok", true);
+    root->setProperty ("updateAvailable", checkRes.updateAvailable);
+    root->setProperty ("hasVerifiedDigest", checkRes.hasVerifiedDigest);
+    root->setProperty ("currentVersion", checkRes.currentVersion);
+    root->setProperty ("latestVersion", checkRes.latestVersion);
+    root->setProperty ("tagName", checkRes.tagName);
+    root->setProperty ("releaseName", checkRes.releaseName);
+    root->setProperty ("htmlUrl", checkRes.htmlUrl);
+    root->setProperty ("publishedAt", checkRes.publishedAt);
+
+    auto* assetObj = new juce::DynamicObject();
+    assetObj->setProperty ("name", checkRes.asset.name);
+    assetObj->setProperty ("downloadUrl", checkRes.asset.downloadUrl);
+    assetObj->setProperty ("sizeBytes", checkRes.asset.sizeBytes);
+    assetObj->setProperty ("sha256Hex", checkRes.asset.sha256Hex);
+    root->setProperty ("asset", juce::var (assetObj));
+    return juce::var (root);
+}
+
+struct RunningGuiInfo
+{
+    bool isRunning = false;
+    int pid = 0;
+    juce::String executablePath;
+    LocalControlClient client { RuntimeEndpointInfo {} };
+};
+
+bool queryGuiStateForUpdate (const juce::File& storageDir,
+                             RunningGuiInfo& outGui,
+                             std::ostream& err)
+{
+    RuntimeEndpointInfo endpoint;
+    juce::String discoverErr;
+    if (! LocalControlClient::discoverEndpoint (storageDir, endpoint, discoverErr))
+        return true; // GUI not running
+
+    outGui.client = LocalControlClient (endpoint);
+    const ClientResult statusRes = outGui.client.getStatus();
+    if (! statusRes.ok)
+    {
+        if (statusRes.httpStatus > 0)
+        {
+            writeUtf8Line (err, statusRes.error.isNotEmpty() ? statusRes.error
+                                                             : juce::String ("Failed to query running VoxRack instance."));
+            return false;
+        }
+        return true; // Stale runtime.json
+    }
+
+    outGui.isRunning = true;
+    outGui.pid = endpoint.pid;
+    outGui.executablePath = endpoint.executablePath;
+
+    bool isRecording = false;
+    if (const auto* statusObj = statusRes.data.getDynamicObject())
+    {
+        isRecording = static_cast<bool> (statusObj->getProperty ("isRecording"))
+                      || static_cast<bool> (statusObj->getProperty ("recording"));
+        const int statusPid = static_cast<int> (statusObj->getProperty ("pid"));
+        if (statusPid > 0)
+            outGui.pid = statusPid;
+        const juce::String statusExe = statusObj->getProperty ("executablePath").toString();
+        if (statusExe.isNotEmpty())
+            outGui.executablePath = statusExe;
+    }
+
+    if (isRecording)
+    {
+        writeUtf8Line (err, "Cannot update VoxRack while recording is active. Please stop recording first.");
+        return false;
+    }
+
+    return true;
+}
+
+juce::File resolveUpdateInstallTarget (const juce::File& selfExe,
+                                       const juce::String& guiExecutablePath,
+                                       UpdatePlatform platform)
+{
+    if (selfExe == juce::File() && guiExecutablePath.isNotEmpty())
+        return juce::File (guiExecutablePath);
+
+    if (platform == UpdatePlatform::MacOS && guiExecutablePath.isNotEmpty())
+    {
+        const auto selfInspect = UpdateInstaller::inspectInstallTarget (selfExe, platform);
+        if (! selfInspect.targetRoot.getFileName().endsWithIgnoreCase (".app"))
+        {
+            const juce::File guiFile (guiExecutablePath);
+            const auto guiInspect = UpdateInstaller::inspectInstallTarget (guiFile, platform);
+            if (guiInspect.targetRoot.getFileName().endsWithIgnoreCase (".app"))
+                return guiFile;
+        }
+    }
+
+    return selfExe;
+}
+
+int handleUpdate (const juce::StringArray& args,
+                  const juce::File& storageDir,
+                  const juce::File& selfExe,
+                  const CliUpdateHooks* updateHooks,
+                  std::istream& in,
+                  std::ostream& out,
+                  std::ostream& err)
+{
+    bool checkOnly = false;
+    bool assumeYes = false;
+    bool noRestart = false;
+    bool asJson = false;
+
+    for (int i = 1; i < args.size(); ++i)
+    {
+        const juce::String& arg = args[i];
+        if (arg == "--check")
+            checkOnly = true;
+        else if (arg == "--yes" || arg == "-y")
+            assumeYes = true;
+        else if (arg == "--no-restart")
+            noRestart = true;
+        else if (arg == "--json")
+            asJson = true;
+        else
+        {
+            writeUtf8Line (err, "Unknown option for 'update': " + arg);
+            return 1;
+        }
+    }
+
+    if (asJson && ! checkOnly && ! assumeYes)
+    {
+        writeUtf8Line (err, "Refusing interactive confirmation prompt in --json mode; pass --yes or --check.");
+        return 1;
+    }
+
+    const UpdatePlatform platform = (updateHooks != nullptr && updateHooks->platformOverride.has_value())
+                                        ? *updateHooks->platformOverride
+                                        : UpdateManager::currentPlatform();
+    const std::shared_ptr<HttpTransport> transport = (updateHooks != nullptr) ? updateHooks->transport : nullptr;
+    const juce::String apiUrl = (updateHooks != nullptr && updateHooks->latestReleaseApiUrlOverride.isNotEmpty())
+                                    ? updateHooks->latestReleaseApiUrlOverride
+                                    : juce::String (UpdateManager::kDefaultLatestReleaseApiUrl);
+
+    UpdateManager manager (transport, apiUrl);
+    std::atomic<bool> cancelFlag { false };
+    const UpdateCheckResult checkRes = manager.checkForUpdatesSync (cancelFlag, platform);
+
+    if (! checkRes.ok)
+    {
+        writeUtf8Line (err, checkRes.error.isNotEmpty() ? checkRes.error : juce::String ("Failed to check for updates."));
+        return 1;
+    }
+
+    if (checkOnly)
+    {
+        if (asJson)
+        {
+            writeUtf8Line (out, juce::JSON::toString (buildUpdateCheckJson (checkRes), false));
+        }
+        else if (checkRes.updateAvailable)
+        {
+            writeUtf8Line (out, "Update available: v" + checkRes.latestVersion + " (current: v" + checkRes.currentVersion + ")");
+            if (checkRes.asset.name.isNotEmpty())
+                writeUtf8Line (out, "  Asset:    " + checkRes.asset.name + " (" + juce::String (checkRes.asset.sizeBytes) + " bytes)");
+            writeUtf8Line (out, "  Verified: " + juce::String (checkRes.hasVerifiedDigest ? "SHA-256 available" : "missing SHA-256 digest"));
+            if (checkRes.htmlUrl.isNotEmpty())
+                writeUtf8Line (out, "  Release:  " + checkRes.htmlUrl);
+        }
+        else
+        {
+            writeUtf8Line (out, "VoxRack is already up to date (v" + checkRes.currentVersion + ").");
+        }
+        return 0;
+    }
+
+    if (! checkRes.updateAvailable)
+    {
+        if (asJson)
+        {
+            auto* upToDateObj = new juce::DynamicObject();
+            upToDateObj->setProperty ("ok", true);
+            upToDateObj->setProperty ("updateAvailable", false);
+            upToDateObj->setProperty ("updated", false);
+            upToDateObj->setProperty ("currentVersion", checkRes.currentVersion);
+            upToDateObj->setProperty ("latestVersion", checkRes.latestVersion);
+            writeUtf8Line (out, juce::JSON::toString (juce::var (upToDateObj), false));
+        }
+        else
+        {
+            writeUtf8Line (out, "VoxRack is already up to date (v" + checkRes.currentVersion + ").");
+        }
+        return 0;
+    }
+
+    if (! checkRes.hasVerifiedDigest)
+    {
+        const juce::String releaseUrl = checkRes.htmlUrl.isNotEmpty()
+                                            ? checkRes.htmlUrl
+                                            : juce::String (UpdateManager::kDefaultReleasesPageUrl);
+        writeUtf8Line (err, "Refusing automatic update: release asset '" + checkRes.asset.name
+                            + "' has no verified SHA-256 digest. Download manually from " + releaseUrl);
+        return 1;
+    }
+
+    RunningGuiInfo guiInfo;
+    if (! queryGuiStateForUpdate (storageDir, guiInfo, err))
+        return 1;
+
+    if (! assumeYes)
+    {
+        writeUtf8 (out, "Update VoxRack v" + checkRes.currentVersion + " -> v" + checkRes.latestVersion
+                        + " (" + checkRes.asset.name + ")? [y/N] ");
+        out.flush();
+
+        std::string responseLine;
+        if (! std::getline (in, responseLine))
+            responseLine.clear();
+
+        const juce::String answer = juce::String::fromUTF8 (responseLine.data(),
+                                                            static_cast<int> (responseLine.size())).trim().toLowerCase();
+        if (answer != "y" && answer != "yes")
+        {
+            writeUtf8Line (out, "Update cancelled.");
+            return 0;
+        }
+    }
+
+    const juce::File updatesDir = storageDir.getChildFile ("updates");
+    if (! updatesDir.createDirectory())
+    {
+        writeUtf8Line (err, "Failed to create updates directory: " + updatesDir.getFullPathName());
+        return 1;
+    }
+
+    const juce::String safeAssetName = juce::File::createLegalFileName (checkRes.asset.name);
+    if (safeAssetName.isEmpty())
+    {
+        writeUtf8Line (err, "Invalid release asset file name.");
+        return 1;
+    }
+
+    const juce::File packageFile = updatesDir.getChildFile (safeAssetName);
+    if (! asJson)
+        writeUtf8Line (out, "Downloading " + checkRes.asset.name + "...");
+
+    juce::String downloadErr;
+    if (! manager.downloadAndVerifyAssetSync (checkRes.asset, packageFile, cancelFlag, nullptr, downloadErr, false))
+    {
+        writeUtf8Line (err, downloadErr.isNotEmpty() ? downloadErr
+                                                     : juce::String ("Failed to download or verify update package."));
+        return 1;
+    }
+
+    const juce::File installTargetExe = resolveUpdateInstallTarget (selfExe, guiInfo.executablePath, platform);
+    const StageResult stageRes = UpdateInstaller::stageUpdateBeforeQuit (packageFile, installTargetExe, platform);
+    if (stageRes.outcome == StageOutcome::FallbackManualReveal)
+    {
+        if (updateHooks != nullptr && updateHooks->revealPackageOverride)
+            updateHooks->revealPackageOverride (packageFile);
+        else
+            packageFile.revealToUser();
+
+        writeUtf8Line (err, "Automatic install unavailable (" + stageRes.message
+                            + "). Verified package downloaded to: " + packageFile.getFullPathName());
+        return 1;
+    }
+
+    if (stageRes.outcome != StageOutcome::StagedReadyToSwap)
+    {
+        writeUtf8Line (err, stageRes.message.isNotEmpty() ? stageRes.message
+                                                          : juce::String ("Failed to stage update package."));
+        return 1;
+    }
+
+    if (guiInfo.isRunning)
+    {
+        const ClientResult quitRes = guiInfo.client.prepareUpdateQuit();
+        if (! quitRes.ok)
+        {
+            if (stageRes.stagedPath != juce::File() && stageRes.stagedPath.exists())
+                stageRes.stagedPath.deleteRecursively();
+
+            writeUtf8Line (err, quitRes.error.isNotEmpty() ? quitRes.error
+                                                           : juce::String ("VoxRack refused update quit request."));
+            return 1;
+        }
+
+        if (const auto* quitObj = quitRes.data.getDynamicObject())
+        {
+            const int quitPid = static_cast<int> (quitObj->getProperty ("pid"));
+            if (quitPid > 0)
+                guiInfo.pid = quitPid;
+        }
+    }
+
+    SwapPlan plan;
+    plan.platform = platform;
+    plan.waitGuiPid = guiInfo.isRunning ? guiInfo.pid : 0;
+    plan.waitCliPid = UpdateInstaller::currentProcessId();
+    plan.targetRoot = stageRes.target.targetRoot;
+    plan.stagedPath = stageRes.stagedPath;
+    plan.relaunchGui = guiInfo.isRunning && (! noRestart);
+
+    juce::String swapErr;
+    const bool launched = (updateHooks != nullptr && updateHooks->launchSwapOverride)
+                              ? updateHooks->launchSwapOverride (plan, swapErr)
+                              : UpdateInstaller::launchDetachedSwap (plan, swapErr);
+    if (! launched)
+    {
+        writeUtf8Line (err, swapErr.isNotEmpty() ? swapErr : juce::String ("Failed to launch update swapper."));
+        return 1;
+    }
+
+    if (asJson)
+    {
+        auto* doneObj = new juce::DynamicObject();
+        doneObj->setProperty ("ok", true);
+        doneObj->setProperty ("updateAvailable", true);
+        doneObj->setProperty ("updated", true);
+        doneObj->setProperty ("currentVersion", checkRes.currentVersion);
+        doneObj->setProperty ("latestVersion", checkRes.latestVersion);
+        doneObj->setProperty ("targetRoot", plan.targetRoot.getFullPathName());
+        doneObj->setProperty ("stagedPath", plan.stagedPath.getFullPathName());
+        doneObj->setProperty ("waitGuiPid", plan.waitGuiPid);
+        doneObj->setProperty ("waitCliPid", plan.waitCliPid);
+        doneObj->setProperty ("relaunchGui", plan.relaunchGui);
+        writeUtf8Line (out, juce::JSON::toString (juce::var (doneObj), false));
+    }
+    else
+    {
+        writeUtf8Line (out, "Update v" + checkRes.latestVersion + " staged and swap scheduled.");
+    }
+
+    return 0;
+}
+
 } // namespace
 
 int runCli (const juce::StringArray& rawArgs,
@@ -1061,7 +1401,8 @@ int runCli (const juce::StringArray& rawArgs,
             const juce::File& selfExe,
             std::istream& in,
             std::ostream& out,
-            std::ostream& err)
+            std::ostream& err,
+            const CliUpdateHooks* updateHooks)
 {
     juce::File effectiveStorageDir = defaultStorageDir;
     juce::StringArray args;
@@ -1133,6 +1474,8 @@ int runCli (const juce::StringArray& rawArgs,
         return handlePrompt (args, effectiveStorageDir, out, err);
     if (cmd == "skill")
         return handleSkill (args, selfExe, out, err);
+    if (cmd == "update")
+        return handleUpdate (args, effectiveStorageDir, selfExe, updateHooks, in, out, err);
 
     writeUtf8Line (err, "Unknown command '" + args[0] + "'. Run 'voxrack-cli --help' for usage.");
     return 1;

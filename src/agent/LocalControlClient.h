@@ -10,6 +10,7 @@ struct RuntimeEndpointInfo
     int port = 0;
     juce::String token;
     juce::String version;
+    juce::String executablePath;
 };
 
 struct ClientResult
@@ -41,6 +42,7 @@ public:
     ClientResult listScenes (int timeoutMs = 3000) const;
     ClientResult applyScene (const juce::String& idOrName, int timeoutMs = 5000) const;
     ClientResult saveScene (const juce::String& name, int timeoutMs = 5000) const;
+    ClientResult prepareUpdateQuit (int timeoutMs = 5000) const;
 
 private:
     ClientResult performRequest (const juce::String& method,

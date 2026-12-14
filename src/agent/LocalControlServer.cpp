@@ -127,7 +127,8 @@ bool parseStrictContentLength (const juce::String& raw, juce::int64& outLength) 
 bool writeRuntimeFileAtomically (const juce::File& storageDir,
                                  const juce::File& runtimeFile,
                                  int port,
-                                 const juce::String& token)
+                                 const juce::String& token,
+                                 const juce::String& executablePath)
 {
     if (! storageDir.createDirectory())
         return false;
@@ -137,6 +138,7 @@ bool writeRuntimeFileAtomically (const juce::File& storageDir,
     obj->setProperty ("port", port);
     obj->setProperty ("token", token);
     obj->setProperty ("version", juce::String (getAppVersion()));
+    obj->setProperty ("executablePath", executablePath);
 
     const juce::String jsonText = juce::JSON::toString (juce::var (obj), false);
     const juce::File tempFile = storageDir.getChildFile (".runtime.json.tmp." + token.substring (0, 12));
@@ -298,8 +300,9 @@ bool LocalControlServer::start (const juce::File& storageDir, int preferredPort)
 
     const juce::String newToken = generateRandomHexToken32();
     const juce::File newRuntimeFile = storageDir.getChildFile ("runtime.json");
+    const juce::String exePath = getResolvedExecutablePath();
 
-    if (! writeRuntimeFileAtomically (storageDir, newRuntimeFile, actualPort, newToken))
+    if (! writeRuntimeFileAtomically (storageDir, newRuntimeFile, actualPort, newToken, exePath))
     {
         listener_.close();
         return false;
@@ -334,67 +337,80 @@ void LocalControlServer::stop()
     stopping_.store (true, std::memory_order_seq_cst);
     stopEvent_.signal();
 
-    const juce::ScopedLock lifecycleLock (lifecycleMutex_);
-
-    const int ownedPort = boundPort_.load (std::memory_order_acquire);
-    juce::String ownedToken;
-    juce::File ownedRuntimeFile;
-    std::shared_ptr<CallbackGate> oldGate;
-
     {
-        const juce::ScopedLock infoLock (stateInfoMutex_);
-        ownedToken = authToken_;
-        ownedRuntimeFile = runtimeFile_;
-        oldGate = callbackGate_;
-        callbackGate_.reset();
-    }
+        const juce::ScopedLock lifecycleLock (lifecycleMutex_);
 
-    if (oldGate != nullptr)
-    {
-        const juce::ScopedLock gateLock (oldGate->mutex);
-        oldGate->alive = false;
-    }
+        const int ownedPort = boundPort_.load (std::memory_order_acquire);
+        juce::String ownedToken;
+        juce::File ownedRuntimeFile;
+        std::shared_ptr<CallbackGate> oldGate;
 
-    signalThreadShouldExit();
-    notify();
-
-    if (isThreadRunning())
-        stopThread (4000);
-
-    listener_.close();
-
-    if (workerPool_ != nullptr)
-    {
-        workerPool_->removeAllJobs (true, 4000);
-        workerPool_.reset();
-    }
-
-    running_.store (false, std::memory_order_release);
-    boundPort_.store (0, std::memory_order_release);
-
-    if (ownedRuntimeFile != juce::File()
-        && ownedRuntimeFile.existsAsFile()
-        && ownedPort > 0
-        && ownedToken.isNotEmpty())
-    {
-        juce::var parsed;
-        if (juce::JSON::parse (ownedRuntimeFile.loadFileAsString(), parsed).wasOk())
         {
-            if (const auto* obj = parsed.getDynamicObject())
+            const juce::ScopedLock infoLock (stateInfoMutex_);
+            ownedToken = authToken_;
+            ownedRuntimeFile = runtimeFile_;
+            oldGate = callbackGate_;
+            callbackGate_.reset();
+        }
+
+        if (oldGate != nullptr)
+        {
+            const juce::ScopedLock gateLock (oldGate->mutex);
+            oldGate->alive = false;
+        }
+
+        signalThreadShouldExit();
+        notify();
+
+        if (isThreadRunning())
+            stopThread (4000);
+
+        listener_.close();
+
+        if (workerPool_ != nullptr)
+        {
+            workerPool_->removeAllJobs (true, 4000);
+            workerPool_.reset();
+        }
+
+        running_.store (false, std::memory_order_release);
+        boundPort_.store (0, std::memory_order_release);
+
+        if (ownedRuntimeFile != juce::File()
+            && ownedRuntimeFile.existsAsFile()
+            && ownedPort > 0
+            && ownedToken.isNotEmpty())
+        {
+            juce::var parsed;
+            if (juce::JSON::parse (ownedRuntimeFile.loadFileAsString(), parsed).wasOk())
             {
-                const int filePort = static_cast<int> (obj->getProperty ("port"));
-                const juce::String fileToken = obj->getProperty ("token").toString();
-                if (filePort == ownedPort && fileToken == ownedToken)
-                    ownedRuntimeFile.deleteFile();
+                if (const auto* obj = parsed.getDynamicObject())
+                {
+                    const int filePort = static_cast<int> (obj->getProperty ("port"));
+                    const juce::String fileToken = obj->getProperty ("token").toString();
+                    if (filePort == ownedPort && fileToken == ownedToken)
+                        ownedRuntimeFile.deleteFile();
+                }
             }
+        }
+
+        {
+            const juce::ScopedLock infoLock (stateInfoMutex_);
+            authToken_.clear();
+            runtimeFile_ = juce::File();
         }
     }
 
+    // Join outside lifecycleMutex_ so an onPrepareQuitForUpdate callback calling stop() never AB-BA deadlocks.
+    std::thread threadToJoin;
     {
-        const juce::ScopedLock infoLock (stateInfoMutex_);
-        authToken_.clear();
-        runtimeFile_ = juce::File();
+        const juce::ScopedLock threadLock (quitThreadMutex_);
+        if (quitThread_.joinable() && quitThread_.get_id() != std::this_thread::get_id())
+            threadToJoin = std::move (quitThread_);
     }
+
+    if (threadToJoin.joinable())
+        threadToJoin.join();
 }
 
 bool LocalControlServer::isRunning() const noexcept
@@ -433,6 +449,23 @@ void LocalControlServer::setUseMessageThreadForSceneOps (bool enabled) noexcept
 bool LocalControlServer::getUseMessageThreadForSceneOps() const noexcept
 {
     return useMessageThreadForSceneOps_.load (std::memory_order_acquire);
+}
+
+void LocalControlServer::setExecutablePathOverride (const juce::String& path)
+{
+    const juce::ScopedLock infoLock (stateInfoMutex_);
+    executablePathOverride_ = path;
+}
+
+juce::String LocalControlServer::getResolvedExecutablePath() const
+{
+    {
+        const juce::ScopedLock infoLock (stateInfoMutex_);
+        if (executablePathOverride_.isNotEmpty())
+            return executablePathOverride_;
+    }
+
+    return juce::File::getSpecialLocation (juce::File::currentExecutableFile).getFullPathName();
 }
 
 bool LocalControlServer::shouldAbortRequest (const juce::ThreadPoolJob* job) const noexcept
@@ -521,6 +554,58 @@ void LocalControlServer::notifyExternalStateMutated (const std::shared_ptr<Callb
             if (gate->alive && onExternalStateMutated)
                 onExternalStateMutated();
         });
+    }
+}
+
+void LocalControlServer::dispatchPrepareQuitForUpdate (const std::shared_ptr<CallbackGate>& gate)
+{
+    if (gate == nullptr)
+        return;
+
+    if (useMessageThreadForSceneOps_.load (std::memory_order_acquire)
+        && juce::MessageManager::getInstanceWithoutCreating() != nullptr)
+    {
+        juce::MessageManager::callAsync ([this, gate]()
+        {
+            std::function<void()> cb;
+            {
+                const juce::ScopedLock gateLock (gate->mutex);
+                if (gate->alive)
+                    cb = onPrepareQuitForUpdate;
+            }
+            if (cb)
+                cb();
+        });
+        return;
+    }
+
+    // Headless / console-test mode: run off workerPool_ so callback calling stop() never stalls removeAllJobs().
+    for (;;)
+    {
+        std::thread prevThread;
+        {
+            const juce::ScopedLock threadLock (quitThreadMutex_);
+            if (! quitThread_.joinable() || quitThread_.get_id() == std::this_thread::get_id())
+            {
+                if (quitThread_.joinable())
+                    quitThread_.detach();
+
+                quitThread_ = std::thread ([this, gate]()
+                {
+                    std::function<void()> cb;
+                    {
+                        const juce::ScopedLock gateLock (gate->mutex);
+                        if (gate->alive)
+                            cb = onPrepareQuitForUpdate;
+                    }
+                    if (cb)
+                        cb();
+                });
+                return;
+            }
+            prevThread = std::move (quitThread_);
+        }
+        prevThread.join();
     }
 }
 
@@ -865,22 +950,37 @@ void LocalControlServer::handleClientConnection (juce::StreamingSocket& client,
         return;
     }
 
+    if (path == "/v1/prepare-update-quit")
+    {
+        if (method != "POST")
+        {
+            writeHttpError (client, 405, "Method Not Allowed", "Expected POST for /v1/prepare-update-quit.");
+            return;
+        }
+        handlePostPrepareUpdateQuit (client, gate);
+        return;
+    }
+
     writeHttpError (client, 404, "Not Found", "Unknown endpoint: " + path);
 }
 
 void LocalControlServer::handleGetStatus (juce::StreamingSocket& client)
 {
+    const bool isRecording = engine_.getRecorder().isRecording();
+
     auto* root = new juce::DynamicObject();
     root->setProperty ("ok", true);
     root->setProperty ("running", true);
     root->setProperty ("pid", getCurrentProcessId());
     root->setProperty ("port", getBoundPort());
     root->setProperty ("version", juce::String (getAppVersion()));
+    root->setProperty ("executablePath", getResolvedExecutablePath());
     root->setProperty ("deviceName", engine_.getCurrentPrimaryDeviceName());
     root->setProperty ("sampleRate", sanitizeFiniteDouble (engine_.getCurrentSampleRate(), 48000.0));
     root->setProperty ("bufferSize", engine_.getCurrentBufferSize());
     root->setProperty ("pluginLatencySamples", engine_.getPluginRack().getTotalLatencySamples());
-    root->setProperty ("recording", engine_.getRecorder().isRecording());
+    root->setProperty ("recording", isRecording);
+    root->setProperty ("isRecording", isRecording);
     root->setProperty ("recordedSeconds", sanitizeFiniteDouble (engine_.getRecorder().getRecordedSeconds(), 0.0));
     root->setProperty ("capturingVoice", engine_.getVoiceAnalyzer().isCapturing());
     root->setProperty ("activeSceneId", getActiveSceneId());
@@ -1444,6 +1544,29 @@ void LocalControlServer::handlePostSceneSave (juce::StreamingSocket& client,
     resp->setProperty ("activeSceneId", savedPreset.id);
 
     writeHttpResponse (client, 200, "OK", juce::var (resp));
+}
+
+void LocalControlServer::handlePostPrepareUpdateQuit (juce::StreamingSocket& client,
+                                                      const std::shared_ptr<CallbackGate>& gate)
+{
+    if (engine_.getRecorder().isRecording())
+    {
+        auto* root = new juce::DynamicObject();
+        root->setProperty ("ok", false);
+        root->setProperty ("isRecording", true);
+        root->setProperty ("error", "Cannot quit VoxRack while recording is active. Please stop recording first.");
+        writeHttpResponse (client, 409, "Conflict", juce::var (root));
+        return;
+    }
+
+    auto* root = new juce::DynamicObject();
+    root->setProperty ("ok", true);
+    root->setProperty ("pid", getCurrentProcessId());
+    root->setProperty ("executablePath", getResolvedExecutablePath());
+    writeHttpResponse (client, 200, "OK", juce::var (root));
+    client.close();
+
+    dispatchPrepareQuitForUpdate (gate);
 }
 
 } // namespace voxrack

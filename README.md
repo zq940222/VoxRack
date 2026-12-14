@@ -117,6 +117,7 @@ voxrack-cli scene save "我的专属直播人声"
 | `voxrack-cli skill install [--target all\|antigravity\|codex\|claude] [--dir <path>] [--json]` | 一键安装 `voxrack-vocal-coach/SKILL.md` 到本地 Agent 技能目录 |
 | `voxrack-cli skill mcp-config` | 输出包含当前 `voxrack-cli` 可执行路径的标准 MCP JSON 配置 |
 | `voxrack-cli mcp` | 启动原生 C++20 `stdio` JSON-RPC 2.0 MCP Server（零 Node.js / Python 依赖） |
+| `voxrack-cli update [--check] [--yes] [--no-restart] [--json]` | 检查并自动安装 GitHub Releases 最新版本（内置 HTTPS 域名白名单与 SHA-256 摘要强制校验，支持桌面端录音防打断协调退出与回滚保护） |
 
 ### 方式三：MCP 桌面客户端 (`voxrack-cli mcp`)
 

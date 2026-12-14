@@ -2,12 +2,20 @@
 #include <juce_cryptography/juce_cryptography.h>
 
 #include "VoxRackVersion.h"
+#include "agent/LocalControlClient.h"
+#include "agent/LocalControlServer.h"
+#include "audio/VoxRackEngine.h"
+#include "cli/CliRunner.h"
+#include "state/SceneManager.h"
 #include "update/SemVer.h"
 #include "update/UpdateInstaller.h"
 #include "update/UpdateManager.h"
 
+#include <atomic>
 #include <cstring>
 #include <map>
+#include <sstream>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -23,6 +31,7 @@ struct ScriptedHopResponse
     int statusCode = 200;
     juce::StringPairArray headers;
     std::vector<juce::String> chunks;
+    std::vector<juce::MemoryBlock> binaryChunks;
     juce::int64 advertisedContentLength = -1;
     bool triggerCancelAfterFirstChunk = false;
     bool transportFailure = false;
@@ -76,8 +85,35 @@ public:
         if (totalBytes < 0)
         {
             totalBytes = 0;
-            for (const auto& c : hop.chunks)
-                totalBytes += static_cast<juce::int64> (c.getNumBytesAsUTF8());
+            if (! hop.binaryChunks.empty())
+            {
+                for (const auto& b : hop.binaryChunks)
+                    totalBytes += static_cast<juce::int64> (b.getSize());
+            }
+            else
+            {
+                for (const auto& c : hop.chunks)
+                    totalBytes += static_cast<juce::int64> (c.getNumBytesAsUTF8());
+            }
+        }
+
+        if (! hop.binaryChunks.empty())
+        {
+            for (size_t i = 0; i < hop.binaryChunks.size(); ++i)
+            {
+                const auto& block = hop.binaryChunks[i];
+                if (onChunk && ! onChunk (block.getData(), block.getSize(), totalBytes))
+                {
+                    if (errorOut.isEmpty())
+                        errorOut = "Consumer aborted";
+                    return false;
+                }
+
+                if (hop.triggerCancelAfterFirstChunk && i == 0)
+                    cancelFlag.store (true, std::memory_order_release);
+            }
+
+            return true;
         }
 
         for (size_t i = 0; i < hop.chunks.size(); ++i)
@@ -178,6 +214,9 @@ public:
         testWindowsZipStagingAndZipSlipDefense();
         testMacOsStagingAndPosixSwapRollback();
         testWindowsPowerShellScriptAndBase64Utf16Le();
+        testPrepareUpdateQuitRecordingGuardAndSuccess();
+        testCliUpdateCheckAndPromptModes();
+        testCliUpdateEndToEndStagingAndQuitCoordination();
     }
 
 private:
@@ -1373,6 +1412,742 @@ private:
             expectEquals (static_cast<int> (bytes[2]), 0xB5);
             expectEquals (static_cast<int> (bytes[3]), 0xDF);
         }
+    }
+
+    static juce::String makeReleaseJsonWithSizes (const juce::String& macDigestField,
+                                                  juce::int64 macSize,
+                                                  const juce::String& winDigestField,
+                                                  juce::int64 winSize,
+                                                  const juce::String& tagName)
+    {
+        auto* root = new juce::DynamicObject();
+        root->setProperty ("tag_name", tagName);
+        root->setProperty ("name", "VoxRack " + tagName);
+        root->setProperty ("body", "Release notes for " + tagName);
+        root->setProperty ("html_url", "https://github.com/zq940222/VoxRack/releases/tag/" + tagName);
+        root->setProperty ("published_at", "2026-12-14T12:00:00Z");
+        root->setProperty ("draft", false);
+        root->setProperty ("prerelease", false);
+
+        juce::Array<juce::var> assets;
+
+        auto* macAsset = new juce::DynamicObject();
+        macAsset->setProperty ("name", "VoxRack-macOS.dmg");
+        macAsset->setProperty ("browser_download_url",
+                               "https://github.com/zq940222/VoxRack/releases/download/" + tagName + "/VoxRack-macOS.dmg");
+        macAsset->setProperty ("size", macSize);
+        if (macDigestField.isNotEmpty())
+            macAsset->setProperty ("digest", macDigestField);
+        assets.add (juce::var (macAsset));
+
+        auto* winAsset = new juce::DynamicObject();
+        winAsset->setProperty ("name", "VoxRack-Windows-x64.zip");
+        winAsset->setProperty ("browser_download_url",
+                               "https://github.com/zq940222/VoxRack/releases/download/" + tagName + "/VoxRack-Windows-x64.zip");
+        winAsset->setProperty ("size", winSize);
+        if (winDigestField.isNotEmpty())
+            winAsset->setProperty ("digest", winDigestField);
+        assets.add (juce::var (winAsset));
+
+        root->setProperty ("assets", juce::var (assets));
+        return juce::JSON::toString (juce::var (root), true);
+    }
+
+    static int runCliHelper (const juce::StringArray& args,
+                             const juce::File& storageDir,
+                             const juce::File& selfExe,
+                             const juce::String& stdinText,
+                             const voxrack::CliUpdateHooks* hooks,
+                             juce::String& outStr,
+                             juce::String& errStr)
+    {
+        std::istringstream in (stdinText.toStdString());
+        std::ostringstream out;
+        std::ostringstream err;
+        const int code = voxrack::runCli (args, storageDir, selfExe, in, out, err, hooks);
+        const std::string rawOut = out.str();
+        const std::string rawErr = err.str();
+        outStr = juce::String::fromUTF8 (rawOut.data(), static_cast<int> (rawOut.size()));
+        errStr = juce::String::fromUTF8 (rawErr.data(), static_cast<int> (rawErr.size()));
+        return code;
+    }
+
+    void testPrepareUpdateQuitRecordingGuardAndSuccess()
+    {
+        beginTest ("POST /v1/prepare-update-quit enforces recording guard (409) and coordinates clean quit (200)");
+
+        const juce::File tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+            .getChildFile ("voxrack_prepare_quit_test_" + juce::Uuid().toString());
+        expect (tempDir.createDirectory());
+
+        const juce::File storageDir = tempDir.getChildFile ("storage");
+        const juce::File recDir = tempDir.getChildFile ("recordings");
+        const juce::File winInstallDir = tempDir.getChildFile ("WinInstall");
+        expect (storageDir.createDirectory());
+        expect (winInstallDir.createDirectory());
+
+        const juce::File mockGuiExe = winInstallDir.getChildFile ("VoxRack.exe");
+        const juce::File mockCliExe = winInstallDir.getChildFile ("voxrack-cli.exe");
+        expect (mockGuiExe.replaceWithText ("gui-0.1.0"));
+        expect (mockCliExe.replaceWithText ("cli-0.1.0"));
+
+        voxrack::VoxRackEngine engine;
+        engine.prepareForTesting (48000.0, 512);
+        voxrack::SceneManager sceneManager;
+        voxrack::AgentTuningSession tuningSession;
+        voxrack::LocalControlServer server (engine, sceneManager, nullptr, tuningSession);
+        server.setExecutablePathOverride (mockGuiExe.getFullPathName());
+
+        std::atomic<int> quitCount { 0 };
+        server.onPrepareQuitForUpdate = [&quitCount]()
+        {
+            quitCount.fetch_add (1, std::memory_order_acq_rel);
+        };
+
+        expect (server.start (storageDir, 0));
+
+        voxrack::RuntimeEndpointInfo endpoint;
+        juce::String discoverErr;
+        expect (voxrack::LocalControlClient::discoverEndpoint (storageDir, endpoint, discoverErr), discoverErr);
+        expect (endpoint.pid > 0);
+        expectEquals (endpoint.executablePath, mockGuiExe.getFullPathName());
+
+        voxrack::LocalControlClient client (endpoint);
+
+        // Non-POST to /v1/prepare-update-quit must return 405
+        {
+            juce::StreamingSocket rawSock;
+            expect (rawSock.connect ("127.0.0.1", endpoint.port, 2000));
+            const std::string getReq =
+                "GET /v1/prepare-update-quit HTTP/1.1\r\n"
+                "Host: 127.0.0.1:" + std::to_string (endpoint.port) + "\r\n"
+                "Authorization: Bearer " + endpoint.token.toStdString() + "\r\n"
+                "Connection: close\r\n\r\n";
+            expect (rawSock.write (getReq.data(), static_cast<int> (getReq.size())) == static_cast<int> (getReq.size()));
+            char buf[2048] {};
+            std::string rawResp;
+            while (rawSock.waitUntilReady (true, 1000) > 0)
+            {
+                const int n = rawSock.read (buf, sizeof (buf), false);
+                if (n <= 0)
+                    break;
+                rawResp.append (buf, static_cast<size_t> (n));
+            }
+            rawSock.close();
+            expect (juce::String (rawResp).contains ("405 Method Not Allowed"));
+            expectEquals (quitCount.load (std::memory_order_acquire), 0);
+        }
+
+        // 1. Active recording returns 409 Conflict and refuses both prepareUpdateQuit and voxrack-cli update
+        voxrack::RecordStemSelection sel {};
+        sel.recordDry = true;
+        expect (engine.getRecorder().startRecording (recDir, sel, 0));
+        expect (engine.getRecorder().isRecording());
+
+        {
+            const auto status = client.getStatus();
+            expect (status.ok, status.error);
+            if (const auto* obj = status.data.getDynamicObject())
+            {
+                expect (static_cast<bool> (obj->getProperty ("isRecording")));
+                expectEquals (obj->getProperty ("executablePath").toString(), mockGuiExe.getFullPathName());
+            }
+
+            const auto quitRes = client.prepareUpdateQuit();
+            expect (! quitRes.ok);
+            expectEquals (quitRes.httpStatus, 409);
+            if (const auto* obj = quitRes.data.getDynamicObject())
+                expect (static_cast<bool> (obj->getProperty ("isRecording")));
+            expectEquals (quitCount.load (std::memory_order_acquire), 0);
+        }
+
+        {
+            const juce::File zipFile = tempDir.getChildFile ("valid.zip");
+            expect (writeZipFromEntries (zipFile, {
+                { "VoxRack.exe", makeBlock ("GUI_99.0.0") },
+                { "voxrack-cli.exe", makeBlock ("CLI_99.0.0") }
+            }));
+            const juce::String zipSha = voxrack::UpdateManager::computeFileSha256Hex (zipFile);
+
+            auto transport = std::make_shared<MockHttpTransport>();
+            ScriptedHopResponse apiResp;
+            apiResp.statusCode = 200;
+            apiResp.chunks = { makeReleaseJsonWithSizes ("sha256:" + zipSha, 1024, "sha256:" + zipSha, zipFile.getSize(), "v99.0.0") };
+            transport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (apiResp));
+
+            bool swapCalled = false;
+            voxrack::CliUpdateHooks hooks;
+            hooks.transport = transport;
+            hooks.platformOverride = voxrack::UpdatePlatform::WindowsX64;
+            hooks.launchSwapOverride = [&swapCalled] (const voxrack::SwapPlan&, juce::String&)
+            {
+                swapCalled = true;
+                return true;
+            };
+
+            juce::String out, err;
+            const int rc = runCliHelper ({ "update", "--yes" }, storageDir, mockCliExe, {}, &hooks, out, err);
+            expectEquals (rc, 1);
+            expect (err.containsIgnoreCase ("recording"), "Expected recording error, got: " + err);
+            expect (! swapCalled);
+            expectEquals (quitCount.load (std::memory_order_acquire), 0);
+            expectEquals (transport->requestedUrls.size(), 1); // Aborted before downloading asset
+        }
+
+        // 2. Stop recording -> 200 OK with pid, executablePath, and onPrepareQuitForUpdate fires
+        engine.getRecorder().stopRecording();
+        expect (! engine.getRecorder().isRecording());
+
+        {
+            const auto status = client.getStatus();
+            expect (status.ok, status.error);
+            if (const auto* obj = status.data.getDynamicObject())
+                expect (! static_cast<bool> (obj->getProperty ("isRecording")));
+
+            const auto quitRes = client.prepareUpdateQuit();
+            expect (quitRes.ok, quitRes.error);
+            expectEquals (quitRes.httpStatus, 200);
+            if (const auto* obj = quitRes.data.getDynamicObject())
+            {
+                expect (static_cast<int> (obj->getProperty ("pid")) > 0);
+                expectEquals (obj->getProperty ("executablePath").toString(), mockGuiExe.getFullPathName());
+            }
+
+            bool fired = false;
+            for (int attempt = 0; attempt < 100; ++attempt)
+            {
+                if (quitCount.load (std::memory_order_acquire) == 1)
+                {
+                    fired = true;
+                    break;
+                }
+                juce::Thread::sleep (10);
+            }
+            expect (fired, "onPrepareQuitForUpdate must fire after 200 OK");
+        }
+
+        // 3. Callback calling server.stop() must complete promptly without deadlock
+        {
+            server.stop();
+            server.onPrepareQuitForUpdate = [&server, &quitCount]()
+            {
+                quitCount.fetch_add (1, std::memory_order_acq_rel);
+                server.stop();
+            };
+            expect (server.start (storageDir, 0));
+
+            voxrack::RuntimeEndpointInfo restartEndpoint;
+            juce::String restartErr;
+            expect (voxrack::LocalControlClient::discoverEndpoint (storageDir, restartEndpoint, restartErr), restartErr);
+            voxrack::LocalControlClient restartClient (restartEndpoint);
+
+            const auto quitRes = restartClient.prepareUpdateQuit();
+            expect (quitRes.ok, quitRes.error);
+            expectEquals (quitRes.httpStatus, 200);
+
+            bool stopped = false;
+            for (int attempt = 0; attempt < 200; ++attempt)
+            {
+                if (! server.isRunning() && quitCount.load (std::memory_order_acquire) == 2)
+                {
+                    stopped = true;
+                    break;
+                }
+                juce::Thread::sleep (10);
+            }
+            expect (stopped, "onPrepareQuitForUpdate calling server.stop() must not deadlock");
+        }
+
+        server.stop();
+        tempDir.deleteRecursively();
+    }
+
+    void testCliUpdateCheckAndPromptModes()
+    {
+        beginTest ("voxrack-cli update --check [--json], [y/N] prompt abort, --json refusal, and unverified digest rejection");
+
+        const juce::File tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+            .getChildFile ("voxrack_cli_update_modes_" + juce::Uuid().toString());
+        expect (tempDir.createDirectory());
+
+        const juce::File storageDir = tempDir.getChildFile ("storage");
+        expect (storageDir.createDirectory());
+        const juce::File mockExe = tempDir.getChildFile ("voxrack-cli");
+        expect (mockExe.replaceWithText ("cli"));
+
+        const juce::String validSha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+        // 1. --check --json with v99.0.0 -> updateAvailable == true, latestVersion == "99.0.0", hasVerifiedDigest == true
+        {
+            auto transport = std::make_shared<MockHttpTransport>();
+            ScriptedHopResponse resp;
+            resp.statusCode = 200;
+            resp.chunks = { makeReleaseJsonWithDigests ("sha256:" + validSha, "sha256:" + validSha, {}, false, false, "v99.0.0") };
+            transport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (resp));
+
+            voxrack::CliUpdateHooks hooks;
+            hooks.transport = transport;
+
+            juce::String out, err;
+            const int rc = runCliHelper ({ "update", "--check", "--json" }, storageDir, mockExe, {}, &hooks, out, err);
+            expectEquals (rc, 0);
+            expect (err.isEmpty(), err);
+
+            juce::var parsed;
+            expect (juce::JSON::parse (out, parsed).wasOk(), "Output must be valid JSON: " + out);
+            if (const auto* obj = parsed.getDynamicObject())
+            {
+                expect (static_cast<bool> (obj->getProperty ("ok")));
+                expect (static_cast<bool> (obj->getProperty ("updateAvailable")));
+                expectEquals (obj->getProperty ("latestVersion").toString(), juce::String ("99.0.0"));
+                expect (static_cast<bool> (obj->getProperty ("hasVerifiedDigest")));
+            }
+        }
+
+        // 2. --check with current version (== getAppVersion()) -> exits 0 and reports up to date
+        {
+            auto transport = std::make_shared<MockHttpTransport>();
+            ScriptedHopResponse resp;
+            resp.statusCode = 200;
+            resp.chunks = { makeReleaseJsonWithDigests ("sha256:" + validSha, "sha256:" + validSha, {}, false, false, "v" + juce::String (voxrack::getAppVersion())) };
+            transport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (resp));
+
+            voxrack::CliUpdateHooks hooks;
+            hooks.transport = transport;
+
+            juce::String out, err;
+            const int rc = runCliHelper ({ "update", "--check" }, storageDir, mockExe, {}, &hooks, out, err);
+            expectEquals (rc, 0);
+            expect (err.isEmpty(), err);
+            expect (out.containsIgnoreCase ("up to date"), "Expected up-to-date message, got: " + out);
+        }
+
+        // 3. Interactive prompt with "n\n" aborts cleanly (exit 0, no download/swap)
+        {
+            auto transport = std::make_shared<MockHttpTransport>();
+            ScriptedHopResponse resp;
+            resp.statusCode = 200;
+            resp.chunks = { makeReleaseJsonWithDigests ("sha256:" + validSha, "sha256:" + validSha, {}, false, false, "v99.0.0") };
+            transport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (resp));
+
+            bool swapCalled = false;
+            voxrack::CliUpdateHooks hooks;
+            hooks.transport = transport;
+            hooks.launchSwapOverride = [&swapCalled] (const voxrack::SwapPlan&, juce::String&)
+            {
+                swapCalled = true;
+                return true;
+            };
+
+            juce::String out, err;
+            const int rc = runCliHelper ({ "update" }, storageDir, mockExe, "n\n", &hooks, out, err);
+            expectEquals (rc, 0);
+            expect (err.isEmpty(), err);
+            expect (! swapCalled);
+            expectEquals (transport->requestedUrls.size(), 1);
+        }
+
+        // 4. --json without --yes refuses interactive prompt with exit code 1
+        {
+            auto transport = std::make_shared<MockHttpTransport>();
+            bool swapCalled = false;
+            voxrack::CliUpdateHooks hooks;
+            hooks.transport = transport;
+            hooks.launchSwapOverride = [&swapCalled] (const voxrack::SwapPlan&, juce::String&)
+            {
+                swapCalled = true;
+                return true;
+            };
+
+            juce::String out, err;
+            const int rc = runCliHelper ({ "update", "--json" }, storageDir, mockExe, "y\n", &hooks, out, err);
+            expectEquals (rc, 1);
+            expect (err.isNotEmpty());
+            expect (! swapCalled);
+        }
+
+        // 5. Missing SHA-256 digest (!hasVerifiedDigest) refuses unattended update with exit code 1
+        {
+            auto transport = std::make_shared<MockHttpTransport>();
+            ScriptedHopResponse resp;
+            resp.statusCode = 200;
+            resp.chunks = { makeReleaseJsonWithDigests ({}, {}, {}, false, false, "v99.0.0") };
+            transport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (resp));
+
+            bool swapCalled = false;
+            voxrack::CliUpdateHooks hooks;
+            hooks.transport = transport;
+            hooks.launchSwapOverride = [&swapCalled] (const voxrack::SwapPlan&, juce::String&)
+            {
+                swapCalled = true;
+                return true;
+            };
+
+            juce::String out, err;
+            const int rc = runCliHelper ({ "update", "--yes" }, storageDir, mockExe, {}, &hooks, out, err);
+            expectEquals (rc, 1);
+            expect (err.isNotEmpty());
+            expect (! swapCalled);
+            expectEquals (transport->requestedUrls.size(), 1);
+        }
+
+        tempDir.deleteRecursively();
+    }
+
+    void testCliUpdateEndToEndStagingAndQuitCoordination()
+    {
+        beginTest ("voxrack-cli update --yes downloads, verifies SHA-256, stages, triggers prepareUpdateQuit, and launches swap");
+
+        const juce::File tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+            .getChildFile ("voxrack_cli_e2e_update_" + juce::Uuid().toString());
+        expect (tempDir.createDirectory());
+
+        // 1. Cross-platform ZIP staging + live LocalControlServer + --no-restart
+        {
+            const juce::File storageDir = tempDir.getChildFile ("storage_win");
+            const juce::File winDir = tempDir.getChildFile ("WinInstall");
+            expect (storageDir.createDirectory());
+            expect (winDir.createDirectory());
+
+            const juce::File winGui = winDir.getChildFile ("VoxRack.exe");
+            const juce::File winCli = winDir.getChildFile ("voxrack-cli.exe");
+            expect (winGui.replaceWithText ("gui-0.1.0"));
+            expect (winCli.replaceWithText ("cli-0.1.0"));
+
+            const juce::File zipPayload = tempDir.getChildFile ("payload.zip");
+            expect (writeZipFromEntries (zipPayload, {
+                { "VoxRack.exe", makeBlock ("GUI_99.0.0") },
+                { "voxrack-cli.exe", makeBlock ("CLI_99.0.0") }
+            }));
+
+            juce::MemoryBlock zipBytes;
+            expect (zipPayload.loadFileAsData (zipBytes));
+            const juce::String zipSha = voxrack::UpdateManager::computeFileSha256Hex (zipPayload);
+            expect (voxrack::UpdateManager::isValidSha256Hex (zipSha));
+
+            voxrack::VoxRackEngine engine;
+            engine.prepareForTesting (48000.0, 512);
+            voxrack::SceneManager sceneManager;
+            voxrack::AgentTuningSession tuningSession;
+            voxrack::LocalControlServer server (engine, sceneManager, nullptr, tuningSession);
+            server.setExecutablePathOverride (winGui.getFullPathName());
+
+            std::atomic<bool> quitFired { false };
+            server.onPrepareQuitForUpdate = [&quitFired]()
+            {
+                quitFired.store (true, std::memory_order_release);
+            };
+            expect (server.start (storageDir, 0));
+
+            voxrack::RuntimeEndpointInfo endpoint;
+            juce::String discoverErr;
+            expect (voxrack::LocalControlClient::discoverEndpoint (storageDir, endpoint, discoverErr), discoverErr);
+            const int serverPid = endpoint.pid;
+            expect (serverPid > 0);
+
+            auto transport = std::make_shared<MockHttpTransport>();
+            {
+                ScriptedHopResponse apiResp;
+                apiResp.statusCode = 200;
+                apiResp.chunks = {
+                    makeReleaseJsonWithSizes ("sha256:" + zipSha, 1024, "sha256:" + zipSha,
+                                              static_cast<juce::int64> (zipBytes.getSize()), "v99.0.0")
+                };
+                transport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (apiResp));
+
+                ScriptedHopResponse dlResp;
+                dlResp.statusCode = 200;
+                dlResp.binaryChunks = { zipBytes };
+                transport->setResponse ("https://github.com/zq940222/VoxRack/releases/download/v99.0.0/VoxRack-Windows-x64.zip",
+                                        std::move (dlResp));
+            }
+
+            voxrack::SwapPlan capturedPlan;
+            int swapCalls = 0;
+            voxrack::CliUpdateHooks hooks;
+            hooks.transport = transport;
+            hooks.platformOverride = voxrack::UpdatePlatform::WindowsX64;
+            hooks.launchSwapOverride = [&capturedPlan, &swapCalls] (const voxrack::SwapPlan& plan, juce::String&)
+            {
+                ++swapCalls;
+                capturedPlan = plan;
+                return true;
+            };
+
+            juce::String out, err;
+            const int rc = runCliHelper ({ "update", "--yes", "--no-restart" }, storageDir, winCli, {}, &hooks, out, err);
+            expectEquals (rc, 0);
+            expect (err.isEmpty(), err);
+            expectEquals (swapCalls, 1);
+            expect (capturedPlan.platform == voxrack::UpdatePlatform::WindowsX64);
+            expect (! capturedPlan.relaunchGui);
+            expectEquals (capturedPlan.waitGuiPid, serverPid);
+            expectEquals (capturedPlan.waitCliPid, voxrack::UpdateInstaller::currentProcessId());
+            expectEquals (capturedPlan.targetRoot.getFullPathName(), winDir.getFullPathName());
+            expectEquals (capturedPlan.stagedPath.getFullPathName(), winDir.getChildFile (".voxrack-staged").getFullPathName());
+            expectEquals (capturedPlan.stagedPath.getChildFile ("VoxRack.exe").loadFileAsString(), juce::String ("GUI_99.0.0"));
+            expectEquals (capturedPlan.stagedPath.getChildFile ("voxrack-cli.exe").loadFileAsString(), juce::String ("CLI_99.0.0"));
+            expect (storageDir.getChildFile ("updates/VoxRack-Windows-x64.zip").existsAsFile());
+
+            bool gotQuit = false;
+            for (int attempt = 0; attempt < 100; ++attempt)
+            {
+                if (quitFired.load (std::memory_order_acquire))
+                {
+                    gotQuit = true;
+                    break;
+                }
+                juce::Thread::sleep (10);
+            }
+            expect (gotQuit, "prepareUpdateQuit callback must fire during update");
+
+            // Without --no-restart and with --yes --json -> relaunchGui == true
+            {
+                auto transport2 = std::make_shared<MockHttpTransport>();
+                ScriptedHopResponse apiResp2;
+                apiResp2.statusCode = 200;
+                apiResp2.chunks = {
+                    makeReleaseJsonWithSizes ("sha256:" + zipSha, 1024, "sha256:" + zipSha,
+                                              static_cast<juce::int64> (zipBytes.getSize()), "v99.0.0")
+                };
+                transport2->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (apiResp2));
+
+                ScriptedHopResponse dlResp2;
+                dlResp2.statusCode = 200;
+                dlResp2.binaryChunks = { zipBytes };
+                transport2->setResponse ("https://github.com/zq940222/VoxRack/releases/download/v99.0.0/VoxRack-Windows-x64.zip",
+                                         std::move (dlResp2));
+
+                voxrack::SwapPlan restartPlan;
+                int restartSwapCalls = 0;
+                voxrack::CliUpdateHooks hooks2;
+                hooks2.transport = transport2;
+                hooks2.platformOverride = voxrack::UpdatePlatform::WindowsX64;
+                hooks2.launchSwapOverride = [&restartPlan, &restartSwapCalls] (const voxrack::SwapPlan& plan, juce::String&)
+                {
+                    ++restartSwapCalls;
+                    restartPlan = plan;
+                    return true;
+                };
+
+                juce::String out2, err2;
+                const int rc2 = runCliHelper ({ "update", "--yes", "--json" }, storageDir, winCli, {}, &hooks2, out2, err2);
+                expectEquals (rc2, 0);
+                expect (err2.isEmpty(), err2);
+                expectEquals (restartSwapCalls, 1);
+                expect (restartPlan.relaunchGui);
+                expectEquals (restartPlan.waitGuiPid, serverPid);
+
+                juce::var parsed;
+                expect (juce::JSON::parse (out2, parsed).wasOk(), out2);
+                if (const auto* obj = parsed.getDynamicObject())
+                {
+                    expect (static_cast<bool> (obj->getProperty ("ok")));
+                    expect (static_cast<bool> (obj->getProperty ("updated")));
+                    expect (static_cast<bool> (obj->getProperty ("relaunchGui")));
+                }
+            }
+
+            server.stop();
+
+            // Offline GUI (no runtime.json) -> waitGuiPid == 0, relaunchGui == false
+            {
+                const juce::File offlineStorage = tempDir.getChildFile ("storage_offline");
+                expect (offlineStorage.createDirectory());
+
+                auto transport3 = std::make_shared<MockHttpTransport>();
+                ScriptedHopResponse apiResp3;
+                apiResp3.statusCode = 200;
+                apiResp3.chunks = {
+                    makeReleaseJsonWithSizes ("sha256:" + zipSha, 1024, "sha256:" + zipSha,
+                                              static_cast<juce::int64> (zipBytes.getSize()), "v99.0.0")
+                };
+                transport3->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (apiResp3));
+
+                ScriptedHopResponse dlResp3;
+                dlResp3.statusCode = 200;
+                dlResp3.binaryChunks = { zipBytes };
+                transport3->setResponse ("https://github.com/zq940222/VoxRack/releases/download/v99.0.0/VoxRack-Windows-x64.zip",
+                                         std::move (dlResp3));
+
+                voxrack::SwapPlan offlinePlan;
+                int offlineCalls = 0;
+                voxrack::CliUpdateHooks hooks3;
+                hooks3.transport = transport3;
+                hooks3.platformOverride = voxrack::UpdatePlatform::WindowsX64;
+                hooks3.launchSwapOverride = [&offlinePlan, &offlineCalls] (const voxrack::SwapPlan& plan, juce::String&)
+                {
+                    ++offlineCalls;
+                    offlinePlan = plan;
+                    return true;
+                };
+
+                juce::String out3, err3;
+                const int rc3 = runCliHelper ({ "update", "--yes" }, offlineStorage, winCli, {}, &hooks3, out3, err3);
+                expectEquals (rc3, 0);
+                expect (err3.isEmpty(), err3);
+                expectEquals (offlineCalls, 1);
+                expectEquals (offlinePlan.waitGuiPid, 0);
+                expect (! offlinePlan.relaunchGui);
+            }
+        }
+
+#if JUCE_MAC
+        // 2. Real macOS .dmg end-to-end staging + FallbackManualReveal on /Volumes
+        {
+            const juce::File mntRoot = tempDir.getChildFile ("mac_dmg_src");
+            const juce::File mntGui = mntRoot.getChildFile ("VoxRack.app/Contents/MacOS/VoxRack");
+            const juce::File mntCli = mntRoot.getChildFile ("VoxRack.app/Contents/MacOS/voxrack-cli");
+            expect (mntGui.getParentDirectory().createDirectory());
+            expect (mntGui.replaceWithText ("gui-99.0.0"));
+            expect (mntCli.replaceWithText ("cli-99.0.0"));
+
+            const juce::File dmgFile = tempDir.getChildFile ("VoxRack-test-99.dmg");
+            juce::ChildProcess dmgCreator;
+            expect (dmgCreator.start (juce::StringArray {
+                "/usr/bin/hdiutil", "create",
+                "-volname", "VoxRackTest99",
+                "-srcfolder", mntRoot.getFullPathName(),
+                "-ov", "-format", "UDZO",
+                dmgFile.getFullPathName()
+            }, 0));
+            expect (dmgCreator.waitForProcessToFinish (15000));
+            expectEquals (static_cast<int> (dmgCreator.getExitCode()), 0);
+
+            juce::MemoryBlock dmgBytes;
+            expect (dmgFile.loadFileAsData (dmgBytes));
+            const juce::String dmgSha = voxrack::UpdateManager::computeFileSha256Hex (dmgFile);
+
+            const juce::File storageDir = tempDir.getChildFile ("storage_mac");
+            const juce::File appsDir = tempDir.getChildFile ("Apps");
+            const juce::File appBundle = appsDir.getChildFile ("VoxRack.app");
+            const juce::File appGui = appBundle.getChildFile ("Contents/MacOS/VoxRack");
+            const juce::File appCli = appBundle.getChildFile ("Contents/MacOS/voxrack-cli");
+            expect (storageDir.createDirectory());
+            expect (appGui.getParentDirectory().createDirectory());
+            expect (appGui.replaceWithText ("gui-0.1.0"));
+            expect (appCli.replaceWithText ("cli-0.1.0"));
+
+            voxrack::VoxRackEngine engine;
+            engine.prepareForTesting (48000.0, 512);
+            voxrack::SceneManager sceneManager;
+            voxrack::AgentTuningSession tuningSession;
+            voxrack::LocalControlServer server (engine, sceneManager, nullptr, tuningSession);
+            server.setExecutablePathOverride (appGui.getFullPathName());
+            std::atomic<bool> macQuitFired { false };
+            server.onPrepareQuitForUpdate = [&macQuitFired]()
+            {
+                macQuitFired.store (true, std::memory_order_release);
+            };
+            expect (server.start (storageDir, 0));
+
+            voxrack::RuntimeEndpointInfo endpoint;
+            juce::String discoverErr;
+            expect (voxrack::LocalControlClient::discoverEndpoint (storageDir, endpoint, discoverErr), discoverErr);
+
+            auto transport = std::make_shared<MockHttpTransport>();
+            {
+                ScriptedHopResponse apiResp;
+                apiResp.statusCode = 200;
+                apiResp.chunks = {
+                    makeReleaseJsonWithSizes ("sha256:" + dmgSha, static_cast<juce::int64> (dmgBytes.getSize()),
+                                              "sha256:" + dmgSha, 2048, "v99.0.0")
+                };
+                transport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (apiResp));
+
+                ScriptedHopResponse dlResp;
+                dlResp.statusCode = 200;
+                dlResp.binaryChunks = { dmgBytes };
+                transport->setResponse ("https://github.com/zq940222/VoxRack/releases/download/v99.0.0/VoxRack-macOS.dmg",
+                                        std::move (dlResp));
+            }
+
+            voxrack::SwapPlan macPlan;
+            int macSwapCalls = 0;
+            voxrack::CliUpdateHooks hooks;
+            hooks.transport = transport;
+            hooks.platformOverride = voxrack::UpdatePlatform::MacOS;
+            hooks.launchSwapOverride = [&macPlan, &macSwapCalls] (const voxrack::SwapPlan& plan, juce::String&)
+            {
+                ++macSwapCalls;
+                macPlan = plan;
+                return true;
+            };
+
+            juce::String out, err;
+            const int rc = runCliHelper ({ "update", "--yes", "--no-restart" }, storageDir, appCli, {}, &hooks, out, err);
+            expectEquals (rc, 0);
+            expect (err.isEmpty(), err);
+            expectEquals (macSwapCalls, 1);
+            expect (macPlan.platform == voxrack::UpdatePlatform::MacOS);
+            expect (! macPlan.relaunchGui);
+            expectEquals (macPlan.waitGuiPid, endpoint.pid);
+            expectEquals (macPlan.targetRoot.getFullPathName(), appBundle.getFullPathName());
+            expectEquals (macPlan.stagedPath.getFullPathName(), appsDir.getChildFile (".VoxRack.app.staged").getFullPathName());
+            expectEquals (macPlan.stagedPath.getChildFile ("Contents/MacOS/VoxRack").loadFileAsString(), juce::String ("gui-99.0.0"));
+
+            bool gotMacQuit = false;
+            for (int attempt = 0; attempt < 100; ++attempt)
+            {
+                if (macQuitFired.load (std::memory_order_acquire))
+                {
+                    gotMacQuit = true;
+                    break;
+                }
+                juce::Thread::sleep (10);
+            }
+            expect (gotMacQuit, "prepareUpdateQuit callback must fire on macOS update");
+
+            server.stop();
+
+            // Read-only /Volumes path triggers FallbackManualReveal without launching swap
+            {
+                const juce::File roStorage = tempDir.getChildFile ("storage_ro");
+                expect (roStorage.createDirectory());
+
+                auto roTransport = std::make_shared<MockHttpTransport>();
+                ScriptedHopResponse apiRespRo;
+                apiRespRo.statusCode = 200;
+                apiRespRo.chunks = {
+                    makeReleaseJsonWithSizes ("sha256:" + dmgSha, static_cast<juce::int64> (dmgBytes.getSize()),
+                                              "sha256:" + dmgSha, 2048, "v99.0.0")
+                };
+                roTransport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (apiRespRo));
+
+                ScriptedHopResponse dlRespRo;
+                dlRespRo.statusCode = 200;
+                dlRespRo.binaryChunks = { dmgBytes };
+                roTransport->setResponse ("https://github.com/zq940222/VoxRack/releases/download/v99.0.0/VoxRack-macOS.dmg",
+                                          std::move (dlRespRo));
+
+                juce::File revealedFile;
+                bool roSwapCalled = false;
+                voxrack::CliUpdateHooks roHooks;
+                roHooks.transport = roTransport;
+                roHooks.platformOverride = voxrack::UpdatePlatform::MacOS;
+                roHooks.revealPackageOverride = [&revealedFile] (const juce::File& pkg)
+                {
+                    revealedFile = pkg;
+                };
+                roHooks.launchSwapOverride = [&roSwapCalled] (const voxrack::SwapPlan&, juce::String&)
+                {
+                    roSwapCalled = true;
+                    return true;
+                };
+
+                juce::String outRo, errRo;
+                const juce::File volCli ("/Volumes/VoxRack/VoxRack.app/Contents/MacOS/voxrack-cli");
+                const int rcRo = runCliHelper ({ "update", "--yes" }, roStorage, volCli, {}, &roHooks, outRo, errRo);
+                expectEquals (rcRo, 1);
+                expect (! roSwapCalled);
+                expectEquals (revealedFile.getFullPathName(),
+                              roStorage.getChildFile ("updates/VoxRack-macOS.dmg").getFullPathName());
+                expect (revealedFile.existsAsFile());
+            }
+        }
+#endif
+
+        tempDir.deleteRecursively();
     }
 };
 

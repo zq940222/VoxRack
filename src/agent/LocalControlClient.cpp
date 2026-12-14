@@ -78,6 +78,7 @@ bool LocalControlClient::discoverEndpoint (const juce::File& storageDir,
     outInfo.port = port;
     outInfo.token = token;
     outInfo.version = obj->getProperty ("version").toString();
+    outInfo.executablePath = obj->getProperty ("executablePath").toString();
     return true;
 }
 
@@ -149,6 +150,12 @@ ClientResult LocalControlClient::saveScene (const juce::String& name, int timeou
     bodyObj->setProperty ("name", name);
     const juce::String body = juce::JSON::toString (juce::var (bodyObj), true);
     return performRequest ("POST", "/v1/scenes/save", &body, timeoutMs);
+}
+
+ClientResult LocalControlClient::prepareUpdateQuit (int timeoutMs) const
+{
+    const juce::String emptyJson = "{}";
+    return performRequest ("POST", "/v1/prepare-update-quit", &emptyJson, timeoutMs);
 }
 
 ClientResult LocalControlClient::performRequest (const juce::String& method,
