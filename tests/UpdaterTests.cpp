@@ -1,9 +1,153 @@
 #include <juce_core/juce_core.h>
+#include <juce_cryptography/juce_cryptography.h>
 
 #include "VoxRackVersion.h"
 #include "update/SemVer.h"
+#include "update/UpdateManager.h"
+
+#include <cstring>
+#include <map>
+#include <utility>
+#include <vector>
 
 namespace {
+
+struct ScriptedHopResponse
+{
+    int statusCode = 200;
+    juce::StringPairArray headers;
+    std::vector<juce::String> chunks;
+    juce::int64 advertisedContentLength = -1;
+    bool triggerCancelAfterFirstChunk = false;
+    bool transportFailure = false;
+    juce::String transportError;
+};
+
+class MockHttpTransport final : public voxrack::HttpTransport
+{
+public:
+    void setResponse (const juce::String& url, ScriptedHopResponse response)
+    {
+        responses_[url].push_back (std::move (response));
+    }
+
+    bool getSingleHop (const juce::String& url,
+                       std::atomic<bool>& cancelFlag,
+                       int& outStatusCode,
+                       juce::StringPairArray& outHeaders,
+                       const ChunkCallback& onChunk,
+                       juce::String& errorOut) override
+    {
+        requestedUrls.add (url);
+
+        if (cancelFlag.load (std::memory_order_acquire))
+        {
+            errorOut = "Cancelled";
+            return false;
+        }
+
+        auto it = responses_.find (url);
+        if (it == responses_.end() || it->second.empty())
+        {
+            outStatusCode = 404;
+            errorOut = "No scripted response for " + url;
+            return true;
+        }
+
+        ScriptedHopResponse hop = std::move (it->second.front());
+        it->second.erase (it->second.begin());
+
+        if (hop.transportFailure)
+        {
+            errorOut = hop.transportError.isNotEmpty() ? hop.transportError : "Simulated transport failure";
+            return false;
+        }
+
+        outStatusCode = hop.statusCode;
+        outHeaders = hop.headers;
+
+        juce::int64 totalBytes = hop.advertisedContentLength;
+        if (totalBytes < 0)
+        {
+            totalBytes = 0;
+            for (const auto& c : hop.chunks)
+                totalBytes += static_cast<juce::int64> (c.getNumBytesAsUTF8());
+        }
+
+        for (size_t i = 0; i < hop.chunks.size(); ++i)
+        {
+            const auto& chunk = hop.chunks[i];
+            const char* raw = chunk.toRawUTF8();
+            const size_t len = chunk.getNumBytesAsUTF8();
+
+            if (onChunk && ! onChunk (raw, len, totalBytes))
+            {
+                if (errorOut.isEmpty())
+                    errorOut = "Consumer aborted";
+                return false;
+            }
+
+            if (hop.triggerCancelAfterFirstChunk && i == 0)
+                cancelFlag.store (true, std::memory_order_release);
+        }
+
+        return true;
+    }
+
+    juce::StringArray requestedUrls;
+
+private:
+    std::map<juce::String, std::vector<ScriptedHopResponse>> responses_;
+};
+
+juce::String makeReleaseJsonWithDigests (const juce::String& macDigestField,
+                                         const juce::String& winDigestField,
+                                         const juce::String& sumsUrl = {},
+                                         bool draft = false,
+                                         bool prerelease = false,
+                                         const juce::String& tagName = "v0.2.0")
+{
+    auto* root = new juce::DynamicObject();
+    root->setProperty ("tag_name", tagName);
+    root->setProperty ("name", "VoxRack " + tagName);
+    root->setProperty ("body", "Release notes for " + tagName);
+    root->setProperty ("html_url", "https://github.com/zq940222/VoxRack/releases/tag/" + tagName);
+    root->setProperty ("published_at", "2026-12-14T12:00:00Z");
+    root->setProperty ("draft", draft);
+    root->setProperty ("prerelease", prerelease);
+
+    juce::Array<juce::var> assets;
+
+    auto* macAsset = new juce::DynamicObject();
+    macAsset->setProperty ("name", "VoxRack-macOS.dmg");
+    macAsset->setProperty ("browser_download_url",
+                           "https://github.com/zq940222/VoxRack/releases/download/" + tagName + "/VoxRack-macOS.dmg");
+    macAsset->setProperty ("size", static_cast<juce::int64> (1024));
+    if (macDigestField.isNotEmpty())
+        macAsset->setProperty ("digest", macDigestField);
+    assets.add (juce::var (macAsset));
+
+    auto* winAsset = new juce::DynamicObject();
+    winAsset->setProperty ("name", "VoxRack-Windows-x64.zip");
+    winAsset->setProperty ("browser_download_url",
+                           "https://github.com/zq940222/VoxRack/releases/download/" + tagName + "/VoxRack-Windows-x64.zip");
+    winAsset->setProperty ("size", static_cast<juce::int64> (2048));
+    if (winDigestField.isNotEmpty())
+        winAsset->setProperty ("digest", winDigestField);
+    assets.add (juce::var (winAsset));
+
+    if (sumsUrl.isNotEmpty())
+    {
+        auto* sumsAsset = new juce::DynamicObject();
+        sumsAsset->setProperty ("name", "SHA256SUMS.txt");
+        sumsAsset->setProperty ("browser_download_url", sumsUrl);
+        sumsAsset->setProperty ("size", static_cast<juce::int64> (256));
+        assets.add (juce::var (sumsAsset));
+    }
+
+    root->setProperty ("assets", juce::var (assets));
+    return juce::JSON::toString (juce::var (root), true);
+}
 
 class UpdaterTests final : public juce::UnitTest
 {
@@ -18,6 +162,12 @@ public:
         testAppVersionMacro();
         testSemVerParsingAndComparison();
         testSemVerEdgeCasesAndFormatting();
+        testTrustedGitHubUrlAllowlist();
+        testRedirectAllowlistAndHopLimit();
+        testSha256HelpersAndSumsParsing();
+        testReleaseJsonAndDualSourceSha256();
+        testStreamingDownloadVerificationAndCancellation();
+        testUpdaterSettingsRoundTrip();
     }
 
 private:
@@ -89,6 +239,600 @@ private:
         expect (voxrack::SemVer::parse ("0.1.0", plain));
         expectEquals (plain.toString (false), juce::String ("0.1.0"));
         expectEquals (plain.toString (true), juce::String ("v0.1.0"));
+    }
+
+    void testTrustedGitHubUrlAllowlist()
+    {
+        beginTest ("Trusted GitHub HTTPS URL allowlist rejects downgrades, userinfo, non-443 ports, and unlisted hosts");
+
+        expect (voxrack::UpdateManager::isTrustedGitHubHttpsUrl (
+            "https://api.github.com/repos/zq940222/VoxRack/releases/latest"));
+        expect (voxrack::UpdateManager::isTrustedGitHubHttpsUrl (
+            "https://objects.githubusercontent.com/github-production-release-asset/123?X-Amz=1"));
+        expect (voxrack::UpdateManager::isTrustedGitHubHttpsUrl (
+            "https://github.com/zq940222/VoxRack/releases/download/v0.2.0/VoxRack-macOS.dmg"));
+        expect (voxrack::UpdateManager::isTrustedGitHubHttpsUrl (
+            "https://release-assets.githubusercontent.com/assets/123"));
+        expect (voxrack::UpdateManager::isTrustedGitHubHttpsUrl (
+            "https://github-releases.githubusercontent.com/assets/123"));
+        expect (voxrack::UpdateManager::isTrustedGitHubHttpsUrl (
+            "https://API.GITHUB.COM:443/repos/zq940222/VoxRack/releases/latest"));
+
+        expect (! voxrack::UpdateManager::isTrustedGitHubHttpsUrl (
+            "http://api.github.com/repos/zq940222/VoxRack/releases/latest"));
+        expect (! voxrack::UpdateManager::isTrustedGitHubHttpsUrl (
+            "https://api.github.com@evil.example.com/x"));
+        expect (! voxrack::UpdateManager::isTrustedGitHubHttpsUrl (
+            "https://api.github.com:8443/x"));
+        expect (! voxrack::UpdateManager::isTrustedGitHubHttpsUrl (
+            "https://raw.githubusercontent.com/someone/repo/main/x"));
+        expect (! voxrack::UpdateManager::isTrustedGitHubHttpsUrl (
+            "https://api.github.com.evil.com/x"));
+        expect (! voxrack::UpdateManager::isTrustedGitHubHttpsUrl (
+            "https://api.github.com\\@evil.example.com/x"));
+        expect (! voxrack::UpdateManager::isTrustedGitHubHttpsUrl (
+            "https://api.github.com:/x"));
+        expect (! voxrack::UpdateManager::isTrustedGitHubHttpsUrl (
+            "https://api.github.com/has space"));
+        expect (! voxrack::UpdateManager::isTrustedGitHubHttpsUrl (""));
+        expect (! voxrack::UpdateManager::isTrustedGitHubHttpsUrl ("https://"));
+    }
+
+    void testRedirectAllowlistAndHopLimit()
+    {
+        beginTest ("Redirect poisoning and >5 redirect hops fail before touching evil host or leaving files");
+
+        const juce::File tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+            .getChildFile ("voxrack_update_redirect_test_" + juce::Uuid().toString());
+        expect (tempDir.createDirectory());
+
+        const juce::String kPayload = "abc";
+        const juce::String kPayloadSha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+        // 1. Redirect to unlisted host must be aborted before contacting evil host
+        {
+            auto transport = std::make_shared<MockHttpTransport>();
+            const juce::String startUrl = "https://github.com/zq940222/VoxRack/releases/download/v0.2.0/VoxRack-macOS.dmg";
+            const juce::String evilUrl = "https://evil.example.com/VoxRack-macOS.dmg";
+
+            ScriptedHopResponse redirectHop;
+            redirectHop.statusCode = 302;
+            redirectHop.headers.set ("Location", evilUrl);
+            redirectHop.chunks = { "Redirecting to evil" };
+            transport->setResponse (startUrl, std::move (redirectHop));
+
+            voxrack::UpdateManager manager (transport);
+            voxrack::ReleaseAssetInfo asset { "VoxRack-macOS.dmg", startUrl, 3, kPayloadSha };
+            const juce::File dest = tempDir.getChildFile ("evil_redirect.dmg");
+            const juce::File part = tempDir.getChildFile ("evil_redirect.dmg.part");
+
+            std::atomic<bool> cancelFlag { false };
+            juce::String error;
+            expect (! manager.downloadAndVerifyAssetSync (asset, dest, cancelFlag, nullptr, error));
+            expect (error.isNotEmpty());
+            expectEquals (transport->requestedUrls.size(), 1);
+            expect (! transport->requestedUrls.contains (evilUrl));
+            expect (! dest.exists());
+            expect (! part.exists());
+        }
+
+        // 1b. Protocol-relative redirect (//evil.example.com/...) must also be rejected
+        {
+            auto transport = std::make_shared<MockHttpTransport>();
+            const juce::String startUrl = "https://github.com/zq940222/VoxRack/releases/download/v0.2.0/VoxRack-macOS.dmg";
+
+            ScriptedHopResponse redirectHop;
+            redirectHop.statusCode = 302;
+            redirectHop.headers.set ("Location", "//evil.example.com/VoxRack-macOS.dmg");
+            transport->setResponse (startUrl, std::move (redirectHop));
+
+            voxrack::UpdateManager manager (transport);
+            voxrack::ReleaseAssetInfo asset { "VoxRack-macOS.dmg", startUrl, 3, kPayloadSha };
+            const juce::File dest = tempDir.getChildFile ("proto_rel_redirect.dmg");
+
+            std::atomic<bool> cancelFlag { false };
+            juce::String error;
+            expect (! manager.downloadAndVerifyAssetSync (asset, dest, cancelFlag, nullptr, error));
+            expectEquals (transport->requestedUrls.size(), 1);
+            expect (! dest.exists());
+        }
+
+        // 2. Redirect loop exceeding kMaxRedirects (5) must fail cleanly
+        {
+            auto transport = std::make_shared<MockHttpTransport>();
+            const juce::String baseUrl = "https://github.com/zq940222/VoxRack/releases/download/v0.2.0/hop";
+
+            for (int i = 0; i <= voxrack::UpdateManager::kMaxRedirects + 2; ++i)
+            {
+                ScriptedHopResponse hop;
+                hop.statusCode = 302;
+                hop.headers.set ("Location", baseUrl + juce::String (i + 1));
+                transport->setResponse (baseUrl + juce::String (i), std::move (hop));
+            }
+
+            voxrack::UpdateManager manager (transport);
+            voxrack::ReleaseAssetInfo asset { "VoxRack-macOS.dmg", baseUrl + "0", 3, kPayloadSha };
+            const juce::File dest = tempDir.getChildFile ("loop_redirect.dmg");
+            const juce::File part = tempDir.getChildFile ("loop_redirect.dmg.part");
+
+            std::atomic<bool> cancelFlag { false };
+            juce::String error;
+            expect (! manager.downloadAndVerifyAssetSync (asset, dest, cancelFlag, nullptr, error));
+            expect (error.isNotEmpty());
+            expectEquals (transport->requestedUrls.size(), voxrack::UpdateManager::kMaxRedirects + 1);
+            expect (! dest.exists());
+            expect (! part.exists());
+        }
+
+        // 3. Valid redirects (lowercase location + root-relative path + 302 body ignored) succeed
+        {
+            auto transport = std::make_shared<MockHttpTransport>();
+            const juce::String hop0Url = "https://github.com/zq940222/VoxRack/releases/download/v0.2.0/VoxRack-macOS.dmg";
+            const juce::String hop1Url = "https://github.com/cdn-redirect/VoxRack-macOS.dmg";
+            const juce::String hop2Url = "https://objects.githubusercontent.com/asset/123?X-Amz=1";
+
+            ScriptedHopResponse hop0;
+            hop0.statusCode = 302;
+            hop0.headers.set ("location", "/cdn-redirect/VoxRack-macOS.dmg");
+            hop0.chunks = { "IGNORED_REDIRECT_BODY" };
+            transport->setResponse (hop0Url, std::move (hop0));
+
+            ScriptedHopResponse hop1;
+            hop1.statusCode = 307;
+            hop1.headers.set ("LOCATION", hop2Url);
+            transport->setResponse (hop1Url, std::move (hop1));
+
+            ScriptedHopResponse hop2;
+            hop2.statusCode = 200;
+            hop2.chunks = { kPayload };
+            transport->setResponse (hop2Url, std::move (hop2));
+
+            voxrack::UpdateManager manager (transport);
+            voxrack::ReleaseAssetInfo asset { "VoxRack-macOS.dmg", hop0Url, 3, kPayloadSha };
+            const juce::File dest = tempDir.getChildFile ("valid_redirect.dmg");
+            const juce::File part = tempDir.getChildFile ("valid_redirect.dmg.part");
+
+            std::atomic<bool> cancelFlag { false };
+            juce::String error;
+            expect (manager.downloadAndVerifyAssetSync (asset, dest, cancelFlag, nullptr, error), error);
+            expectEquals (dest.loadFileAsString(), kPayload);
+            expect (! part.exists());
+        }
+
+        tempDir.deleteRecursively();
+    }
+
+    void testSha256HelpersAndSumsParsing()
+    {
+        beginTest ("SHA-256 validation, file hashing, and SHA256SUMS.txt parsing");
+
+        const juce::String abcSha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        const juce::String abcShaUpper = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+        const juce::String winSha = "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9";
+
+        expect (voxrack::UpdateManager::isValidSha256Hex (abcSha));
+        expect (voxrack::UpdateManager::isValidSha256Hex (abcShaUpper));
+        expect (! voxrack::UpdateManager::isValidSha256Hex (abcSha.dropLastCharacters (1)));
+        expect (! voxrack::UpdateManager::isValidSha256Hex (abcSha + "0"));
+        expect (! voxrack::UpdateManager::isValidSha256Hex (abcSha.dropLastCharacters (1) + "g"));
+
+        const juce::String sumsText =
+            "# comment line\n"
+            + abcShaUpper + "  VoxRack-macOS.dmg\r\n"
+            + winSha + " *release-assets/VoxRack-Windows-x64.zip\n";
+
+        expectEquals (voxrack::UpdateManager::parseSha256SumsForAsset (sumsText, "VoxRack-macOS.dmg"), abcSha);
+        expectEquals (voxrack::UpdateManager::parseSha256SumsForAsset (sumsText, "VoxRack-Windows-x64.zip"), winSha);
+        expectEquals (voxrack::UpdateManager::parseSha256SumsForAsset (sumsText, "missing.dmg"), juce::String());
+
+        const juce::File tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+            .getChildFile ("voxrack_sha256_test_" + juce::Uuid().toString());
+        expect (tempDir.createDirectory());
+
+        const juce::File missingFile = tempDir.getChildFile ("does_not_exist.bin");
+        expectEquals (voxrack::UpdateManager::computeFileSha256Hex (missingFile), juce::String());
+
+        const juce::File abcFile = tempDir.getChildFile ("abc.bin");
+        expect (abcFile.replaceWithData ("abc", 3));
+        expectEquals (voxrack::UpdateManager::computeFileSha256Hex (abcFile), abcSha);
+
+        tempDir.deleteRecursively();
+    }
+
+    void testReleaseJsonAndDualSourceSha256()
+    {
+        beginTest ("GitHub release JSON parsing and dual-source SHA-256 verification gate");
+
+        const juce::String macSha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        const juce::String winSha = "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9";
+        const juce::String sumsUrl = "https://github.com/zq940222/VoxRack/releases/download/v0.2.0/SHA256SUMS.txt";
+
+        // Case A: assets[].digest present
+        {
+            auto transport = std::make_shared<MockHttpTransport>();
+            ScriptedHopResponse apiResp;
+            apiResp.statusCode = 200;
+            apiResp.chunks = { makeReleaseJsonWithDigests ("sha256:" + macSha, "sha256:" + winSha, sumsUrl) };
+            transport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (apiResp));
+
+            voxrack::UpdateManager manager (transport);
+            std::atomic<bool> cancelFlag { false };
+
+            const auto macResult = manager.checkForUpdatesSync (cancelFlag, voxrack::UpdatePlatform::MacOS, "0.1.0");
+            expect (macResult.ok, macResult.error);
+            expect (macResult.updateAvailable);
+            expect (macResult.hasVerifiedDigest);
+            expectEquals (macResult.latestVersion, juce::String ("0.2.0"));
+            expectEquals (macResult.tagName, juce::String ("v0.2.0"));
+            expectEquals (macResult.asset.name, juce::String ("VoxRack-macOS.dmg"));
+            expectEquals (macResult.asset.sha256Hex, macSha);
+            expectEquals (transport->requestedUrls.size(), 1); // no extra fetch for SHA256SUMS.txt needed
+
+            ScriptedHopResponse apiRespWin;
+            apiRespWin.statusCode = 200;
+            apiRespWin.chunks = { makeReleaseJsonWithDigests ("sha256:" + macSha, "sha256:" + winSha, sumsUrl) };
+            transport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (apiRespWin));
+
+            const auto winResult = manager.checkForUpdatesSync (cancelFlag, voxrack::UpdatePlatform::WindowsX64, "0.1.0");
+            expect (winResult.ok, winResult.error);
+            expect (winResult.updateAvailable);
+            expect (winResult.hasVerifiedDigest);
+            expectEquals (winResult.asset.name, juce::String ("VoxRack-Windows-x64.zip"));
+            expectEquals (winResult.asset.sha256Hex, winSha);
+        }
+
+        // Case A2: draft and prerelease releases are ignored
+        {
+            auto transport = std::make_shared<MockHttpTransport>();
+
+            ScriptedHopResponse draftResp;
+            draftResp.statusCode = 200;
+            draftResp.chunks = { makeReleaseJsonWithDigests ("sha256:" + macSha, "sha256:" + winSha, {}, true, false) };
+            transport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (draftResp));
+
+            voxrack::UpdateManager manager (transport);
+            std::atomic<bool> cancelFlag { false };
+            const auto draftResult = manager.checkForUpdatesSync (cancelFlag, voxrack::UpdatePlatform::MacOS, "0.1.0");
+            expect (draftResult.ok, draftResult.error);
+            expect (! draftResult.updateAvailable);
+
+            ScriptedHopResponse preResp;
+            preResp.statusCode = 200;
+            preResp.chunks = { makeReleaseJsonWithDigests ("sha256:" + macSha, "sha256:" + winSha, {}, false, true, "v0.2.0-beta.1") };
+            transport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (preResp));
+
+            const auto preResult = manager.checkForUpdatesSync (cancelFlag, voxrack::UpdatePlatform::MacOS, "0.1.0");
+            expect (preResult.ok, preResult.error);
+            expect (! preResult.updateAvailable);
+        }
+
+        // Case B: assets[].digest absent, fallback to SHA256SUMS.txt
+        {
+            auto transport = std::make_shared<MockHttpTransport>();
+            ScriptedHopResponse apiResp;
+            apiResp.statusCode = 200;
+            apiResp.chunks = { makeReleaseJsonWithDigests ({}, {}, sumsUrl) };
+            transport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (apiResp));
+
+            ScriptedHopResponse sumsResp;
+            sumsResp.statusCode = 200;
+            sumsResp.chunks = {
+                macSha + "  VoxRack-macOS.dmg\n" + winSha + " *release-assets/VoxRack-Windows-x64.zip\n"
+            };
+            transport->setResponse (sumsUrl, std::move (sumsResp));
+
+            voxrack::UpdateManager manager (transport);
+            std::atomic<bool> cancelFlag { false };
+            const auto result = manager.checkForUpdatesSync (cancelFlag, voxrack::UpdatePlatform::MacOS, "0.1.0");
+            expect (result.ok, result.error);
+            expect (result.updateAvailable);
+            expect (result.hasVerifiedDigest);
+            expectEquals (result.asset.sha256Hex, macSha);
+            expectEquals (transport->requestedUrls.size(), 2);
+
+            // Also verify "*release-assets/..." entry for WindowsX64
+            ScriptedHopResponse apiResp2;
+            apiResp2.statusCode = 200;
+            apiResp2.chunks = { makeReleaseJsonWithDigests ({}, {}, sumsUrl) };
+            transport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (apiResp2));
+
+            ScriptedHopResponse sumsResp2;
+            sumsResp2.statusCode = 200;
+            sumsResp2.chunks = {
+                macSha + "  VoxRack-macOS.dmg\n" + winSha + " *release-assets/VoxRack-Windows-x64.zip\n"
+            };
+            transport->setResponse (sumsUrl, std::move (sumsResp2));
+
+            const auto winResult = manager.checkForUpdatesSync (cancelFlag, voxrack::UpdatePlatform::WindowsX64, "0.1.0");
+            expect (winResult.ok, winResult.error);
+            expect (winResult.hasVerifiedDigest);
+            expectEquals (winResult.asset.sha256Hex, winSha);
+        }
+
+        // Case C: neither digest nor SHA256SUMS.txt => downloadAndVerifyAssetSync refuses unless manual override
+        {
+            auto transport = std::make_shared<MockHttpTransport>();
+            ScriptedHopResponse apiResp;
+            apiResp.statusCode = 200;
+            apiResp.chunks = { makeReleaseJsonWithDigests ({}, {}, {}) };
+            transport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (apiResp));
+
+            voxrack::UpdateManager manager (transport);
+            std::atomic<bool> cancelFlag { false };
+            const auto result = manager.checkForUpdatesSync (cancelFlag, voxrack::UpdatePlatform::MacOS, "0.1.0");
+            expect (result.ok, result.error);
+            expect (result.updateAvailable);
+            expect (! result.hasVerifiedDigest);
+            expect (result.asset.sha256Hex.isEmpty());
+
+            const juce::File tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                .getChildFile ("voxrack_unverified_gate_test_" + juce::Uuid().toString());
+            expect (tempDir.createDirectory());
+            const juce::File dest = tempDir.getChildFile ("VoxRack-macOS.dmg");
+
+            const int requestsBeforeDownload = transport->requestedUrls.size();
+            juce::String error;
+            expect (! manager.downloadAndVerifyAssetSync (result.asset, dest, cancelFlag, nullptr, error, false));
+            expect (error.isNotEmpty());
+            expectEquals (transport->requestedUrls.size(), requestsBeforeDownload);
+            expect (! dest.exists());
+
+            // With allowUnverifiedManualDownload = true, download proceeds
+            ScriptedHopResponse assetResp;
+            assetResp.statusCode = 200;
+            assetResp.chunks = { "manual-dmg-bytes" };
+            transport->setResponse (result.asset.downloadUrl, std::move (assetResp));
+
+            voxrack::ReleaseAssetInfo manualAsset = result.asset;
+            manualAsset.sizeBytes = 16;
+            expect (manager.downloadAndVerifyAssetSync (manualAsset, dest, cancelFlag, nullptr, error, true), error);
+            expectEquals (dest.loadFileAsString(), juce::String ("manual-dmg-bytes"));
+
+            tempDir.deleteRecursively();
+        }
+
+        // Case D: up-to-date version, invalid JSON, API error message, and untrusted asset URL
+        {
+            const auto upToDate = voxrack::UpdateManager::parseGitHubReleaseJson (
+                makeReleaseJsonWithDigests ("sha256:" + macSha, "sha256:" + winSha, {}, false, false, "v0.2.0"),
+                "0.2.0",
+                voxrack::UpdatePlatform::MacOS);
+            expect (upToDate.ok, upToDate.error);
+            expect (! upToDate.updateAvailable);
+
+            const auto invalidJson = voxrack::UpdateManager::parseGitHubReleaseJson (
+                "{not-json",
+                "0.1.0",
+                voxrack::UpdatePlatform::MacOS);
+            expect (! invalidJson.ok);
+            expect (invalidJson.error.isNotEmpty());
+
+            const auto apiErr = voxrack::UpdateManager::parseGitHubReleaseJson (
+                "{\"message\":\"API rate limit exceeded\"}",
+                "0.1.0",
+                voxrack::UpdatePlatform::MacOS);
+            expect (! apiErr.ok);
+            expect (apiErr.error.contains ("API rate limit exceeded"));
+
+            const juce::String untrustedJson =
+                "{\"tag_name\":\"v0.2.0\",\"draft\":false,\"prerelease\":false,\"assets\":["
+                "{\"name\":\"VoxRack-macOS.dmg\",\"browser_download_url\":\"http://github.com/evil.dmg\",\"size\":10,"
+                "\"digest\":\"sha256:" + macSha + "\"}]}";
+            const auto untrustedRes = voxrack::UpdateManager::parseGitHubReleaseJson (
+                untrustedJson,
+                "0.1.0",
+                voxrack::UpdatePlatform::MacOS);
+            expect (! untrustedRes.ok);
+            expect (! untrustedRes.updateAvailable);
+        }
+    }
+
+    void testStreamingDownloadVerificationAndCancellation()
+    {
+        beginTest ("Streaming .part download, SHA-256 mismatch cleanup, and mid-chunk cancellation");
+
+        const juce::File tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+            .getChildFile ("voxrack_stream_download_test_" + juce::Uuid().toString());
+        expect (tempDir.createDirectory());
+
+        const juce::String assetUrl = "https://objects.githubusercontent.com/voxrack/VoxRack-macOS.dmg";
+        const juce::String expectedPayload = "hello world";
+        const juce::String expectedSha = "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9";
+
+        // 1. Matching SHA-256 streams across chunks, notifies progress, promotes .part -> dest
+        {
+            auto transport = std::make_shared<MockHttpTransport>();
+            ScriptedHopResponse resp;
+            resp.statusCode = 200;
+            resp.chunks = { "hello ", "world" };
+            transport->setResponse (assetUrl, std::move (resp));
+
+            voxrack::UpdateManager manager (transport);
+            voxrack::ReleaseAssetInfo asset { "VoxRack-macOS.dmg", assetUrl, 11, expectedSha };
+            const juce::File dest = tempDir.getChildFile ("good.dmg");
+            const juce::File part = tempDir.getChildFile ("good.dmg.part");
+
+            std::vector<std::pair<juce::int64, juce::int64>> progressCalls;
+            std::atomic<bool> cancelFlag { false };
+            juce::String error;
+
+            expect (manager.downloadAndVerifyAssetSync (
+                asset,
+                dest,
+                cancelFlag,
+                [&progressCalls] (juce::int64 downloaded, juce::int64 total)
+                {
+                    progressCalls.emplace_back (downloaded, total);
+                },
+                error), error);
+
+            expect (dest.existsAsFile());
+            expectEquals (dest.loadFileAsString(), expectedPayload);
+            expect (! part.exists());
+            expectEquals (static_cast<int> (progressCalls.size()), 2);
+            if (! progressCalls.empty())
+            {
+                expectEquals (progressCalls.back().first, static_cast<juce::int64> (11));
+                expectEquals (progressCalls.back().second, static_cast<juce::int64> (11));
+            }
+        }
+
+        // 2. Corrupted byte fails SHA-256 check, deletes .part, and leaves pre-existing dest untouched
+        {
+            auto transport = std::make_shared<MockHttpTransport>();
+            ScriptedHopResponse resp;
+            resp.statusCode = 200;
+            resp.chunks = { "hello ", "worlD" }; // single-byte corruption
+            transport->setResponse (assetUrl, std::move (resp));
+
+            voxrack::UpdateManager manager (transport);
+            voxrack::ReleaseAssetInfo asset { "VoxRack-macOS.dmg", assetUrl, 11, expectedSha };
+            const juce::File dest = tempDir.getChildFile ("existing.dmg");
+            const juce::File part = tempDir.getChildFile ("existing.dmg.part");
+            expect (dest.replaceWithText ("PREVIOUS_GOOD_INSTALLER"));
+
+            std::atomic<bool> cancelFlag { false };
+            juce::String error;
+            expect (! manager.downloadAndVerifyAssetSync (asset, dest, cancelFlag, nullptr, error));
+            expect (error.isNotEmpty());
+            expect (! part.exists());
+            expectEquals (dest.loadFileAsString(), juce::String ("PREVIOUS_GOOD_INSTALLER"));
+        }
+
+        // 3. Cancellation mid-chunk aborts immediately and deletes .part
+        {
+            auto transport = std::make_shared<MockHttpTransport>();
+            ScriptedHopResponse resp;
+            resp.statusCode = 200;
+            resp.chunks = { "hello ", "world" };
+            resp.triggerCancelAfterFirstChunk = true;
+            transport->setResponse (assetUrl, std::move (resp));
+
+            voxrack::UpdateManager manager (transport);
+            voxrack::ReleaseAssetInfo asset { "VoxRack-macOS.dmg", assetUrl, 11, expectedSha };
+            const juce::File dest = tempDir.getChildFile ("cancelled.dmg");
+            const juce::File part = tempDir.getChildFile ("cancelled.dmg.part");
+
+            std::atomic<bool> cancelFlag { false };
+            juce::String error;
+            expect (! manager.downloadAndVerifyAssetSync (asset, dest, cancelFlag, nullptr, error));
+            expect (error.isNotEmpty());
+            expect (! dest.exists());
+            expect (! part.exists());
+        }
+
+        // 4. HTTP 404 leaves existing dest untouched and creates no .part file
+        {
+            auto transport = std::make_shared<MockHttpTransport>();
+            ScriptedHopResponse resp;
+            resp.statusCode = 404;
+            resp.chunks = { "Not Found" };
+            transport->setResponse (assetUrl, std::move (resp));
+
+            voxrack::UpdateManager manager (transport);
+            voxrack::ReleaseAssetInfo asset { "VoxRack-macOS.dmg", assetUrl, 11, expectedSha };
+            const juce::File dest = tempDir.getChildFile ("existing_404.dmg");
+            const juce::File part = tempDir.getChildFile ("existing_404.dmg.part");
+            expect (dest.replaceWithText ("KEEP_EXISTING"));
+
+            std::atomic<bool> cancelFlag { false };
+            juce::String error;
+            expect (! manager.downloadAndVerifyAssetSync (asset, dest, cancelFlag, nullptr, error));
+            expect (error.isNotEmpty());
+            expect (! part.exists());
+            expectEquals (dest.loadFileAsString(), juce::String ("KEEP_EXISTING"));
+        }
+
+        // 5. Metadata responses exceeding 2 MB cap are rejected
+        {
+            auto transport = std::make_shared<MockHttpTransport>();
+            ScriptedHopResponse hugeResp;
+            hugeResp.statusCode = 200;
+            hugeResp.advertisedContentLength = 3LL * 1024LL * 1024LL;
+            hugeResp.chunks = { "{}" };
+            transport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (hugeResp));
+
+            voxrack::UpdateManager manager (transport);
+            std::atomic<bool> cancelFlag { false };
+            const auto checkRes = manager.checkForUpdatesSync (cancelFlag, voxrack::UpdatePlatform::MacOS, "0.1.0");
+            expect (! checkRes.ok);
+            expect (checkRes.error.isNotEmpty());
+        }
+
+        // 6. Uppercase expected SHA-256 matches case-insensitively and JuceWebHttpTransport pre-cancel returns false offline
+        {
+            auto transport = std::make_shared<MockHttpTransport>();
+            ScriptedHopResponse resp;
+            resp.statusCode = 200;
+            resp.chunks = { expectedPayload };
+            transport->setResponse (assetUrl, std::move (resp));
+
+            voxrack::UpdateManager manager (transport);
+            voxrack::ReleaseAssetInfo asset { "VoxRack-macOS.dmg", assetUrl, 11, expectedSha.toUpperCase() };
+            const juce::File dest = tempDir.getChildFile ("upper_sha.dmg");
+
+            std::atomic<bool> cancelFlag { false };
+            juce::String error;
+            expect (manager.downloadAndVerifyAssetSync (asset, dest, cancelFlag, nullptr, error), error);
+            expectEquals (dest.loadFileAsString(), expectedPayload);
+
+            // Directory destination fails fast before calling transport
+            expect (! manager.downloadAndVerifyAssetSync (asset, tempDir, cancelFlag, nullptr, error));
+            expectEquals (transport->requestedUrls.size(), 1);
+
+            voxrack::JuceWebHttpTransport realTransport (500);
+            std::atomic<bool> preCancelled { true };
+            int statusCode = -1;
+            juce::StringPairArray headers;
+            juce::String transportErr;
+            expect (! realTransport.getSingleHop (assetUrl, preCancelled, statusCode, headers, nullptr, transportErr));
+            expectEquals (statusCode, 0);
+            expect (transportErr.isNotEmpty());
+        }
+
+        tempDir.deleteRecursively();
+    }
+
+    void testUpdaterSettingsRoundTrip()
+    {
+        beginTest ("UpdaterSettings defaults on missing/corrupt files and persists atomically");
+
+        const juce::File tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+            .getChildFile ("voxrack_updater_settings_test_" + juce::Uuid().toString());
+        expect (tempDir.createDirectory());
+
+        // Missing file -> defaults
+        {
+            const auto defaults = voxrack::UpdateManager::loadSettings (tempDir);
+            expect (defaults.autoCheckOnStartup);
+            expectEquals (defaults.skippedVersion, juce::String());
+        }
+
+        // Corrupt JSON -> defaults
+        const juce::File settingsFile = tempDir.getChildFile ("updater_settings.json");
+        expect (settingsFile.replaceWithText ("{ not valid json !!!"));
+        {
+            const auto defaults = voxrack::UpdateManager::loadSettings (tempDir);
+            expect (defaults.autoCheckOnStartup);
+            expectEquals (defaults.skippedVersion, juce::String());
+        }
+
+        // Round-trip save & load (including nested missing storage directory)
+        {
+            const juce::File nestedDir = tempDir.getChildFile ("nested").getChildFile ("cfg");
+            voxrack::UpdaterSettings updated;
+            updated.autoCheckOnStartup = false;
+            updated.skippedVersion = "0.2.0";
+
+            expect (voxrack::UpdateManager::saveSettings (nestedDir, updated));
+            expect (nestedDir.getChildFile ("updater_settings.json").existsAsFile());
+
+            const auto reloaded = voxrack::UpdateManager::loadSettings (nestedDir);
+            expect (! reloaded.autoCheckOnStartup);
+            expectEquals (reloaded.skippedVersion, juce::String ("0.2.0"));
+        }
+
+        tempDir.deleteRecursively();
     }
 };
 

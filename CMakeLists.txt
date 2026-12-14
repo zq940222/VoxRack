@@ -66,6 +66,8 @@ add_library(VoxRackCore STATIC
     src/state/SceneManager.cpp
     src/update/SemVer.h
     src/update/SemVer.cpp
+    src/update/UpdateManager.h
+    src/update/UpdateManager.cpp
 )
 
 target_include_directories(VoxRackCore
