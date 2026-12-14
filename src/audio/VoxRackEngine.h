@@ -68,6 +68,7 @@ public:
                                  juce::AudioBuffer<float>& streamOut);
 
     juce::AudioDeviceManager& getPrimaryDeviceManager() noexcept;
+    juce::String getCurrentPrimaryDeviceName() const;
 
     bool enableSecondaryStreamOutput (const juce::String& deviceTypeName,
                                       const juce::String& outputDeviceName);
@@ -156,6 +157,9 @@ private:
     juce::AudioDeviceManager secondaryDeviceManager_;
     SecondaryOutputCallback secondaryCallback_ { *this };
     DriftCompensatedFifo streamBridgeFifo_;
+
+    mutable juce::CriticalSection primaryDeviceInfoMutex_; // Non-RT only
+    juce::String primaryDeviceName_;
 
     mutable juce::CriticalSection secondaryStateMutex_; // Non-RT only
     std::atomic<bool> secondaryOutputEnabled_ { false };

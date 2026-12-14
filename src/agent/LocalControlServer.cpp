@@ -10,6 +10,7 @@
 #include <map>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if JUCE_WINDOWS
@@ -217,15 +218,50 @@ void writeHttpError (juce::StreamingSocket& client,
 
 } // namespace
 
+class LocalControlServer::ClientConnectionJob final : public juce::ThreadPoolJob
+{
+public:
+    ClientConnectionJob (LocalControlServer& owner, std::unique_ptr<juce::StreamingSocket> clientSocket)
+        : juce::ThreadPoolJob ("VoxRackControlRequest"),
+          owner_ (owner),
+          client_ (std::move (clientSocket))
+    {
+    }
+
+    ~ClientConnectionJob() override
+    {
+        if (client_ != nullptr)
+            client_->close();
+    }
+
+    JobStatus runJob() override
+    {
+        if (client_ != nullptr && ! owner_.shouldAbortRequest (this))
+            owner_.handleClientConnection (*client_, this);
+
+        if (client_ != nullptr)
+            client_->close();
+
+        return jobHasFinished;
+    }
+
+private:
+    LocalControlServer& owner_;
+    std::unique_ptr<juce::StreamingSocket> client_;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ClientConnectionJob)
+};
+
 LocalControlServer::LocalControlServer (VoxRackEngine& engine,
                                         SceneManager& sceneManager,
                                         PluginManager* pluginManager,
                                         AgentTuningSession& tuningSession)
-    : juce::Thread ("VoxRackLocalControlServer"),
+    : juce::Thread ("VoxRackLocalControlAccept"),
       engine_ (engine),
       sceneManager_ (sceneManager),
       pluginManager_ (pluginManager),
-      tuningSession_ (tuningSession)
+      tuningSession_ (tuningSession),
+      useMessageThreadForSceneOps_ (juce::JUCEApplicationBase::getInstance() != nullptr)
 {
 }
 
@@ -277,6 +313,13 @@ bool LocalControlServer::start (const juce::File& storageDir, int preferredPort)
         callbackGate_ = std::make_shared<CallbackGate>();
     }
 
+    stopping_.store (false, std::memory_order_seq_cst);
+    stopEvent_.reset();
+    analyzeInFlight_.store (false, std::memory_order_release);
+
+    workerPool_ = std::make_unique<juce::ThreadPool> (
+        juce::ThreadPool::Options {}.withThreadName ("VoxRackControlWorker")
+                                    .withNumberOfThreads (kWorkerPoolThreads));
     boundPort_.store (actualPort, std::memory_order_release);
     running_.store (true, std::memory_order_release);
 
@@ -286,6 +329,11 @@ bool LocalControlServer::start (const juce::File& storageDir, int preferredPort)
 
 void LocalControlServer::stop()
 {
+    // Set stopping_ BEFORE acquiring locks or joining worker threads so any worker waiting
+    // on MessageManager::callAsync aborts within <= 20 ms and never deadlocks the Message Thread.
+    stopping_.store (true, std::memory_order_seq_cst);
+    stopEvent_.signal();
+
     const juce::ScopedLock lifecycleLock (lifecycleMutex_);
 
     const int ownedPort = boundPort_.load (std::memory_order_acquire);
@@ -314,6 +362,12 @@ void LocalControlServer::stop()
         stopThread (4000);
 
     listener_.close();
+
+    if (workerPool_ != nullptr)
+    {
+        workerPool_->removeAllJobs (true, 4000);
+        workerPool_.reset();
+    }
 
     running_.store (false, std::memory_order_release);
     boundPort_.store (0, std::memory_order_release);
@@ -371,6 +425,89 @@ juce::String LocalControlServer::getActiveSceneId() const
     return activeSceneId_;
 }
 
+void LocalControlServer::setUseMessageThreadForSceneOps (bool enabled) noexcept
+{
+    useMessageThreadForSceneOps_.store (enabled, std::memory_order_release);
+}
+
+bool LocalControlServer::getUseMessageThreadForSceneOps() const noexcept
+{
+    return useMessageThreadForSceneOps_.load (std::memory_order_acquire);
+}
+
+bool LocalControlServer::shouldAbortRequest (const juce::ThreadPoolJob* job) const noexcept
+{
+    if (stopping_.load (std::memory_order_acquire) || threadShouldExit())
+        return true;
+
+    return (job != nullptr) && job->shouldExit();
+}
+
+bool LocalControlServer::executeSceneOp (const juce::ThreadPoolJob* job, std::function<void()> op)
+{
+    if (shouldAbortRequest (job))
+        return false;
+
+    auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+    const bool marshalToMessageThread =
+        useMessageThreadForSceneOps_.load (std::memory_order_acquire)
+        && (mm != nullptr)
+        && (! mm->isThisTheMessageThread());
+
+    if (! marshalToMessageThread)
+    {
+        op();
+        return true;
+    }
+
+    struct AsyncSceneTask
+    {
+        juce::CriticalSection mutex;
+        juce::WaitableEvent doneEvent;
+        std::function<void()> operation;
+        bool cancelled = false;
+        bool completed = false;
+    };
+
+    auto task = std::make_shared<AsyncSceneTask>();
+    task->operation = std::move (op);
+
+    if (! juce::MessageManager::callAsync ([task]()
+        {
+            {
+                const juce::ScopedLock lock (task->mutex);
+                if (task->cancelled || ! task->operation)
+                    return;
+
+                task->operation();
+                task->operation = nullptr;
+                task->completed = true;
+            }
+            task->doneEvent.signal();
+        }))
+    {
+        return false;
+    }
+
+    while (! task->doneEvent.wait (20))
+    {
+        if (shouldAbortRequest (job))
+        {
+            const juce::ScopedLock lock (task->mutex);
+            if (! task->completed)
+            {
+                task->cancelled = true;
+                task->operation = nullptr;
+                return false;
+            }
+            return true;
+        }
+    }
+
+    const juce::ScopedLock lock (task->mutex);
+    return task->completed;
+}
+
 void LocalControlServer::notifyExternalStateMutated (const std::shared_ptr<CallbackGate>& gate)
 {
     if (gate == nullptr)
@@ -389,10 +526,10 @@ void LocalControlServer::notifyExternalStateMutated (const std::shared_ptr<Callb
 
 void LocalControlServer::run()
 {
-    while (! threadShouldExit())
+    while (! threadShouldExit() && ! stopping_.load (std::memory_order_acquire))
     {
         const int ready = listener_.waitUntilReady (true, 40);
-        if (threadShouldExit())
+        if (threadShouldExit() || stopping_.load (std::memory_order_acquire))
             break;
 
         if (ready <= 0)
@@ -402,14 +539,18 @@ void LocalControlServer::run()
         if (client == nullptr)
             continue;
 
-        if (! threadShouldExit())
-            handleClientConnection (*client);
+        if (threadShouldExit() || stopping_.load (std::memory_order_acquire) || workerPool_ == nullptr)
+        {
+            client->close();
+            break;
+        }
 
-        client->close();
+        workerPool_->addJob (new ClientConnectionJob (*this, std::move (client)), true);
     }
 }
 
-void LocalControlServer::handleClientConnection (juce::StreamingSocket& client)
+void LocalControlServer::handleClientConnection (juce::StreamingSocket& client,
+                                                 const juce::ThreadPoolJob* job)
 {
     std::shared_ptr<CallbackGate> gate;
     juce::String expectedToken;
@@ -429,7 +570,7 @@ void LocalControlServer::handleClientConnection (juce::StreamingSocket& client)
     const double headerDeadlineMs = juce::Time::getMillisecondCounterHiRes()
                                     + static_cast<double> (kHeaderReadTimeoutMs);
 
-    while (! threadShouldExit())
+    while (! shouldAbortRequest (job))
     {
         const double remainingMs = headerDeadlineMs - juce::Time::getMillisecondCounterHiRes();
         if (remainingMs <= 0.0)
@@ -474,7 +615,7 @@ void LocalControlServer::handleClientConnection (juce::StreamingSocket& client)
         }
     }
 
-    if (threadShouldExit() || headerEndPos == std::string::npos)
+    if (shouldAbortRequest (job) || headerEndPos == std::string::npos)
         return;
 
     const juce::String headerBlock = juce::String::fromUTF8 (rawBuf.data(), static_cast<int> (headerEndPos));
@@ -576,7 +717,7 @@ void LocalControlServer::handleClientConnection (juce::StreamingSocket& client)
         const double bodyDeadlineMs = juce::Time::getMillisecondCounterHiRes()
                                       + static_cast<double> (kBodyReadTimeoutMs);
 
-        while (! threadShouldExit() && (rawBuf.size() - bodyOffset) < contentLength)
+        while (! shouldAbortRequest (job) && (rawBuf.size() - bodyOffset) < contentLength)
         {
             const double remainingMs = bodyDeadlineMs - juce::Time::getMillisecondCounterHiRes();
             if (remainingMs <= 0.0)
@@ -604,7 +745,7 @@ void LocalControlServer::handleClientConnection (juce::StreamingSocket& client)
             rawBuf.append (chunk, static_cast<size_t> (bytesRead));
         }
 
-        if (threadShouldExit())
+        if (shouldAbortRequest (job))
             return;
     }
 
@@ -654,7 +795,7 @@ void LocalControlServer::handleClientConnection (juce::StreamingSocket& client)
             writeHttpError (client, 405, "Method Not Allowed", "Expected POST for /v1/analyze.");
             return;
         }
-        handlePostAnalyze (client, bodyStr);
+        handlePostAnalyze (client, bodyStr, job);
         return;
     }
 
@@ -709,7 +850,7 @@ void LocalControlServer::handleClientConnection (juce::StreamingSocket& client)
             writeHttpError (client, 405, "Method Not Allowed", "Expected POST for /v1/scenes/apply.");
             return;
         }
-        handlePostSceneApply (client, bodyStr, gate);
+        handlePostSceneApply (client, bodyStr, gate, job);
         return;
     }
 
@@ -720,7 +861,7 @@ void LocalControlServer::handleClientConnection (juce::StreamingSocket& client)
             writeHttpError (client, 405, "Method Not Allowed", "Expected POST for /v1/scenes/save.");
             return;
         }
-        handlePostSceneSave (client, bodyStr, gate);
+        handlePostSceneSave (client, bodyStr, gate, job);
         return;
     }
 
@@ -735,12 +876,7 @@ void LocalControlServer::handleGetStatus (juce::StreamingSocket& client)
     root->setProperty ("pid", getCurrentProcessId());
     root->setProperty ("port", getBoundPort());
     root->setProperty ("version", juce::String (getAppVersion()));
-
-    juce::String deviceName;
-    if (auto* currentDevice = engine_.getPrimaryDeviceManager().getCurrentAudioDevice())
-        deviceName = currentDevice->getName();
-    root->setProperty ("deviceName", deviceName);
-
+    root->setProperty ("deviceName", engine_.getCurrentPrimaryDeviceName());
     root->setProperty ("sampleRate", sanitizeFiniteDouble (engine_.getCurrentSampleRate(), 48000.0));
     root->setProperty ("bufferSize", engine_.getCurrentBufferSize());
     root->setProperty ("pluginLatencySamples", engine_.getPluginRack().getTotalLatencySamples());
@@ -793,7 +929,9 @@ void LocalControlServer::handleGetLatestAnalysis (juce::StreamingSocket& client)
     writeHttpResponse (client, 200, "OK", VoiceAnalyzer::reportToVar (latest));
 }
 
-void LocalControlServer::handlePostAnalyze (juce::StreamingSocket& client, const juce::String& body)
+void LocalControlServer::handlePostAnalyze (juce::StreamingSocket& client,
+                                            const juce::String& body,
+                                            const juce::ThreadPoolJob* job)
 {
     double seconds = 5.0;
     const juce::String trimmedBody = body.trim();
@@ -829,6 +967,19 @@ void LocalControlServer::handlePostAnalyze (juce::StreamingSocket& client, const
 
     seconds = std::clamp (seconds, 0.2, 15.0);
 
+    bool expectedInFlight = false;
+    if (! analyzeInFlight_.compare_exchange_strong (expectedInFlight, true, std::memory_order_acq_rel))
+    {
+        writeHttpError (client, 409, "Conflict", "A live voice analysis capture is already in progress.");
+        return;
+    }
+
+    struct AnalyzeInFlightGuard
+    {
+        std::atomic<bool>& flag;
+        ~AnalyzeInFlightGuard() { flag.store (false, std::memory_order_release); }
+    } flightGuard { analyzeInFlight_ };
+
     auto& analyzer = engine_.getVoiceAnalyzer();
     if (! analyzer.startCapture (seconds))
     {
@@ -839,7 +990,7 @@ void LocalControlServer::handlePostAnalyze (juce::StreamingSocket& client, const
     const double timeoutMs = (seconds + 3.0) * 1000.0;
     const double startMs = juce::Time::getMillisecondCounterHiRes();
 
-    while (! threadShouldExit())
+    while (! shouldAbortRequest (job))
     {
         VoiceAnalysisReport report;
         if (analyzer.pollAndFinalizeIfComplete (report))
@@ -870,7 +1021,8 @@ void LocalControlServer::handlePostAnalyze (juce::StreamingSocket& client, const
             return;
         }
 
-        wait (25);
+        if (stopEvent_.wait (25))
+            break;
     }
 
     analyzer.cancelCapture();
@@ -1004,7 +1156,8 @@ void LocalControlServer::handleGetScenes (juce::StreamingSocket& client)
 
 void LocalControlServer::handlePostSceneApply (juce::StreamingSocket& client,
                                                const juce::String& body,
-                                               const std::shared_ptr<CallbackGate>& gate)
+                                               const std::shared_ptr<CallbackGate>& gate,
+                                               const juce::ThreadPoolJob* job)
 {
     juce::var parsed;
     const juce::Result parseRes = juce::JSON::parse (body, parsed);
@@ -1027,12 +1180,15 @@ void LocalControlServer::handlePostSceneApply (juce::StreamingSocket& client,
         return;
     }
 
-    const auto factoryPresets = SceneManager::createFactoryPresets();
     ScenePreset matchedPreset {};
     bool found = false;
+    bool applied = false;
     juce::String applyError;
+    EngineStateSnapshot appliedState {};
 
+    const bool completed = executeSceneOp (job, [&]()
     {
+        const auto factoryPresets = SceneManager::createFactoryPresets();
         const juce::ScopedLock lock (controlMutex_);
         const auto& userPresets = sceneManager_.getUserPresets();
 
@@ -1112,18 +1268,33 @@ void LocalControlServer::handlePostSceneApply (juce::StreamingSocket& client,
         }
 
         if (! found)
-        {
-            writeHttpError (client, 404, "Not Found", "Scene not found: " + target);
             return;
-        }
 
-        if (! sceneManager_.applySceneToEngine (matchedPreset, engine_, pluginManager_, applyError))
+        applied = sceneManager_.applySceneToEngine (matchedPreset, engine_, pluginManager_, applyError);
+        if (applied)
         {
-            writeHttpError (client, 409, "Conflict", applyError);
-            return;
+            activeSceneId_ = matchedPreset.id;
+            appliedState = VocalPatchProtocol::captureFromEngine (engine_);
         }
+    });
 
-        activeSceneId_ = matchedPreset.id;
+    // controlMutex_ is released before any HTTP socket writes
+    if (! completed)
+    {
+        writeHttpError (client, 503, "Service Unavailable", "VoxRack server is shutting down.");
+        return;
+    }
+
+    if (! found)
+    {
+        writeHttpError (client, 404, "Not Found", "Scene not found: " + target);
+        return;
+    }
+
+    if (! applied)
+    {
+        writeHttpError (client, 409, "Conflict", applyError);
+        return;
     }
 
     notifyExternalStateMutated (gate);
@@ -1134,14 +1305,15 @@ void LocalControlServer::handlePostSceneApply (juce::StreamingSocket& client,
     resp->setProperty ("name", matchedPreset.name);
     resp->setProperty ("isFactory", matchedPreset.isFactory);
     resp->setProperty ("activeSceneId", matchedPreset.id);
-    resp->setProperty ("state", VocalPatchProtocol::snapshotToVar (VocalPatchProtocol::captureFromEngine (engine_)));
+    resp->setProperty ("state", VocalPatchProtocol::snapshotToVar (appliedState));
 
     writeHttpResponse (client, 200, "OK", juce::var (resp));
 }
 
 void LocalControlServer::handlePostSceneSave (juce::StreamingSocket& client,
                                               const juce::String& body,
-                                              const std::shared_ptr<CallbackGate>& gate)
+                                              const std::shared_ptr<CallbackGate>& gate,
+                                              const juce::ThreadPoolJob* job)
 {
     juce::var parsed;
     const juce::Result parseRes = juce::JSON::parse (body, parsed);
@@ -1165,18 +1337,20 @@ void LocalControlServer::handlePostSceneSave (juce::StreamingSocket& client,
         currentStorageDir = storageDir_;
     }
 
-    ScenePreset preset {};
-    preset.name = name;
-    preset.isFactory = false;
-    preset.mixer = engine_.getMixerParams();
-    preset.vocal = engine_.getVocalChainParams();
-    preset.reverb = engine_.getReverbParams();
-    preset.delay = engine_.getDelayParams();
-    preset.ducker = engine_.getAutoDuckerParams();
-    preset.plugins = engine_.getPluginRack().captureSnapshots();
-
+    ScenePreset savedPreset {};
+    const bool completed = executeSceneOp (job, [&]()
     {
         const juce::ScopedLock lock (controlMutex_);
+
+        ScenePreset preset {};
+        preset.name = name;
+        preset.isFactory = false;
+        preset.mixer = engine_.getMixerParams();
+        preset.vocal = engine_.getVocalChainParams();
+        preset.reverb = engine_.getReverbParams();
+        preset.delay = engine_.getDelayParams();
+        preset.ducker = engine_.getAutoDuckerParams();
+        preset.plugins = engine_.getPluginRack().captureSnapshots();
 
         for (const auto& existing : sceneManager_.getUserPresets())
         {
@@ -1195,16 +1369,24 @@ void LocalControlServer::handlePostSceneSave (juce::StreamingSocket& client,
             sceneManager_.saveUserPresets (currentStorageDir.getChildFile ("scenes.json"));
 
         activeSceneId_ = preset.id;
+        savedPreset = std::move (preset);
+    });
+
+    // controlMutex_ is released before any HTTP socket writes
+    if (! completed)
+    {
+        writeHttpError (client, 503, "Service Unavailable", "VoxRack server is shutting down.");
+        return;
     }
 
     notifyExternalStateMutated (gate);
 
     auto* resp = new juce::DynamicObject();
     resp->setProperty ("ok", true);
-    resp->setProperty ("id", preset.id);
-    resp->setProperty ("name", preset.name);
+    resp->setProperty ("id", savedPreset.id);
+    resp->setProperty ("name", savedPreset.name);
     resp->setProperty ("isFactory", false);
-    resp->setProperty ("activeSceneId", preset.id);
+    resp->setProperty ("activeSceneId", savedPreset.id);
 
     writeHttpResponse (client, 200, "OK", juce::var (resp));
 }

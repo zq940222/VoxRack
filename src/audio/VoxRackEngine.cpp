@@ -296,6 +296,12 @@ juce::AudioDeviceManager& VoxRackEngine::getPrimaryDeviceManager() noexcept
     return primaryDeviceManager_;
 }
 
+juce::String VoxRackEngine::getCurrentPrimaryDeviceName() const
+{
+    const juce::ScopedLock lock (primaryDeviceInfoMutex_);
+    return primaryDeviceName_;
+}
+
 bool VoxRackEngine::enableSecondaryStreamOutput (const juce::String& deviceTypeName,
                                                  const juce::String& outputDeviceName)
 {
@@ -461,6 +467,11 @@ MeterLevels VoxRackEngine::getMeterLevels() const noexcept
 
 void VoxRackEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
+    {
+        const juce::ScopedLock lock (primaryDeviceInfoMutex_);
+        primaryDeviceName_ = (device != nullptr) ? device->getName() : juce::String();
+    }
+
     const double sr = (device != nullptr) ? device->getCurrentSampleRate() : 48000.0;
     const int bs = (device != nullptr) ? device->getCurrentBufferSizeSamples() : 512;
     prepareInternal (sr, bs);
@@ -468,6 +479,11 @@ void VoxRackEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 
 void VoxRackEngine::audioDeviceStopped()
 {
+    {
+        const juce::ScopedLock lock (primaryDeviceInfoMutex_);
+        primaryDeviceName_.clear();
+    }
+
     if (recorder_.isRecording())
         recorder_.stopRecording();
 

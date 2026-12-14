@@ -15,11 +15,68 @@
 #include <string>
 #include <thread>
 
+#if JUCE_MAC
+ #include <CoreFoundation/CoreFoundation.h>
+#elif JUCE_WINDOWS
+ #include <windows.h>
+#endif
+
 #if ! JUCE_WINDOWS
  #include <sys/stat.h>
 #endif
 
 namespace {
+
+class DummyAudioIODevice final : public juce::AudioIODevice
+{
+public:
+    DummyAudioIODevice (const juce::String& deviceName, double sr, int bufSize)
+        : juce::AudioIODevice (deviceName, "TestAudio"),
+          sampleRate_ (sr),
+          bufferSize_ (bufSize)
+    {
+    }
+
+    juce::StringArray getOutputChannelNames() override { return { "Out L", "Out R" }; }
+    juce::StringArray getInputChannelNames() override { return { "In 1" }; }
+    juce::Array<double> getAvailableSampleRates() override { return { sampleRate_ }; }
+    juce::Array<int> getAvailableBufferSizes() override { return { bufferSize_ }; }
+    int getDefaultBufferSize() override { return bufferSize_; }
+    juce::String open (const juce::BigInteger&, const juce::BigInteger&, double, int) override { return {}; }
+    void close() override {}
+    bool isOpen() override { return true; }
+    void start (juce::AudioIODeviceCallback*) override {}
+    void stop() override {}
+    bool isPlaying() override { return true; }
+    juce::String getLastError() override { return {}; }
+    int getCurrentBufferSizeSamples() override { return bufferSize_; }
+    double getCurrentSampleRate() override { return sampleRate_; }
+    int getCurrentBitDepth() override { return 24; }
+    juce::BigInteger getActiveOutputChannels() const override { return {}; }
+    juce::BigInteger getActiveInputChannels() const override { return {}; }
+    int getOutputLatencyInSamples() override { return 64; }
+    int getInputLatencyInSamples() override { return 64; }
+
+private:
+    double sampleRate_ = 48000.0;
+    int bufferSize_ = 512;
+};
+
+void pumpMessageLoopOnce()
+{
+   #if JUCE_MAC
+    CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0.005, true);
+   #elif JUCE_WINDOWS
+    MSG msg {};
+    while (PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE))
+    {
+        TranslateMessage (&msg);
+        DispatchMessageW (&msg);
+    }
+   #else
+    std::this_thread::sleep_for (std::chrono::milliseconds (5));
+   #endif
+}
 
 struct RawHttpResponse
 {
@@ -112,6 +169,8 @@ public:
         testPortCollisionFallbackRuntimeFilePermissionsAndCleanup();
         testBearerAuthOriginRejectionAndPayloadLimit();
         testClientRoundTripPatchAbUndoScenesAndLiveAnalyze();
+        testConcurrentRequestsDoNotBlockDuringInFlightAnalyze();
+        testCachedPrimaryDeviceNameAndMessageThreadSceneMarshaling();
     }
 
 private:
@@ -519,6 +578,201 @@ private:
         }
 
         server.stop();
+    }
+
+    void testConcurrentRequestsDoNotBlockDuringInFlightAnalyze()
+    {
+        beginTest ("Concurrent GET /v1/status and GET /v1/state complete quickly while POST /v1/analyze is actively capturing");
+
+        ScopedTempDir tempDir ("voxrack_ipc_hol");
+        voxrack::VoxRackEngine engine;
+        engine.prepareForTesting (48000.0, 512);
+
+        voxrack::SceneManager sceneManager;
+        voxrack::AgentTuningSession tuningSession;
+        voxrack::LocalControlServer server (engine, sceneManager, nullptr, tuningSession);
+        expect (server.start (tempDir.dir, 0));
+
+        voxrack::RuntimeEndpointInfo endpoint;
+        juce::String discoverErr;
+        expect (voxrack::LocalControlClient::discoverEndpoint (tempDir.dir, endpoint, discoverErr));
+        voxrack::LocalControlClient client (endpoint);
+
+        // Launch POST /v1/analyze (0.6s) BEFORE starting audio feeder so capture stays in flight while we probe status/state
+        voxrack::ClientResult analyzeRes;
+        std::atomic<bool> analyzeFinished { false };
+        std::thread analyzeThread ([&client, &analyzeRes, &analyzeFinished]()
+        {
+            analyzeRes = client.analyzeLive (0.6, 10000);
+            analyzeFinished.store (true, std::memory_order_release);
+        });
+
+        const double waitCaptureDeadline = juce::Time::getMillisecondCounterHiRes() + 2000.0;
+        while (! engine.getVoiceAnalyzer().isCapturing()
+               && juce::Time::getMillisecondCounterHiRes() < waitCaptureDeadline)
+        {
+            std::this_thread::sleep_for (std::chrono::milliseconds (5));
+        }
+        expect (engine.getVoiceAnalyzer().isCapturing(), "VoiceAnalyzer should be actively capturing");
+        expect (! analyzeFinished.load (std::memory_order_acquire), "analyzeLive must still be in flight");
+
+        // Concurrent GET /v1/status and GET /v1/state must return immediately without head-of-line blocking
+        const double statusStartMs = juce::Time::getMillisecondCounterHiRes();
+        const auto statusRes = client.getStatus (1000);
+        const auto stateRes = client.getState (1000);
+        const double statusElapsedMs = juce::Time::getMillisecondCounterHiRes() - statusStartMs;
+
+        expect (statusRes.ok, "Concurrent getStatus must succeed during analyzeLive: " + statusRes.error);
+        expect (stateRes.ok, "Concurrent getState must succeed during analyzeLive: " + stateRes.error);
+        expect (statusElapsedMs < 400.0, "Concurrent status/state should return promptly without waiting for analyzeLive");
+        expect (! analyzeFinished.load (std::memory_order_acquire), "status/state finished while analyzeLive was still running");
+        if (const auto* statusObj = statusRes.data.getDynamicObject())
+            expect (static_cast<bool> (statusObj->getProperty ("capturingVoice")));
+
+        // Now feed 0.7s of audio so the in-flight analyzeLive request completes cleanly
+        {
+            constexpr int kBlockSize = 512;
+            constexpr int kBlocks = (48000 * 7) / (10 * kBlockSize) + 4;
+            juce::AudioBuffer<float> micIn (2, kBlockSize);
+            juce::AudioBuffer<float> monOut (2, kBlockSize);
+            juce::AudioBuffer<float> strOut (2, kBlockSize);
+            double phase = 0.0;
+            const double inc = 2.0 * juce::MathConstants<double>::pi * 300.0 / 48000.0;
+            for (int b = 0; b < kBlocks; ++b)
+            {
+                for (int i = 0; i < kBlockSize; ++i)
+                {
+                    const float s = static_cast<float> (0.32 * std::sin (phase));
+                    micIn.setSample (0, i, s);
+                    micIn.setSample (1, i, s);
+                    phase += inc;
+                }
+                engine.processBlockForTesting (micIn, monOut, strOut);
+            }
+        }
+
+        analyzeThread.join();
+        expect (analyzeRes.ok, "In-flight analyzeLive should finish cleanly after blocks arrive: " + analyzeRes.error);
+
+        server.stop();
+    }
+
+    void testCachedPrimaryDeviceNameAndMessageThreadSceneMarshaling()
+    {
+        beginTest ("VoxRackEngine caches primary device name safely; setUseMessageThreadForSceneOps(true) marshals scene ops and never deadlocks stop()");
+
+        if (auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+            mm != nullptr && mm->hasStopMessageBeenSent())
+        {
+            juce::MessageManager::deleteInstance();
+            juce::MessageManager::getInstance();
+        }
+
+        ScopedTempDir tempDir ("voxrack_ipc_mt");
+        voxrack::VoxRackEngine engine;
+        voxrack::SceneManager sceneManager;
+        voxrack::AgentTuningSession tuningSession;
+        voxrack::LocalControlServer server (engine, sceneManager, nullptr, tuningSession);
+        server.setUseMessageThreadForSceneOps (true);
+
+        std::atomic<int> mutationCallbackCount { 0 };
+        std::atomic<bool> callbackRanOnMessageThread { false };
+        server.onExternalStateMutated = [&mutationCallbackCount, &callbackRanOnMessageThread]()
+        {
+            if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
+                callbackRanOnMessageThread.store (mm->isThisTheMessageThread(), std::memory_order_release);
+            mutationCallbackCount.fetch_add (1, std::memory_order_acq_rel);
+        };
+
+        expect (engine.getCurrentPrimaryDeviceName().isEmpty());
+        {
+            DummyAudioIODevice dummy ("Mock Studio USB Mic", 48000.0, 512);
+            engine.audioDeviceAboutToStart (&dummy);
+            expectEquals (engine.getCurrentPrimaryDeviceName(), juce::String ("Mock Studio USB Mic"));
+        }
+
+        expect (server.start (tempDir.dir, 0));
+
+        voxrack::RuntimeEndpointInfo endpoint;
+        juce::String discoverErr;
+        expect (voxrack::LocalControlClient::discoverEndpoint (tempDir.dir, endpoint, discoverErr));
+        voxrack::LocalControlClient client (endpoint);
+
+        // 1. Status reads cached device name even though DummyAudioIODevice object was already destroyed
+        {
+            const auto status1 = client.getStatus();
+            expect (status1.ok);
+            if (const auto* obj = status1.data.getDynamicObject())
+                expectEquals (obj->getProperty ("deviceName").toString(), juce::String ("Mock Studio USB Mic"));
+
+            engine.audioDeviceStopped();
+            expect (engine.getCurrentPrimaryDeviceName().isEmpty());
+
+            const auto status2 = client.getStatus();
+            expect (status2.ok);
+            if (const auto* obj = status2.data.getDynamicObject())
+                expect (obj->getProperty ("deviceName").toString().isEmpty());
+        }
+
+        // 2. Scene save & apply marshaled onto the JUCE Message Thread while pumping the loop
+        {
+            auto v = engine.getVocalChainParams();
+            v.eq.enabled = true;
+            v.eq.hpfHz = 132.0f;
+            engine.setVocalChainParams (v);
+
+            voxrack::ClientResult saveRes;
+            voxrack::ClientResult dryRes;
+            voxrack::ClientResult applyRes;
+            std::atomic<bool> workerDone { false };
+
+            std::thread clientWorker ([&]()
+            {
+                const juce::String name = juce::String::fromUTF8 ("主线程安全场景");
+                saveRes = client.saveScene (name);
+                dryRes = client.applyScene ("factory-dry-vocal");
+                applyRes = client.applyScene (name);
+                workerDone.store (true, std::memory_order_release);
+            });
+
+            const double pumpDeadline = juce::Time::getMillisecondCounterHiRes() + 5000.0;
+            while (! workerDone.load (std::memory_order_acquire)
+                   && juce::Time::getMillisecondCounterHiRes() < pumpDeadline)
+            {
+                pumpMessageLoopOnce();
+            }
+            // Pump one more slice for trailing onExternalStateMutated async notification
+            pumpMessageLoopOnce();
+
+            clientWorker.join();
+            expect (saveRes.ok, "Marshaled saveScene should succeed: " + saveRes.error);
+            expect (dryRes.ok, "Marshaled applyScene(dry) should succeed: " + dryRes.error);
+            expect (applyRes.ok, "Marshaled applyScene(saved) should succeed: " + applyRes.error);
+            expectWithinAbsoluteError (engine.getVocalChainParams().eq.hpfHz, 132.0f, 1.0e-4f);
+            expect (mutationCallbackCount.load (std::memory_order_acquire) >= 1);
+            expect (callbackRanOnMessageThread.load (std::memory_order_acquire));
+        }
+
+        // 3. Calling server.stop() directly on the Message Thread while a scene op is waiting on callAsync must NEVER deadlock
+        {
+            std::thread blockedClient ([&client]()
+            {
+                (void) client.applyScene ("factory-live-chat", 3000);
+            });
+
+            // Do NOT pump the message loop; give HTTP worker time to post callAsync and enter its wait loop
+            std::this_thread::sleep_for (std::chrono::milliseconds (60));
+
+            const double stopStartMs = juce::Time::getMillisecondCounterHiRes();
+            server.stop();
+            const double stopElapsedMs = juce::Time::getMillisecondCounterHiRes() - stopStartMs;
+
+            blockedClient.join();
+            // Drain any cancelled callAsync lambda safely after stop()
+            pumpMessageLoopOnce();
+
+            expect (stopElapsedMs < 1000.0, "stop() on Message Thread must abort pending scene wait without deadlocking");
+        }
     }
 };
 

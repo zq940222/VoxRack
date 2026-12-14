@@ -20,6 +20,7 @@ class LocalControlServer final : private juce::Thread
 {
 public:
     static constexpr size_t kMaxRequestBodyBytes = 262144; // 256 KB
+    static constexpr int kWorkerPoolThreads = 4;
 
     LocalControlServer (VoxRackEngine& engine,
                         SceneManager& sceneManager,
@@ -38,6 +39,9 @@ public:
     juce::String getActiveSceneId() const;
     juce::CriticalSection& getControlMutex() noexcept { return controlMutex_; }
 
+    void setUseMessageThreadForSceneOps (bool enabled) noexcept;
+    bool getUseMessageThreadForSceneOps() const noexcept;
+
     std::function<void()> onExternalStateMutated;
 
 private:
@@ -47,14 +51,21 @@ private:
         bool alive = true;
     };
 
+    class ClientConnectionJob;
+
     void run() override;
-    void handleClientConnection (juce::StreamingSocket& client);
+    bool shouldAbortRequest (const juce::ThreadPoolJob* job) const noexcept;
+    bool executeSceneOp (const juce::ThreadPoolJob* job, std::function<void()> op);
+
+    void handleClientConnection (juce::StreamingSocket& client, const juce::ThreadPoolJob* job);
     void notifyExternalStateMutated (const std::shared_ptr<CallbackGate>& gate);
 
     void handleGetStatus (juce::StreamingSocket& client);
     void handleGetState (juce::StreamingSocket& client);
     void handleGetLatestAnalysis (juce::StreamingSocket& client);
-    void handlePostAnalyze (juce::StreamingSocket& client, const juce::String& body);
+    void handlePostAnalyze (juce::StreamingSocket& client,
+                            const juce::String& body,
+                            const juce::ThreadPoolJob* job);
     void handlePostPatch (juce::StreamingSocket& client,
                           const juce::String& body,
                           const std::shared_ptr<CallbackGate>& gate);
@@ -65,10 +76,12 @@ private:
     void handleGetScenes (juce::StreamingSocket& client);
     void handlePostSceneApply (juce::StreamingSocket& client,
                                const juce::String& body,
-                               const std::shared_ptr<CallbackGate>& gate);
+                               const std::shared_ptr<CallbackGate>& gate,
+                               const juce::ThreadPoolJob* job);
     void handlePostSceneSave (juce::StreamingSocket& client,
                               const juce::String& body,
-                              const std::shared_ptr<CallbackGate>& gate);
+                              const std::shared_ptr<CallbackGate>& gate,
+                              const juce::ThreadPoolJob* job);
 
     VoxRackEngine& engine_;
     SceneManager& sceneManager_;
@@ -80,14 +93,19 @@ private:
     mutable juce::CriticalSection stateInfoMutex_;
 
     juce::StreamingSocket listener_;
+    std::unique_ptr<juce::ThreadPool> workerPool_;
     juce::File storageDir_;
     juce::File runtimeFile_;
     juce::String authToken_;
     juce::String activeSceneId_;
     std::shared_ptr<CallbackGate> callbackGate_;
 
+    juce::WaitableEvent stopEvent_ { true }; // manual-reset event to wake all waiting workers on stop()
+    std::atomic<bool> stopping_ { false };
     std::atomic<bool> running_ { false };
     std::atomic<int> boundPort_ { 0 };
+    std::atomic<bool> useMessageThreadForSceneOps_ { false };
+    std::atomic<bool> analyzeInFlight_ { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LocalControlServer)
 };
