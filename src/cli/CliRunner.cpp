@@ -1141,7 +1141,10 @@ juce::File resolveUpdateInstallTarget (const juce::File& selfExe,
     if (selfExe == juce::File() && guiExecutablePath.isNotEmpty())
         return juce::File (guiExecutablePath);
 
-    if (platform == UpdatePlatform::MacOS && guiExecutablePath.isNotEmpty())
+    if (guiExecutablePath.isEmpty())
+        return selfExe;
+
+    if (platform == UpdatePlatform::MacOS)
     {
         const auto selfInspect = UpdateInstaller::inspectInstallTarget (selfExe, platform);
         if (! selfInspect.targetRoot.getFileName().endsWithIgnoreCase (".app"))
@@ -1150,6 +1153,18 @@ juce::File resolveUpdateInstallTarget (const juce::File& selfExe,
             const auto guiInspect = UpdateInstaller::inspectInstallTarget (guiFile, platform);
             if (guiInspect.targetRoot.getFileName().endsWithIgnoreCase (".app"))
                 return guiFile;
+        }
+    }
+    else if (platform == UpdatePlatform::WindowsX64)
+    {
+        if (! selfExe.getSiblingFile ("VoxRack.exe").existsAsFile())
+        {
+            const juce::File guiFile (guiExecutablePath);
+            if (guiFile.getFileName().equalsIgnoreCase ("VoxRack.exe")
+                && (guiFile.existsAsFile() || guiFile.getParentDirectory().isDirectory()))
+            {
+                return guiFile;
+            }
         }
     }
 
@@ -1367,6 +1382,9 @@ int handleUpdate (const juce::StringArray& args,
                               : UpdateInstaller::launchDetachedSwap (plan, swapErr);
     if (! launched)
     {
+        if (stageRes.stagedPath != juce::File() && stageRes.stagedPath.exists())
+            stageRes.stagedPath.deleteRecursively();
+
         writeUtf8Line (err, swapErr.isNotEmpty() ? swapErr : juce::String ("Failed to launch update swapper."));
         return 1;
     }

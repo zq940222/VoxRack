@@ -117,6 +117,7 @@ private:
     std::atomic<int> boundPort_ { 0 };
     std::atomic<bool> useMessageThreadForSceneOps_ { false };
     std::atomic<bool> analyzeInFlight_ { false };
+    std::atomic<bool> quitDispatched_ { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LocalControlServer)
 };

@@ -319,6 +319,7 @@ bool LocalControlServer::start (const juce::File& storageDir, int preferredPort)
     stopping_.store (false, std::memory_order_seq_cst);
     stopEvent_.reset();
     analyzeInFlight_.store (false, std::memory_order_release);
+    quitDispatched_.store (false, std::memory_order_release);
 
     workerPool_ = std::make_unique<juce::ThreadPool> (
         juce::ThreadPool::Options {}.withThreadName ("VoxRackControlWorker")
@@ -559,12 +560,15 @@ void LocalControlServer::notifyExternalStateMutated (const std::shared_ptr<Callb
 
 void LocalControlServer::dispatchPrepareQuitForUpdate (const std::shared_ptr<CallbackGate>& gate)
 {
-    if (gate == nullptr)
+    if (gate == nullptr || stopping_.load (std::memory_order_acquire))
         return;
 
     if (useMessageThreadForSceneOps_.load (std::memory_order_acquire)
         && juce::MessageManager::getInstanceWithoutCreating() != nullptr)
     {
+        if (quitDispatched_.exchange (true, std::memory_order_acq_rel))
+            return;
+
         juce::MessageManager::callAsync ([this, gate]()
         {
             std::function<void()> cb;
@@ -579,34 +583,27 @@ void LocalControlServer::dispatchPrepareQuitForUpdate (const std::shared_ptr<Cal
         return;
     }
 
-    // Headless / console-test mode: run off workerPool_ so callback calling stop() never stalls removeAllJobs().
-    for (;;)
+    // Headless / console-test mode: dispatch at most once per server run off workerPool_,
+    // and never call join() from a workerPool_ thread (quitThread_ is joined in stop() outside lifecycleMutex_).
+    const juce::ScopedLock threadLock (quitThreadMutex_);
+    if (stopping_.load (std::memory_order_acquire)
+        || quitThread_.joinable()
+        || quitDispatched_.exchange (true, std::memory_order_acq_rel))
     {
-        std::thread prevThread;
-        {
-            const juce::ScopedLock threadLock (quitThreadMutex_);
-            if (! quitThread_.joinable() || quitThread_.get_id() == std::this_thread::get_id())
-            {
-                if (quitThread_.joinable())
-                    quitThread_.detach();
-
-                quitThread_ = std::thread ([this, gate]()
-                {
-                    std::function<void()> cb;
-                    {
-                        const juce::ScopedLock gateLock (gate->mutex);
-                        if (gate->alive)
-                            cb = onPrepareQuitForUpdate;
-                    }
-                    if (cb)
-                        cb();
-                });
-                return;
-            }
-            prevThread = std::move (quitThread_);
-        }
-        prevThread.join();
+        return;
     }
+
+    quitThread_ = std::thread ([this, gate]()
+    {
+        std::function<void()> cb;
+        {
+            const juce::ScopedLock gateLock (gate->mutex);
+            if (gate->alive)
+                cb = onPrepareQuitForUpdate;
+        }
+        if (cb)
+            cb();
+    });
 }
 
 void LocalControlServer::run()

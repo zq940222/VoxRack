@@ -1624,14 +1624,25 @@ private:
                 juce::Thread::sleep (10);
             }
             expect (fired, "onPrepareQuitForUpdate must fire after 200 OK");
+
+            // Repeated POST /v1/prepare-update-quit on the same server run returns 200 OK but dispatches quit only once
+            const auto secondQuitRes = client.prepareUpdateQuit();
+            expect (secondQuitRes.ok, secondQuitRes.error);
+            expectEquals (secondQuitRes.httpStatus, 200);
+            juce::Thread::sleep (40);
+            expectEquals (quitCount.load (std::memory_order_acquire), 1);
         }
 
-        // 3. Callback calling server.stop() must complete promptly without deadlock
+        // 3. Callback calling server.stop() + concurrent prepareUpdateQuit + external stop() must never deadlock
         {
             server.stop();
-            server.onPrepareQuitForUpdate = [&server, &quitCount]()
+            std::atomic<bool> callbackEntered { false };
+            std::atomic<int> stopQuitCount { 0 };
+            server.onPrepareQuitForUpdate = [&server, &stopQuitCount, &callbackEntered]()
             {
-                quitCount.fetch_add (1, std::memory_order_acq_rel);
+                callbackEntered.store (true, std::memory_order_release);
+                juce::Thread::sleep (40);
+                stopQuitCount.fetch_add (1, std::memory_order_acq_rel);
                 server.stop();
             };
             expect (server.start (storageDir, 0));
@@ -1639,23 +1650,35 @@ private:
             voxrack::RuntimeEndpointInfo restartEndpoint;
             juce::String restartErr;
             expect (voxrack::LocalControlClient::discoverEndpoint (storageDir, restartEndpoint, restartErr), restartErr);
-            voxrack::LocalControlClient restartClient (restartEndpoint);
 
-            const auto quitRes = restartClient.prepareUpdateQuit();
-            expect (quitRes.ok, quitRes.error);
-            expectEquals (quitRes.httpStatus, 200);
-
-            bool stopped = false;
-            for (int attempt = 0; attempt < 200; ++attempt)
+            const double startMs = juce::Time::getMillisecondCounterHiRes();
+            std::vector<std::thread> racers;
+            std::vector<voxrack::ClientResult> raceResults (4);
+            for (size_t i = 0; i < 4; ++i)
             {
-                if (! server.isRunning() && quitCount.load (std::memory_order_acquire) == 2)
+                racers.emplace_back ([&restartEndpoint, &raceResults, i]()
                 {
-                    stopped = true;
-                    break;
-                }
-                juce::Thread::sleep (10);
+                    voxrack::LocalControlClient c (restartEndpoint);
+                    raceResults[i] = c.prepareUpdateQuit (2000);
+                });
             }
-            expect (stopped, "onPrepareQuitForUpdate calling server.stop() must not deadlock");
+
+            // Wait until quitThread_ #1 is actively inside onPrepareQuitForUpdate before calling external stop()
+            for (int attempt = 0; attempt < 200 && ! callbackEntered.load (std::memory_order_acquire); ++attempt)
+                juce::Thread::sleep (5);
+            expect (callbackEntered.load (std::memory_order_acquire), "At least one racer should enter quit callback");
+
+            server.stop();
+
+            for (auto& t : racers)
+                t.join();
+
+            const double elapsedMs = juce::Time::getMillisecondCounterHiRes() - startMs;
+            expect (! server.isRunning());
+            expect (elapsedMs < 2000.0, "Concurrent prepareUpdateQuit + stop() must not stall or deadlock (took " + juce::String (elapsedMs) + " ms)");
+            expectEquals (stopQuitCount.load (std::memory_order_acquire), 1);
+            for (const auto& r : raceResults)
+                expect (r.ok || r.httpStatus == 0, "Concurrent prepareUpdateQuit either succeeded or server closed cleanly: " + r.error);
         }
 
         server.stop();
@@ -1990,6 +2013,201 @@ private:
                 expectEquals (offlinePlan.waitGuiPid, 0);
                 expect (! offlinePlan.relaunchGui);
             }
+
+            // Standalone voxrack-cli.exe outside GUI dir falls back to running GUI's directory
+            {
+                const juce::File standaloneDir = tempDir.getChildFile ("StandalonePathBin");
+                const juce::File guiDir = tempDir.getChildFile ("ProgramInstallDir");
+                const juce::File guiStorage = tempDir.getChildFile ("storage_standalone_gui");
+                expect (standaloneDir.createDirectory());
+                expect (guiDir.createDirectory());
+                expect (guiStorage.createDirectory());
+
+                const juce::File standaloneCli = standaloneDir.getChildFile ("voxrack-cli.exe");
+                const juce::File installedGui = guiDir.getChildFile ("VoxRack.exe");
+                expect (standaloneCli.replaceWithText ("standalone-cli-0.1.0"));
+                expect (installedGui.replaceWithText ("installed-gui-0.1.0"));
+
+                voxrack::VoxRackEngine guiEngine;
+                guiEngine.prepareForTesting (48000.0, 512);
+                voxrack::SceneManager guiScenes;
+                voxrack::AgentTuningSession guiTuning;
+                voxrack::LocalControlServer guiServer (guiEngine, guiScenes, nullptr, guiTuning);
+                guiServer.setExecutablePathOverride (installedGui.getFullPathName());
+                std::atomic<bool> guiQuitFired { false };
+                guiServer.onPrepareQuitForUpdate = [&guiQuitFired]()
+                {
+                    guiQuitFired.store (true, std::memory_order_release);
+                };
+                expect (guiServer.start (guiStorage, 0));
+
+                auto guiTransport = std::make_shared<MockHttpTransport>();
+                ScriptedHopResponse apiRespGui;
+                apiRespGui.statusCode = 200;
+                apiRespGui.chunks = {
+                    makeReleaseJsonWithSizes ("sha256:" + zipSha, 1024, "sha256:" + zipSha,
+                                              static_cast<juce::int64> (zipBytes.getSize()), "v99.0.0")
+                };
+                guiTransport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (apiRespGui));
+
+                ScriptedHopResponse dlRespGui;
+                dlRespGui.statusCode = 200;
+                dlRespGui.binaryChunks = { zipBytes };
+                guiTransport->setResponse ("https://github.com/zq940222/VoxRack/releases/download/v99.0.0/VoxRack-Windows-x64.zip",
+                                           std::move (dlRespGui));
+
+                voxrack::SwapPlan guiPlan;
+                int guiSwapCalls = 0;
+                voxrack::CliUpdateHooks guiHooks;
+                guiHooks.transport = guiTransport;
+                guiHooks.platformOverride = voxrack::UpdatePlatform::WindowsX64;
+                guiHooks.launchSwapOverride = [&guiPlan, &guiSwapCalls] (const voxrack::SwapPlan& plan, juce::String&)
+                {
+                    ++guiSwapCalls;
+                    guiPlan = plan;
+                    return true;
+                };
+
+                juce::String outGui, errGui;
+                const int rcGui = runCliHelper ({ "update", "--yes", "--no-restart" },
+                                                guiStorage, standaloneCli, {}, &guiHooks, outGui, errGui);
+                expectEquals (rcGui, 0);
+                expect (errGui.isEmpty(), errGui);
+                expectEquals (guiSwapCalls, 1);
+                expectEquals (guiPlan.targetRoot.getFullPathName(), guiDir.getFullPathName());
+                expectEquals (guiPlan.stagedPath.getFullPathName(), guiDir.getChildFile (".voxrack-staged").getFullPathName());
+                expect (guiDir.getChildFile (".voxrack-staged/VoxRack.exe").existsAsFile());
+                expect (! standaloneDir.getChildFile (".voxrack-staged").exists());
+
+                bool guiGotQuit = false;
+                for (int attempt = 0; attempt < 100; ++attempt)
+                {
+                    if (guiQuitFired.load (std::memory_order_acquire))
+                    {
+                        guiGotQuit = true;
+                        break;
+                    }
+                    juce::Thread::sleep (10);
+                }
+                expect (guiGotQuit, "prepareUpdateQuit must fire for standalone CLI targeting GUI install dir");
+                guiServer.stop();
+            }
+
+            // launchSwapOverride failure cleans up stagedPath
+            {
+                const juce::File failStorage = tempDir.getChildFile ("storage_swap_fail");
+                expect (failStorage.createDirectory());
+
+                auto failTransport = std::make_shared<MockHttpTransport>();
+                ScriptedHopResponse apiRespFail;
+                apiRespFail.statusCode = 200;
+                apiRespFail.chunks = {
+                    makeReleaseJsonWithSizes ("sha256:" + zipSha, 1024, "sha256:" + zipSha,
+                                              static_cast<juce::int64> (zipBytes.getSize()), "v99.0.0")
+                };
+                failTransport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (apiRespFail));
+
+                ScriptedHopResponse dlRespFail;
+                dlRespFail.statusCode = 200;
+                dlRespFail.binaryChunks = { zipBytes };
+                failTransport->setResponse ("https://github.com/zq940222/VoxRack/releases/download/v99.0.0/VoxRack-Windows-x64.zip",
+                                            std::move (dlRespFail));
+
+                juce::File attemptedStagedPath;
+                voxrack::CliUpdateHooks failHooks;
+                failHooks.transport = failTransport;
+                failHooks.platformOverride = voxrack::UpdatePlatform::WindowsX64;
+                failHooks.launchSwapOverride = [&attemptedStagedPath] (const voxrack::SwapPlan& plan, juce::String& errorOut)
+                {
+                    attemptedStagedPath = plan.stagedPath;
+                    errorOut = "Simulated swap launch failure";
+                    return false;
+                };
+
+                juce::String outFail, errFail;
+                const int rcFail = runCliHelper ({ "update", "--yes" }, failStorage, winCli, {}, &failHooks, outFail, errFail);
+                expectEquals (rcFail, 1);
+                expect (errFail.contains ("Simulated swap launch failure"), errFail);
+                expect (attemptedStagedPath != juce::File());
+                expect (! attemptedStagedPath.exists(), "Failed swap launch must remove stagedPath");
+            }
+
+#if ! JUCE_WINDOWS
+            // Standalone voxrack-cli.exe with read-only GUI install dir triggers FallbackManualReveal without staging in CLI dir
+            if (::geteuid() != 0)
+            {
+                const juce::File standaloneDir = tempDir.getChildFile ("StandaloneRoBin");
+                const juce::File lockedGuiDir = tempDir.getChildFile ("LockedProgramDir");
+                const juce::File roGuiStorage = tempDir.getChildFile ("storage_standalone_ro_gui");
+                expect (standaloneDir.createDirectory());
+                expect (lockedGuiDir.createDirectory());
+                expect (roGuiStorage.createDirectory());
+
+                const juce::File standaloneCli = standaloneDir.getChildFile ("voxrack-cli.exe");
+                const juce::File lockedGui = lockedGuiDir.getChildFile ("VoxRack.exe");
+                expect (standaloneCli.replaceWithText ("standalone-cli-0.1.0"));
+                expect (lockedGui.replaceWithText ("locked-gui-0.1.0"));
+
+                ScopedDirModeGuard roGuard { lockedGuiDir, 0755 };
+                expectEquals (::chmod (lockedGuiDir.getFullPathName().toRawUTF8(), 0555), 0);
+
+                voxrack::VoxRackEngine roEngine;
+                roEngine.prepareForTesting (48000.0, 512);
+                voxrack::SceneManager roScenes;
+                voxrack::AgentTuningSession roTuning;
+                voxrack::LocalControlServer roServer (roEngine, roScenes, nullptr, roTuning);
+                roServer.setExecutablePathOverride (lockedGui.getFullPathName());
+                std::atomic<bool> roQuitFired { false };
+                roServer.onPrepareQuitForUpdate = [&roQuitFired]()
+                {
+                    roQuitFired.store (true, std::memory_order_release);
+                };
+                expect (roServer.start (roGuiStorage, 0));
+
+                auto roWinTransport = std::make_shared<MockHttpTransport>();
+                ScriptedHopResponse apiRespRoWin;
+                apiRespRoWin.statusCode = 200;
+                apiRespRoWin.chunks = {
+                    makeReleaseJsonWithSizes ("sha256:" + zipSha, 1024, "sha256:" + zipSha,
+                                              static_cast<juce::int64> (zipBytes.getSize()), "v99.0.0")
+                };
+                roWinTransport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (apiRespRoWin));
+
+                ScriptedHopResponse dlRespRoWin;
+                dlRespRoWin.statusCode = 200;
+                dlRespRoWin.binaryChunks = { zipBytes };
+                roWinTransport->setResponse ("https://github.com/zq940222/VoxRack/releases/download/v99.0.0/VoxRack-Windows-x64.zip",
+                                             std::move (dlRespRoWin));
+
+                juce::File revealedWinPkg;
+                bool roWinSwapCalled = false;
+                voxrack::CliUpdateHooks roWinHooks;
+                roWinHooks.transport = roWinTransport;
+                roWinHooks.platformOverride = voxrack::UpdatePlatform::WindowsX64;
+                roWinHooks.revealPackageOverride = [&revealedWinPkg] (const juce::File& pkg)
+                {
+                    revealedWinPkg = pkg;
+                };
+                roWinHooks.launchSwapOverride = [&roWinSwapCalled] (const voxrack::SwapPlan&, juce::String&)
+                {
+                    roWinSwapCalled = true;
+                    return true;
+                };
+
+                juce::String outRoWin, errRoWin;
+                const int rcRoWin = runCliHelper ({ "update", "--yes" },
+                                                  roGuiStorage, standaloneCli, {}, &roWinHooks, outRoWin, errRoWin);
+                expectEquals (rcRoWin, 1);
+                expect (! roWinSwapCalled);
+                expect (! roQuitFired.load (std::memory_order_acquire));
+                expect (! standaloneDir.getChildFile (".voxrack-staged").exists());
+                expectEquals (revealedWinPkg.getFullPathName(),
+                              roGuiStorage.getChildFile ("updates/VoxRack-Windows-x64.zip").getFullPathName());
+                expect (revealedWinPkg.existsAsFile());
+
+                roServer.stop();
+            }
+#endif
         }
 
 #if JUCE_MAC
