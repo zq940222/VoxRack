@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { AiAgentSection } from './components/AiAgentSection';
 import { BentoFeatures } from './components/BentoFeatures';
 import { DownloadSection } from './components/DownloadSection';
 import { FaqSection } from './components/FaqSection';
@@ -44,6 +45,7 @@ function VoxRackLandingPage(): React.JSX.Element {
       <main className="flex-1">
         <HeroSection visitorOs={visitorOs} downloads={downloads} />
         <BentoFeatures />
+        <AiAgentSection />
         <SignalFlowSection />
         <StreamingGuide visitorOs={visitorOs} />
         <DownloadSection visitorOs={visitorOs} downloads={downloads} />

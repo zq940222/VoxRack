@@ -13,6 +13,7 @@ export function Navbar({ downloads }: NavbarProps): React.JSX.Element {
 
   const navLinks = [
     { href: '#features', label: t.nav.features },
+    { href: '#ai-tuning', label: t.nav.aiTuning },
     { href: '#signal-flow', label: t.nav.signalFlow },
     { href: '#streaming-guide', label: t.nav.streamingGuide },
     { href: '#download', label: t.nav.download },

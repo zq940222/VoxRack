@@ -74,6 +74,75 @@ export interface FaqItemTranslation {
   answer: string;
 }
 
+export interface AiTuningPillarTranslation {
+  value: string;
+  label: string;
+  detail: string;
+}
+
+export interface AiTuningStepTranslation {
+  stepNumber: string;
+  title: string;
+  description: string;
+  badge: string;
+}
+
+export interface AiMcpToolTranslation {
+  name: string;
+  summary: string;
+}
+
+export interface AiTuningTranslation {
+  eyebrow: string;
+  zeroSubBadge: string;
+  title: string;
+  subtitle: string;
+  tabListAria: string;
+  copyButton: string;
+  copiedButton: string;
+  pillars: [AiTuningPillarTranslation, AiTuningPillarTranslation, AiTuningPillarTranslation];
+  tabs: {
+    agent: {
+      tabLabel: string;
+      badge: string;
+      headline: string;
+      description: string;
+      installLabel: string;
+      installCommand: string;
+      workflowLabel: string;
+      workflowCommands: string;
+      steps: [AiTuningStepTranslation, AiTuningStepTranslation, AiTuningStepTranslation];
+    };
+    doubao: {
+      tabLabel: string;
+      badge: string;
+      headline: string;
+      description: string;
+      steps: [AiTuningStepTranslation, AiTuningStepTranslation, AiTuningStepTranslation];
+      samplePatchLabel: string;
+      samplePatchCode: string;
+      safetyNote: string;
+    };
+    mcp: {
+      tabLabel: string;
+      badge: string;
+      headline: string;
+      description: string;
+      configLabel: string;
+      mcpConfigJson: string;
+      toolsTitle: string;
+      tools: [
+        AiMcpToolTranslation,
+        AiMcpToolTranslation,
+        AiMcpToolTranslation,
+        AiMcpToolTranslation,
+        AiMcpToolTranslation,
+        AiMcpToolTranslation,
+      ];
+    };
+  };
+}
+
 export interface TranslationDictionary {
   meta: {
     title: string;
@@ -84,6 +153,7 @@ export interface TranslationDictionary {
     editionBadge: string;
     console: string;
     features: string;
+    aiTuning: string;
     signalFlow: string;
     streamingGuide: string;
     download: string;
@@ -192,6 +262,7 @@ export interface TranslationDictionary {
       FeatureBentoCard,
     ];
   };
+  aiTuning: AiTuningTranslation;
   signalFlow: {
     eyebrow: string;
     title: string;
@@ -306,6 +377,7 @@ export const translations: Record<Lang, TranslationDictionary> = {
       editionBadge: 'C++20 · JUCE 8',
       console: '交互调音台',
       features: '核心特性',
+      aiTuning: 'AI 调音',
       signalFlow: '信号拓扑',
       streamingGuide: '推流指南',
       download: '下载与构建',
@@ -505,7 +577,7 @@ export const translations: Record<Lang, TranslationDictionary> = {
           highlights: [
             '原生对接 macOS CoreAudio 与 Windows WASAPI / ASIO',
             '单声道 USB 麦克风自动居中扩展为双声道立体声',
-            '44 项自动化 DSP 单元测试与多线程压力测试护航',
+            '65 项自动化 DSP、Agent/CLI 与多线程压力测试护航',
           ],
         },
         {
@@ -579,6 +651,166 @@ export const translations: Record<Lang, TranslationDictionary> = {
           ],
         },
       ],
+    },
+    aiTuning: {
+      eyebrow: 'BYOA · BRING YOUR OWN AGENT · 100% LOCAL DSP DIAGNOSIS',
+      zeroSubBadge: '¥0 / $0 零会员订阅 · 自带本地 AI 私人调音师',
+      title: '零订阅 BYOA 私人调音师：5 秒本地听诊，旋钮与 EQ 实时跳动',
+      subtitle:
+        '拒绝按月扣费的“AI 会员订阅墙”，无需在软件内填写任何付费 API Key。VoxRack 在本地 C++ 引擎内完成 5 秒干声 7 频段 FFT 频谱与动态听诊，零录音上传，仅输出约 300 字节声学特征数字——无论是 Antigravity / Codex / Claude Code、免费的豆包网页版，还是任意 MCP 客户端，都能直接化身你的专属调音师。',
+      tabListAria: '选择 AI 调音工作流',
+      copyButton: '复制',
+      copiedButton: '已复制',
+      pillars: [
+        {
+          value: '¥0 / $0',
+          label: '零订阅 · 免内置 API Key',
+          detail: '直接复用本机已有 Coding Agent 或免费豆包对话 AI',
+        },
+        {
+          value: '~300 Bytes',
+          label: '零录音上传 · 本地 C++ 听诊',
+          detail: '本地 7 频段相对频谱 FFT + 底噪与动态分析，绝不上传人声',
+        },
+        {
+          value: 'A/B + Clamp',
+          label: '防爆音钳制 · 盲听与一键撤回',
+          detail: '参数越界自动安全限幅，内置 Before / After 盲听切换与原声快照回滚',
+        },
+      ],
+      tabs: {
+        agent: {
+          tabLabel: 'Antigravity / Codex (CLI + Skill)',
+          badge: 'SKILL.MD + VOXRACK-CLI · LIVE LOOPBACK IPC',
+          headline: '一键安装调音师 Skill，Agent 终端直连桌面端实时拧旋钮',
+          description:
+            '执行一次 skill install 即可向 ~/.agents/skills、~/.codex/skills 与 ~/.claude/skills 写入专业声学调音指南。随后对 Antigravity、Codex 或 Claude Code 说一句“帮我调个通透唱歌音色”，Agent 会自动采集 5 秒干声并实时驱动打开着的 VoxRack 桌面端旋钮与 OLED EQ 曲线！',
+          installLabel: '1. 一键安装调音师 Skill (Antigravity / Codex / Claude Code)',
+          installCommand: 'voxrack-cli skill install',
+          workflowLabel: '2. CLI 实时声学听诊与无锁参数热更新',
+          workflowCommands: `# 5 秒本地干声 7 频段 FFT + 动态听诊（亦可通过 --file 离线分析录音）
+voxrack-cli analyze --seconds 5 --json
+
+# 实时热更新高通、参量 EQ、压缩与混响（桌面端旋钮与 OLED 曲线同步跳动）
+voxrack-cli set --eq-enabled on --hpf 105 --eq-mid1-freq 280 --eq-mid1-gain -3.0 \\
+  --comp-enabled on --comp-thresh -19 --comp-ratio 3.2 --reverb-enabled on --reverb-wet 0.18
+
+# 前后盲听对比 (Before / After) · 一键撤回 · 保存专属场景预设
+voxrack-cli ab && voxrack-cli scene save "我的通透人声"`,
+          steps: [
+            {
+              stepNumber: '01',
+              badge: 'SKILL.MD',
+              title: '注入专业混音师工程经验',
+              description:
+                '内置低频浑浊 (180–400Hz)、盒音鼻音 (400–1kHz)、齿音抑制 (5–9kHz) 与动态压缩映射表，亦可在桌面端「✨ AI 调音」窗口一键点击安装。',
+            },
+            {
+              stepNumber: '02',
+              badge: '5S FFT',
+              title: '5 秒干声听诊与声学问题定位',
+              description:
+                '通过无锁 Pre-FX 采样旁路实时提取底噪、有效人声占比、波峰因数及 7 段相对能量 dB，自动标记削波、闷糊、齿音等听感痛点。',
+            },
+            {
+              stepNumber: '03',
+              badge: '127.0.0.1 IPC',
+              title: '边听边调 · 多轮微调即时可见',
+              description:
+                '通过 127.0.0.1 鉴权回环接口下发局部补丁，打开着的 VoxRack 界面旋钮与 OLED 频响曲线实时跳动，支持自然语言多轮微调。',
+            },
+          ],
+        },
+        doubao: {
+          tabLabel: '豆包 / 对话 AI (一键闭环)',
+          badge: 'DESKTOP ✨ AI 调音 · ZERO TERMINAL CONFIG',
+          headline: '不装命令行也能用：桌面端「✨ AI 调音」三步零门槛闭环',
+          description:
+            '完全不需要接触终端或代码！点击 VoxRack 顶部栏的「✨ AI 调音」按钮，配合免费的豆包、DeepSeek、Kimi 或 ChatGPT 网页/手机端，15 秒即可获得量身定制的棚级人声链。',
+          steps: [
+            {
+              stepNumber: '01',
+              badge: '🎙 5 秒试音',
+              title: '点击「🎙 开始 5 秒试音」并选择目标风格',
+              description:
+                '靠近麦克风正常说话或清唱两句，OLED 7 频段柱状图即时标出浑浊、盒音或刺耳齿音，并可一键点选「清晰直播聊天 / 温暖磁性播客 / 通透流行唱歌 / 高音防爆清唱」。',
+            },
+            {
+              stepNumber: '02',
+              badge: '📋 复制提示词',
+              title: '点击「📋 1. 复制诊断提示词（粘贴给豆包）」',
+              description:
+                '自动拼装约 300 字节干声声学特征数字、当前机架参数快照与严格的 JSON Patch 规范，直接粘贴发给豆包或任意免费对话 AI。',
+            },
+            {
+              stepNumber: '03',
+              badge: '✨ 一键应用',
+              title: '整段复制豆包回复 → 点「✨ 2. 一键应用豆包回复」',
+              description:
+                '无需手动删减文字！解析器会自动从夹带中文解说与 ```json``` 代码块的整段回复中抠出 JSON，经防爆音钳制后立即生效，随时点「🔀 A/B」盲听对比或「↩ 撤回修改」。',
+            },
+          ],
+          samplePatchLabel: '自动从对话回复抠取并安全钳制的局部补丁示例 (Partial JSON Patch)',
+          samplePatchCode: `{
+  "summary": "105Hz 低切滤除桌面震动，轻削 280Hz 浑浊，提亮 3.2kHz 咬字并开启 3:1 柔顺压缩",
+  "vocal": {
+    "eq": {
+      "enabled": true,
+      "hpfHz": 105,
+      "mid1": { "freqHz": 280, "gainDb": -3.0, "q": 1.5 },
+      "mid2": { "freqHz": 3200, "gainDb": 2.4, "q": 1.1 }
+    },
+    "comp": { "enabled": true, "thresholdDb": -19.0, "ratio": 3.0, "makeupDb": 2.5 },
+    "deEsser": { "enabled": true, "freqHz": 6800, "thresholdDb": -23.0 }
+  }
+}`,
+          safetyNote:
+            '内置 VocalPatchProtocol 安全护栏：若大模型幻觉输出极端增益或越界频率，引擎会自动将其钳制在安全物理范围内并汇报被限幅字段，同时确保双母线 -1.0 dBFS 防爆限制器护航。',
+        },
+        mcp: {
+          tabLabel: 'MCP 客户端 (voxrack-cli mcp)',
+          badge: 'STDIO JSON-RPC 2.0 · 6 NATIVE C++ TOOLS',
+          headline: '单文件原生内置 MCP Server，零 Node.js / Python 运行时依赖',
+          description:
+            '随安装包附带的 voxrack-cli 原生内置标准 Model Context Protocol (stdio JSON-RPC 2.0) 服务端。将下方配置加入 Claude Desktop、Cursor、Windsurf 或任意 MCP 客户端，即可直接调用 6 个结构化人声调音工具。',
+          configLabel: '标准 MCP 配置 JSON（也可运行 voxrack-cli skill mcp-config 生成带绝对路径配置）',
+          mcpConfigJson: `{
+  "mcpServers": {
+    "voxrack": {
+      "command": "voxrack-cli",
+      "args": ["mcp"]
+    }
+  }
+}`,
+          toolsTitle: '暴露的 6 个原生 MCP 调音工具',
+          tools: [
+            {
+              name: 'voxrack_status',
+              summary: '查询桌面端连接状态、音频设备、采样率、当前预设及 A/B 调音会话历史。',
+            },
+            {
+              name: 'voxrack_analyze_voice',
+              summary: '实时采集 5 秒麦克风干声（或离线分析音频文件），返回 7 频段相对频谱与问题标签。',
+            },
+            {
+              name: 'voxrack_get_state',
+              summary: '读取当前推子、噪声门、4 段参量 EQ、压缩、去齿音、混响/延迟与闪避完整参数。',
+            },
+            {
+              name: 'voxrack_apply_patch',
+              summary: '应用局部调音 JSON 补丁，自动执行防爆音安全限幅并建立 Before/After 快照。',
+            },
+            {
+              name: 'voxrack_ab_or_undo',
+              summary: '一键切换调音前后 A/B 盲听对比、撤回至 AI 介入前原声，或加载指定场景预设。',
+            },
+            {
+              name: 'voxrack_save_scene',
+              summary: '将满意的人声效果链与插件机架状态持久化保存为自定义用户场景预设。',
+            },
+          ],
+        },
+      },
     },
     signalFlow: {
       eyebrow: 'AUDIO SIGNAL TOPOLOGY',
@@ -741,7 +973,7 @@ export const translations: Record<Lang, TranslationDictionary> = {
       recommendedBadge: '当前系统推荐',
       directDownloadBadge: '直链安装包',
       releasePageBadge: 'GitHub Releases',
-      ciFallbackPrefix: '每次代码提交均通过 GitHub Actions 自动编译并运行全套 44 项测试，你也可以直接前往 ',
+      ciFallbackPrefix: '每次代码提交均通过 GitHub Actions 自动编译并运行全套 65 项测试，你也可以直接前往 ',
       ciFallbackLink: 'GitHub Actions 构建流水线',
       ciFallbackSuffix: ' 下载最新 Artifacts 构建包。',
       macos: {
@@ -775,17 +1007,17 @@ export const translations: Record<Lang, TranslationDictionary> = {
         macosTab: 'macOS (zsh / bash)',
         windowsTab: 'Windows (PowerShell)',
         macosCommands: `cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release --target VoxRackTests VoxRack -j$(sysctl -n hw.ncpu)
+cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack -j$(sysctl -n hw.ncpu)
 
-# 运行 44 项自动化单元测试
+# 运行 65 项自动化单元测试
 ./build/VoxRackTests_artefacts/Release/VoxRackTests
 
-# 启动应用
+# 启动应用（内含 Contents/MacOS/voxrack-cli）
 open build/VoxRack_artefacts/Release/VoxRack.app`,
         windowsCommands: `cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release --target VoxRackTests VoxRack --parallel
+cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --parallel
 
-# 运行 44 项自动化单元测试
+# 运行 65 项自动化单元测试
 .\\build\\VoxRackTests_artefacts\\Release\\VoxRackTests.exe`,
         asioTitle: '可选开启 Windows ASIO 驱动支持',
         asioDescription:
@@ -856,6 +1088,7 @@ cmake --build build --config Release --target VoxRackTests VoxRack --parallel
       editionBadge: 'C++20 · JUCE 8',
       console: 'Interactive Console',
       features: 'Features',
+      aiTuning: 'AI Tuning',
       signalFlow: 'Signal Flow',
       streamingGuide: 'Streaming Setup',
       download: 'Download & Build',
@@ -1055,7 +1288,7 @@ cmake --build build --config Release --target VoxRackTests VoxRack --parallel
           highlights: [
             'Native macOS CoreAudio and Windows WASAPI (plus compile-time ASIO)',
             'Automatic Mono-to-Stereo centering for single-capsule USB & XLR interfaces',
-            'Verified by 44 automated DSP, concurrency, and engine stress tests',
+            'Verified by 65 automated DSP, Agent/CLI, and concurrency stress tests',
           ],
         },
         {
@@ -1129,6 +1362,166 @@ cmake --build build --config Release --target VoxRackTests VoxRack --parallel
           ],
         },
       ],
+    },
+    aiTuning: {
+      eyebrow: 'BYOA · BRING YOUR OWN AGENT · 100% LOCAL DSP DIAGNOSIS',
+      zeroSubBadge: '¥0 / $0 Zero-Subscription BYOA · Bring Your Own AI Vocal Coach',
+      title: 'Zero-Subscription BYOA AI Vocal Coach: Local 5s Diagnosis & Live Knob Control',
+      subtitle:
+        'No monthly AI subscription paywalls and no embedded API keys required. VoxRack runs a 5-second dry-mic 7-band FFT spectrum and dynamics analysis 100% locally in C++—zero audio uploads, emitting only ~300 bytes of numeric acoustic telemetry so Antigravity, Codex, Claude Code, Doubao / ChatGPT, or any MCP client can dial in your voice in real time.',
+      tabListAria: 'Select AI Tuning Workflow',
+      copyButton: 'Copy',
+      copiedButton: 'Copied',
+      pillars: [
+        {
+          value: '¥0 / $0',
+          label: 'Zero Subscriptions · No API Key',
+          detail: 'Reuse your existing local coding agent or any free web/mobile chat AI',
+        },
+        {
+          value: '~300 Bytes',
+          label: 'Zero Audio Upload · Local C++ FFT',
+          detail: '7-band relative spectrum + noise floor & dynamics computed 100% offline',
+        },
+        {
+          value: 'A/B + Clamp',
+          label: 'Safety Clamping · Instant A/B & Undo',
+          detail: 'Out-of-bounds values are clamped automatically with 1-click Before/After & Undo',
+        },
+      ],
+      tabs: {
+        agent: {
+          tabLabel: 'Antigravity / Codex (CLI + Skill)',
+          badge: 'SKILL.MD + VOXRACK-CLI · LIVE LOOPBACK IPC',
+          headline: 'Install the Vocal Coach Skill Once — Watch Knobs & OLED EQ Animate Live',
+          description:
+            'Run skill install once to populate ~/.agents/skills, ~/.codex/skills, and ~/.claude/skills with VoxRack’s acoustic engineering playbook. Tell Antigravity, Codex, or Claude Code your target vocal vibe—your agent captures 5 seconds of dry voice and adjusts knobs and the OLED EQ curve on the open desktop app live!',
+          installLabel: '1. One-Command Skill Install (Antigravity / Codex / Claude Code)',
+          installCommand: 'voxrack-cli skill install',
+          workflowLabel: '2. Live 5-Second Acoustic Diagnosis & Real-Time DSP Patching',
+          workflowCommands: `# 5s local dry-mic 7-band FFT + dynamics analysis (or pass --file for offline WAV/MP3/FLAC)
+voxrack-cli analyze --seconds 5 --json
+
+# Hot-patch HPF, 4-band EQ, Compressor & Reverb (desktop knobs & OLED curve move live!)
+voxrack-cli set --eq-enabled on --hpf 105 --eq-mid1-freq 280 --eq-mid1-gain -3.0 \\
+  --comp-enabled on --comp-thresh -19 --comp-ratio 3.2 --reverb-enabled on --reverb-wet 0.18
+
+# Blind Before/After A/B check · 1-click undo · save named user scene
+voxrack-cli ab && voxrack-cli scene save "My Lead Vocal"`,
+          steps: [
+            {
+              stepNumber: '01',
+              badge: 'SKILL.MD',
+              title: 'Acoustic Playbook Installed Locally',
+              description:
+                'Equips local agents with calibrated rules for low-mid mud (180–400 Hz), nasal boxiness (400–1 kHz), harsh sibilance (5–9 kHz), and smooth vocal leveling.',
+            },
+            {
+              stepNumber: '02',
+              badge: '5S FFT',
+              title: 'Wait-Free Pre-FX Dry Voice Tap',
+              description:
+                'Measures noise floor, voiced speech ratio, crest factor, and 7 relative spectral bands without disturbing live headphone monitoring or OBS streaming.',
+            },
+            {
+              stepNumber: '03',
+              badge: '127.0.0.1 IPC',
+              title: 'Authenticated Loopback Live Control',
+              description:
+                'Applies incremental patches over token-authenticated 127.0.0.1 IPC while you speak, animating hardware knobs and the OLED EQ curve in real time.',
+            },
+          ],
+        },
+        doubao: {
+          tabLabel: 'Doubao / Any Chat AI (1-Click Loop)',
+          badge: 'DESKTOP ✨ AI 调音 · ZERO TERMINAL CONFIG',
+          headline: 'No Terminal Required: 3-Click Prompt & Paste Loop Inside the Desktop App',
+          description:
+            'Prefer a pure GUI workflow? Click the "✨ AI 调音" button in VoxRack’s top bar and pair it with Doubao, ChatGPT, DeepSeek, or Claude in your browser—custom vocal tuning in 15 seconds.',
+          steps: [
+            {
+              stepNumber: '01',
+              badge: '🎙 5S AUDITION',
+              title: 'Click "🎙 5-Second Audition" & Pick Your Style',
+              description:
+                'Speak or sing naturally for 5 seconds. The recessed 7-band OLED spectrum meter flags mud, boxiness, or sibilance while you pick Live Chat, Warm Podcast, Pop Singing, or Anti-Clip Acapella.',
+            },
+            {
+              stepNumber: '02',
+              badge: '📋 COPY PROMPT',
+              title: 'Click "📋 Copy Diagnostic Prompt" & Send to Chat AI',
+              description:
+                'Generates a self-contained acoustic prompt packing ~300 bytes of numeric dry-voice metrics, current rack parameters, and the exact JSON patch schema.',
+            },
+            {
+              stepNumber: '03',
+              badge: '✨ 1-CLICK APPLY',
+              title: 'Copy the Full AI Reply → Click "✨ Apply from Clipboard"',
+              description:
+                'Copy the AI’s entire response—prose explanations and ```json``` blocks included. VoxRack extracts and safety-clamps the JSON automatically, with instant "🔀 A/B" blind listening and 1-click Undo.',
+            },
+          ],
+          samplePatchLabel: 'Auto-Extracted & Safety-Clamped Partial JSON Patch Example',
+          samplePatchCode: `{
+  "summary": "105 Hz HPF rumble cut, -3 dB mud cleanup at 280 Hz, +2.4 dB presence lift at 3.2 kHz, smooth 3:1 compression",
+  "vocal": {
+    "eq": {
+      "enabled": true,
+      "hpfHz": 105,
+      "mid1": { "freqHz": 280, "gainDb": -3.0, "q": 1.5 },
+      "mid2": { "freqHz": 3200, "gainDb": 2.4, "q": 1.1 }
+    },
+    "comp": { "enabled": true, "thresholdDb": -19.0, "ratio": 3.0, "makeupDb": 2.5 },
+    "deEsser": { "enabled": true, "freqHz": 6800, "thresholdDb": -23.0 }
+  }
+}`,
+          safetyNote:
+            'Built-in VocalPatchProtocol Guardrails: Any hallucinated out-of-range gain, Q, or frequency is automatically clamped to safe hardware limits and reported, backed by dual -1.0 dBFS brickwall limiters.',
+        },
+        mcp: {
+          tabLabel: 'MCP Clients (voxrack-cli mcp)',
+          badge: 'STDIO JSON-RPC 2.0 · 6 NATIVE C++ TOOLS',
+          headline: 'Native C++20 MCP Stdio Server — Zero Node.js or Python Dependencies',
+          description:
+            'The bundled voxrack-cli binary ships a complete Model Context Protocol (stdio JSON-RPC 2.0) server. Add the config snippet below to Claude Desktop, Cursor, Windsurf, or any MCP client to unlock 6 structured vocal tuning tools.',
+          configLabel: 'Standard MCP Config JSON (or run voxrack-cli skill mcp-config for full executable path)',
+          mcpConfigJson: `{
+  "mcpServers": {
+    "voxrack": {
+      "command": "voxrack-cli",
+      "args": ["mcp"]
+    }
+  }
+}`,
+          toolsTitle: '6 Exposed Native MCP Vocal Engineering Tools',
+          tools: [
+            {
+              name: 'voxrack_status',
+              summary: 'Inspect desktop connection, audio interface, sample rate, active scene, and A/B tuning history.',
+            },
+            {
+              name: 'voxrack_analyze_voice',
+              summary: 'Capture 5s of live dry mic audio (or analyze an offline file) for 7-band spectrum & issue tags.',
+            },
+            {
+              name: 'voxrack_get_state',
+              summary: 'Read current faders, Noise Gate, 4-Band EQ, Compressor, De-Esser, Reverb/Delay, and Auto-Ducker.',
+            },
+            {
+              name: 'voxrack_apply_patch',
+              summary: 'Apply a partial vocal tuning JSON patch with safety clamping and automatic Before/After snapshot.',
+            },
+            {
+              name: 'voxrack_ab_or_undo',
+              summary: 'Toggle blind Before/After A/B listening, revert to pre-AI sound, or recall a scene preset.',
+            },
+            {
+              name: 'voxrack_save_scene',
+              summary: 'Persist the finished vocal chain and plugin rack snapshot as a named user scene preset.',
+            },
+          ],
+        },
+      },
     },
     signalFlow: {
       eyebrow: 'AUDIO SIGNAL TOPOLOGY',
@@ -1292,7 +1685,7 @@ cmake --build build --config Release --target VoxRackTests VoxRack --parallel
       recommendedBadge: 'Recommended for Your OS',
       directDownloadBadge: 'Direct Binary',
       releasePageBadge: 'GitHub Releases',
-      ciFallbackPrefix: 'Every push compiles and passes all 44 unit tests on GitHub Actions — grab bleeding-edge artifacts anytime from ',
+      ciFallbackPrefix: 'Every push compiles and passes all 65 unit tests on GitHub Actions — grab bleeding-edge artifacts anytime from ',
       ciFallbackLink: 'GitHub Actions Workflows',
       ciFallbackSuffix: '.',
       macos: {
@@ -1326,17 +1719,17 @@ cmake --build build --config Release --target VoxRackTests VoxRack --parallel
         macosTab: 'macOS (zsh / bash)',
         windowsTab: 'Windows (PowerShell)',
         macosCommands: `cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release --target VoxRackTests VoxRack -j$(sysctl -n hw.ncpu)
+cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack -j$(sysctl -n hw.ncpu)
 
-# Run all 44 unit & concurrency tests
+# Run all 65 unit & concurrency tests
 ./build/VoxRackTests_artefacts/Release/VoxRackTests
 
-# Launch VoxRack
+# Launch VoxRack (bundles Contents/MacOS/voxrack-cli)
 open build/VoxRack_artefacts/Release/VoxRack.app`,
         windowsCommands: `cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release --target VoxRackTests VoxRack --parallel
+cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --parallel
 
-# Run all 44 unit & concurrency tests
+# Run all 65 unit & concurrency tests
 .\\build\\VoxRackTests_artefacts\\Release\\VoxRackTests.exe`,
         asioTitle: 'Optional Windows ASIO Backend',
         asioDescription:

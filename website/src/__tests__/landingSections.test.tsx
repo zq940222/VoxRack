@@ -68,6 +68,8 @@ describe('Landing Sections & Full Page Assembly (Task 4)', () => {
     });
 
     expect(container.querySelector('#features')).toBeInTheDocument();
+    expect(container.querySelector('#ai-tuning')).toBeInTheDocument();
+    expect(container.querySelector('header a[href="#ai-tuning"]')).toBeInTheDocument();
     expect(container.querySelector('#signal-flow')).toBeInTheDocument();
     expect(container.querySelector('#streaming-guide')).toBeInTheDocument();
     expect(container.querySelector('#download')).toBeInTheDocument();
@@ -152,6 +154,7 @@ describe('Landing Sections & Full Page Assembly (Task 4)', () => {
       translations.zh.hero.titleHighlight
     );
     expect(container.querySelector('#features')).toHaveTextContent(translations.zh.features.title);
+    expect(container.querySelector('#ai-tuning')).toHaveTextContent('¥0 / $0 零会员订阅');
     expect(container.querySelector('#signal-flow')).toHaveTextContent(
       translations.zh.signalFlow.title
     );
@@ -167,6 +170,7 @@ describe('Landing Sections & Full Page Assembly (Task 4)', () => {
       translations.en.hero.titleHighlight
     );
     expect(container.querySelector('#features')).toHaveTextContent(translations.en.features.title);
+    expect(container.querySelector('#ai-tuning')).toHaveTextContent('Zero-Subscription BYOA');
     expect(container.querySelector('#signal-flow')).toHaveTextContent(
       translations.en.signalFlow.title
     );
@@ -346,5 +350,95 @@ describe('Landing Sections & Full Page Assembly (Task 4)', () => {
     fireEvent.click(secondQuestion);
     expect(secondQuestion).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText(translations.zh.faq.items[1].answer)).toBeInTheDocument();
+  });
+
+  it('renders #ai-tuning BYOA AI Vocal Tuning showcase, switches Antigravity / Codex, 豆包, and MCP tabs, translates zh/en, and copies voxrack-cli skill install cleanly', async () => {
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    const { container } = render(<App />);
+
+    await waitFor(() => {
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    const aiSection = container.querySelector('#ai-tuning') as HTMLElement | null;
+    expect(aiSection).not.toBeNull();
+    const scoped = within(aiSection!);
+
+    // Highlights zero-subscription BYOA & local C++ 7-band FFT privacy
+    expect(aiSection!).toHaveTextContent('¥0 / $0 零会员订阅 · 自带本地 AI 私人调音师');
+    expect(aiSection!).toHaveTextContent('300');
+
+    const agentTab = scoped.getByRole('tab', { name: /Antigravity \/ Codex/i });
+    const doubaoTab = scoped.getByRole('tab', { name: /豆包/i });
+    const mcpTab = scoped.getByRole('tab', { name: /MCP/i });
+
+    // Tab 1 (default): Antigravity / Codex (SKILL.md + voxrack-cli)
+    expect(agentTab).toHaveAttribute('aria-selected', 'true');
+    expect(aiSection!).toHaveTextContent('voxrack-cli skill install');
+    expect(aiSection!).toHaveTextContent('voxrack-cli analyze --seconds 5');
+
+    const skillCopyBtn = scoped.getByTestId('ai-skill-copy-btn');
+    await act(async () => {
+      fireEvent.click(skillCopyBtn);
+    });
+    expect(writeTextMock).toHaveBeenCalledWith('voxrack-cli skill install');
+
+    // Tab 2: 豆包 / Chat AI 1-click prompt & paste loop
+    fireEvent.click(doubaoTab);
+    expect(doubaoTab).toHaveAttribute('aria-selected', 'true');
+    expect(aiSection!).toHaveTextContent('✨ AI 调音');
+    expect(aiSection!).toHaveTextContent('5 秒试音');
+    expect(aiSection!).toHaveTextContent('A/B');
+
+    // Tab 3: MCP Clients (voxrack-cli mcp)
+    fireEvent.click(mcpTab);
+    expect(mcpTab).toHaveAttribute('aria-selected', 'true');
+    expect(aiSection!).toHaveTextContent('"mcpServers"');
+    expect(aiSection!).toHaveTextContent('voxrack_analyze_voice');
+    expect(aiSection!).toHaveTextContent('voxrack_apply_patch');
+
+    const mcpCopyBtn = scoped.getByTestId('ai-mcp-copy-btn');
+    await act(async () => {
+      fireEvent.click(mcpCopyBtn);
+    });
+    expect(writeTextMock).toHaveBeenLastCalledWith(
+      expect.stringContaining('"command": "voxrack-cli"')
+    );
+
+    // Switch language to English and verify tab labels & content translate cleanly
+    fireEvent.click(screen.getByTestId('lang-btn-en'));
+    expect(aiSection!).toHaveTextContent('$0');
+    expect(
+      scoped.getByRole('tab', { name: /Doubao \/ Any Chat AI/i })
+    ).toBeInTheDocument();
+
+    fireEvent.click(scoped.getByRole('tab', { name: /Antigravity \/ Codex/i }));
+    expect(aiSection!).toHaveTextContent('voxrack-cli skill install');
+
+    // Clipboard fallback safety when navigator.clipboard is undefined or rejects
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: undefined,
+    });
+    await act(async () => {
+      fireEvent.click(scoped.getByTestId('ai-skill-copy-btn'));
+      fireEvent.click(scoped.getByTestId('ai-workflow-copy-btn'));
+    });
+
+    const rejectingWrite = vi.fn().mockRejectedValue(new Error('Denied'));
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: rejectingWrite },
+    });
+    fireEvent.click(scoped.getByRole('tab', { name: /Doubao \/ Any Chat AI/i }));
+    await act(async () => {
+      fireEvent.click(scoped.getByTestId('ai-patch-copy-btn'));
+    });
+    expect(rejectingWrite).toHaveBeenCalledTimes(1);
   });
 });
