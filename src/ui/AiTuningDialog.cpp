@@ -149,68 +149,155 @@ std::vector<AiTuningContentComponent::DetectedAgentCli> detectLocalAgentClis()
     return found;
 }
 
-juce::StringArray buildLocalAgentCommandArgs (const AiTuningContentComponent::DetectedAgentCli& agent,
-                                              const juce::String& prompt,
-                                              const juce::File& codexOutputFile)
+bool hasKnownVoxRackPatchKey (const juce::DynamicObject* obj) noexcept
 {
-    juce::StringArray args;
+    if (obj == nullptr)
+        return false;
+
+    static constexpr const char* kKnownKeys[] = {
+        "summary", "mixer", "vocal", "reverb", "delay", "ducker",
+        "gate", "eq", "comp", "deEsser",
+        "micGainDb", "micMonoToStereo", "micFaderDb", "micMute", "micSolo",
+        "reverbSendDb", "delaySendDb", "bgmFaderDb", "bgmMute",
+        "fxFaderDb", "fxMute", "monitorVolumeDb", "softwareMonitorEnabled",
+        "streamVolumeDb", "streamLimiterEnabled", "streamLimiterCeilingDb"
+    };
+
+    for (const char* key : kKnownKeys)
+    {
+        if (obj->hasProperty (key))
+            return true;
+    }
+
+    return false;
+}
+
+#if JUCE_WINDOWS
+juce::String escapePowerShellSingleQuoted (const juce::String& text)
+{
+    return "'" + text.replace ("'", "''") + "'";
+}
+#endif
+
+bool buildLocalAgentExecutionPlan (const AiTuningContentComponent::DetectedAgentCli& agent,
+                                   const juce::String& prompt,
+                                   const juce::File& codexOutputFile,
+                                   juce::StringArray& outArgs,
+                                   std::vector<juce::File>& outTempFiles,
+                                   juce::String& outError)
+{
+    outArgs.clear();
+    outError.clear();
+
+    if (codexOutputFile != juce::File())
+        outTempFiles.push_back (codexOutputFile);
 
    #if JUCE_WINDOWS
     const juce::String ext = agent.executable.getFileExtension().toLowerCase();
     const bool isBatch = (ext == ".cmd" || ext == ".bat");
     if (isBatch)
     {
-        args.add ("cmd.exe");
-        args.add ("/c");
-    }
-    args.add (agent.executable.getFullPathName());
+        const juce::File tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory);
+        const juce::String uniqueTag = juce::Uuid().toString();
+        const juce::File promptFile = tempDir.getChildFile ("voxrack_agent_prompt_" + uniqueTag + ".txt");
+        const juce::File scriptFile = tempDir.getChildFile ("voxrack_agent_run_" + uniqueTag + ".ps1");
 
-    const juce::String safePrompt = isBatch
-                                        ? prompt.replace ("\r\n", " ").replace ("\n", " ").replace ("\r", " ")
-                                        : prompt;
+        outTempFiles.push_back (promptFile);
+        outTempFiles.push_back (scriptFile);
+
+        if (! promptFile.replaceWithText (prompt, false, false, "\n"))
+        {
+            outError = u8 ("无法创建临时提示词文件以调用本机 Agent CLI。");
+            return false;
+        }
+
+        // Load prompt from UTF-8 file in PowerShell so cmd.exe / shell never sees prompt metacharacters
+        juce::String psScript;
+        psScript << "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
+                 << "$OutputEncoding = [Console]::OutputEncoding\n"
+                 << "$rawPrompt = Get-Content -LiteralPath " << escapePowerShellSingleQuoted (promptFile.getFullPathName()) << " -Raw -Encoding UTF8\n"
+                 << "$promptText = $rawPrompt -replace \"[\\r\\n]+\", \" \"\n"
+                 << "$cliPath = " << escapePowerShellSingleQuoted (agent.executable.getFullPathName()) << "\n";
+
+        if (agent.kind == AiTuningContentComponent::LocalAgentKind::Codex)
+        {
+            if (codexOutputFile != juce::File())
+            {
+                psScript << "$outFile = " << escapePowerShellSingleQuoted (codexOutputFile.getFullPathName()) << "\n"
+                         << "& $cliPath exec --skip-git-repo-check --color never -o $outFile $promptText\n";
+            }
+            else
+            {
+                psScript << "& $cliPath exec --skip-git-repo-check --color never $promptText\n";
+            }
+        }
+        else
+        {
+            psScript << "& $cliPath -p $promptText\n";
+        }
+        psScript << "exit $LASTEXITCODE\n";
+
+        if (! scriptFile.replaceWithText (psScript, false, false, "\n"))
+        {
+            outError = u8 ("无法创建临时 PowerShell 启动脚本以调用本机 Agent CLI。");
+            return false;
+        }
+
+        outArgs.add ("powershell.exe");
+        outArgs.add ("-NoProfile");
+        outArgs.add ("-NonInteractive");
+        outArgs.add ("-ExecutionPolicy");
+        outArgs.add ("Bypass");
+        outArgs.add ("-File");
+        outArgs.add (scriptFile.getFullPathName());
+        return true;
+    }
+
+    const juce::String flatPrompt = prompt.replace ("\r\n", " ").replace ("\n", " ").replace ("\r", " ");
+    outArgs.add (agent.executable.getFullPathName());
     if (agent.kind == AiTuningContentComponent::LocalAgentKind::Codex)
     {
-        args.add ("exec");
-        args.add ("--skip-git-repo-check");
-        args.add ("--color");
-        args.add ("never");
+        outArgs.add ("exec");
+        outArgs.add ("--skip-git-repo-check");
+        outArgs.add ("--color");
+        outArgs.add ("never");
         if (codexOutputFile != juce::File())
         {
-            args.add ("-o");
-            args.add (codexOutputFile.getFullPathName());
+            outArgs.add ("-o");
+            outArgs.add (codexOutputFile.getFullPathName());
         }
-        args.add (safePrompt);
+        outArgs.add (flatPrompt);
     }
     else
     {
-        args.add ("-p");
-        args.add (safePrompt);
+        outArgs.add ("-p");
+        outArgs.add (flatPrompt);
     }
+    return true;
    #else
-    args.add ("/usr/bin/env");
-    args.add ("PATH=" + agent.augmentedPath);
-    args.add (agent.executable.getFullPathName());
+    outArgs.add ("/usr/bin/env");
+    outArgs.add ("PATH=" + agent.augmentedPath);
+    outArgs.add (agent.executable.getFullPathName());
     if (agent.kind == AiTuningContentComponent::LocalAgentKind::Codex)
     {
-        args.add ("exec");
-        args.add ("--skip-git-repo-check");
-        args.add ("--color");
-        args.add ("never");
+        outArgs.add ("exec");
+        outArgs.add ("--skip-git-repo-check");
+        outArgs.add ("--color");
+        outArgs.add ("never");
         if (codexOutputFile != juce::File())
         {
-            args.add ("-o");
-            args.add (codexOutputFile.getFullPathName());
+            outArgs.add ("-o");
+            outArgs.add (codexOutputFile.getFullPathName());
         }
-        args.add (prompt);
+        outArgs.add (prompt);
     }
     else
     {
-        args.add ("-p");
-        args.add (prompt);
+        outArgs.add ("-p");
+        outArgs.add (prompt);
     }
+    return true;
    #endif
-
-    return args;
 }
 
 void styleDarkTextEditor (juce::TextEditor& ed, const juce::String& placeholder)
@@ -730,14 +817,19 @@ private:
 class AiTuningContentComponent::AgentWorkerThread final : public juce::Thread
 {
 public:
+    static constexpr double kAgentTimeoutMs = 90000.0;
+    static constexpr size_t kMaxOutputBytes = 256 * 1024;
+
     AgentWorkerThread (std::shared_ptr<juce::Component::SafePointer<AiTuningContentComponent>> uiTarget,
                        uint64_t requestId,
-                       juce::StringArray commandArgs,
+                       DetectedAgentCli agent,
+                       juce::String prompt,
                        juce::File codexOutputFile)
         : juce::Thread ("VoxRackLocalAgentWorker"),
           uiTarget_ (std::move (uiTarget)),
           requestId_ (requestId),
-          commandArgs_ (std::move (commandArgs)),
+          agent_ (std::move (agent)),
+          prompt_ (std::move (prompt)),
           codexOutputFile_ (std::move (codexOutputFile))
     {
     }
@@ -752,56 +844,93 @@ public:
         cancelled_.store (true, std::memory_order_release);
         signalThreadShouldExit();
 
-        {
-            const juce::ScopedLock sl (processMutex_);
-            if (activeProcess_ != nullptr)
-                activeProcess_->kill();
-        }
-
         if (isThreadRunning())
             stopThread (2000);
     }
 
     void run() override
     {
-        struct TempOutputFileCleanup
+        struct TempFilesCleanup
         {
-            juce::File file;
-            ~TempOutputFileCleanup()
+            std::vector<juce::File> files;
+            ~TempFilesCleanup()
             {
-                if (file != juce::File() && file.existsAsFile())
-                    file.deleteFile();
+                for (const auto& f : files)
+                {
+                    if (f != juce::File() && f.existsAsFile())
+                        f.deleteFile();
+                }
             }
-        } tempCleanup { codexOutputFile_ };
+        } tempCleanup;
+
+        if (cancelled_.load (std::memory_order_acquire) || threadShouldExit())
+            return;
+
+        juce::StringArray commandArgs;
+        juce::String planError;
+        if (! buildLocalAgentExecutionPlan (agent_, prompt_, codexOutputFile_,
+                                            commandArgs, tempCleanup.files, planError))
+        {
+            dispatchResult (false, -1, {}, planError);
+            return;
+        }
 
         if (cancelled_.load (std::memory_order_acquire) || threadShouldExit())
             return;
 
         juce::ChildProcess localProcess;
-        if (! localProcess.start (commandArgs_, juce::ChildProcess::wantStdOut | juce::ChildProcess::wantStdErr))
+        if (! localProcess.start (commandArgs, juce::ChildProcess::wantStdOut | juce::ChildProcess::wantStdErr))
         {
             dispatchResult (false, -1, {}, u8 ("无法启动本机 Agent CLI 进程，请检查可执行权限与 PATH。"));
             return;
         }
 
+        const double startMs = juce::Time::getMillisecondCounterHiRes();
+
+        // Poll process liveness every 25 ms on the worker thread itself so localProcess
+        // is never accessed concurrently from another thread and cancellation is immediate.
+        while (localProcess.isRunning())
         {
-            const juce::ScopedLock sl (processMutex_);
-            activeProcess_ = &localProcess;
             if (cancelled_.load (std::memory_order_acquire) || threadShouldExit())
+            {
                 localProcess.kill();
-        }
+                return;
+            }
 
-        const juce::String rawStreamOutput = localProcess.readAllProcessOutput();
-        localProcess.waitForProcessToFinish (2000);
-        const int exitCode = static_cast<int> (localProcess.getExitCode());
+            if ((juce::Time::getMillisecondCounterHiRes() - startMs) >= kAgentTimeoutMs)
+            {
+                localProcess.kill();
+                dispatchResult (false, -1, {}, u8 ("本机 Agent 响应超时（>90s），已安全终止。"));
+                return;
+            }
 
-        {
-            const juce::ScopedLock sl (processMutex_);
-            activeProcess_ = nullptr;
+            juce::Thread::sleep (25);
         }
 
         if (cancelled_.load (std::memory_order_acquire) || threadShouldExit())
             return;
+
+        const int exitCode = static_cast<int> (localProcess.getExitCode());
+
+        // Drain stdout/stderr incrementally up to 256 KB once the child process has exited
+        juce::MemoryOutputStream outputStream;
+        char chunk[4096];
+        while (! cancelled_.load (std::memory_order_acquire)
+               && ! threadShouldExit()
+               && outputStream.getDataSize() < kMaxOutputBytes)
+        {
+            const int toRead = static_cast<int> (std::min<size_t> (
+                sizeof (chunk), kMaxOutputBytes - outputStream.getDataSize()));
+            const int bytesRead = localProcess.readProcessOutput (chunk, toRead);
+            if (bytesRead <= 0)
+                break;
+            outputStream.write (chunk, static_cast<size_t> (bytesRead));
+        }
+
+        if (cancelled_.load (std::memory_order_acquire) || threadShouldExit())
+            return;
+
+        const juce::String rawStreamOutput = outputStream.toString();
 
         juce::String finalOutput = rawStreamOutput;
         if (codexOutputFile_ != juce::File() && codexOutputFile_.existsAsFile())
@@ -843,11 +972,10 @@ private:
 
     std::shared_ptr<juce::Component::SafePointer<AiTuningContentComponent>> uiTarget_;
     uint64_t requestId_ = 0;
-    juce::StringArray commandArgs_;
+    DetectedAgentCli agent_;
+    juce::String prompt_;
     juce::File codexOutputFile_;
 
-    juce::CriticalSection processMutex_;
-    juce::ChildProcess* activeProcess_ = nullptr;
     std::atomic<bool> cancelled_ { false };
 };
 
@@ -992,8 +1120,12 @@ void AiTuningContentComponent::cancelActiveOperations()
 
     if (capturing_)
     {
-        engine_.getVoiceAnalyzer().cancelCapture();
+        if (dialogInitiatedCapture_)
+            engine_.getVoiceAnalyzer().cancelCapture();
+
         capturing_ = false;
+        dialogInitiatedCapture_ = false;
+        startCaptureButton_.setEnabled (true);
         startCaptureButton_.setButtonText (u8 ("🎙 开始 5 秒试音"));
         if (captureProgressBar_ != nullptr)
             captureProgressBar_->setState (false, 0.0f, 0.0, hasReport_);
@@ -1012,27 +1144,22 @@ void AiTuningContentComponent::syncFromSession (bool fromExternalMutation)
     {
         if (analyzer.isCapturing())
         {
+            // External CLI/MCP capture is running: observe progress only, never hijack or finalize it.
             capturing_ = true;
+            dialogInitiatedCapture_ = false;
             captureStartMs_ = juce::Time::getMillisecondCounterHiRes();
             lastProgressAdvanceMs_ = captureStartMs_;
             lastSeenProgress_ = analyzer.getCaptureProgress();
-            startCaptureButton_.setButtonText (u8 ("⏹ 取消试音"));
+            startCaptureButton_.setEnabled (false);
+            startCaptureButton_.setButtonText (u8 ("外部试音中..."));
             captureProgressBar_->setState (true, lastSeenProgress_, 5.0 * (1.0 - static_cast<double> (lastSeenProgress_)), hasReport_);
             updateTimerState();
         }
         else
         {
-            VoiceAnalysisReport finalized;
-            if (analyzer.pollAndFinalizeIfComplete (finalized))
-            {
-                applyAnalysisReport (finalized);
-            }
-            else
-            {
-                const auto latest = analyzer.getLatestReport();
-                if (latest.valid)
-                    applyAnalysisReport (latest);
-            }
+            const auto latest = analyzer.getLatestReport();
+            if (latest.valid)
+                applyAnalysisReport (latest);
         }
     }
 
@@ -1072,49 +1199,84 @@ void AiTuningContentComponent::timerCallback()
     if (capturing_)
     {
         auto& analyzer = engine_.getVoiceAnalyzer();
-        VoiceAnalysisReport report;
-        if (analyzer.pollAndFinalizeIfComplete (report))
+
+        if (dialogInitiatedCapture_)
         {
-            capturing_ = false;
-            startCaptureButton_.setButtonText (u8 ("🎙 开始 5 秒试音"));
-            applyAnalysisReport (report);
-        }
-        else if (! analyzer.isCapturing() && ! analyzer.hasPendingFinalize())
-        {
-            capturing_ = false;
-            startCaptureButton_.setButtonText (u8 ("🎙 开始 5 秒试音"));
-            const auto latest = analyzer.getLatestReport();
-            if (latest.valid)
-                applyAnalysisReport (latest);
+            VoiceAnalysisReport report;
+            if (analyzer.pollAndFinalizeIfComplete (report))
+            {
+                capturing_ = false;
+                dialogInitiatedCapture_ = false;
+                startCaptureButton_.setEnabled (true);
+                startCaptureButton_.setButtonText (u8 ("🎙 开始 5 秒试音"));
+                applyAnalysisReport (report);
+            }
+            else if (! analyzer.isCapturing() && ! analyzer.hasPendingFinalize())
+            {
+                capturing_ = false;
+                dialogInitiatedCapture_ = false;
+                startCaptureButton_.setEnabled (true);
+                startCaptureButton_.setButtonText (u8 ("🎙 开始 5 秒试音"));
+                const auto latest = analyzer.getLatestReport();
+                if (latest.valid)
+                    applyAnalysisReport (latest);
+                else
+                    captureProgressBar_->setState (false, 0.0f, 0.0, hasReport_);
+            }
             else
-                captureProgressBar_->setState (false, 0.0f, 0.0, hasReport_);
+            {
+                const float prog = analyzer.getCaptureProgress();
+                if (prog > lastSeenProgress_ + 0.001f)
+                {
+                    lastSeenProgress_ = prog;
+                    lastProgressAdvanceMs_ = nowMs;
+                }
+
+                if ((prog <= 0.001f && (nowMs - captureStartMs_) > 2500.0)
+                    || ((nowMs - captureStartMs_) > 8500.0)
+                    || (prog > 0.001f && (nowMs - lastProgressAdvanceMs_) > 3000.0))
+                {
+                    analyzer.cancelCapture();
+                    capturing_ = false;
+                    dialogInitiatedCapture_ = false;
+                    startCaptureButton_.setEnabled (true);
+                    startCaptureButton_.setButtonText (u8 ("🎙 开始 5 秒试音"));
+                    captureProgressBar_->setState (false, 0.0f, 0.0, hasReport_);
+                    diagnosisSummaryLabel_.setText (
+                        u8 ("未收到麦克风音频流：请点击主界面右上角「⚙ 设置」检查音频输入设备与系统麦克风权限。"),
+                        juce::dontSendNotification);
+                    diagnosisSummaryLabel_.setColour (juce::Label::textColourId, theme::kWarningAmber);
+                }
+                else
+                {
+                    const double remaining = std::max (0.0, 5.0 * (1.0 - static_cast<double> (prog)));
+                    captureProgressBar_->setState (true, prog, remaining, hasReport_);
+                }
+            }
         }
         else
         {
-            const float prog = analyzer.getCaptureProgress();
-            if (prog > lastSeenProgress_ + 0.001f)
+            // Observing external CLI/MCP capture: never call pollAndFinalizeIfComplete() or cancelCapture().
+            if (analyzer.isCapturing())
             {
-                lastSeenProgress_ = prog;
-                lastProgressAdvanceMs_ = nowMs;
+                const float prog = analyzer.getCaptureProgress();
+                const double remaining = std::max (0.0, 5.0 * (1.0 - static_cast<double> (prog)));
+                captureProgressBar_->setState (true, prog, remaining, hasReport_);
             }
-
-            if ((prog <= 0.001f && (nowMs - captureStartMs_) > 2500.0)
-                || ((nowMs - captureStartMs_) > 8500.0)
-                || (prog > 0.001f && (nowMs - lastProgressAdvanceMs_) > 3000.0))
+            else if (analyzer.hasPendingFinalize())
             {
-                analyzer.cancelCapture();
-                capturing_ = false;
-                startCaptureButton_.setButtonText (u8 ("🎙 开始 5 秒试音"));
-                captureProgressBar_->setState (false, 0.0f, 0.0, hasReport_);
-                diagnosisSummaryLabel_.setText (
-                    u8 ("未收到麦克风音频流：请点击主界面右上角「⚙ 设置」检查音频输入设备与系统麦克风权限。"),
-                    juce::dontSendNotification);
-                diagnosisSummaryLabel_.setColour (juce::Label::textColourId, theme::kWarningAmber);
+                captureProgressBar_->setState (true, 1.0f, 0.0, hasReport_);
             }
             else
             {
-                const double remaining = std::max (0.0, 5.0 * (1.0 - static_cast<double> (prog)));
-                captureProgressBar_->setState (true, prog, remaining, hasReport_);
+                capturing_ = false;
+                startCaptureButton_.setEnabled (true);
+                startCaptureButton_.setButtonText (u8 ("🎙 开始 5 秒试音"));
+                const auto latest = analyzer.getLatestReport();
+                if (latest.valid)
+                    applyAnalysisReport (latest);
+                else
+                    captureProgressBar_->setState (false, 0.0f, 0.0, hasReport_);
             }
         }
     }
@@ -1122,7 +1284,7 @@ void AiTuningContentComponent::timerCallback()
     if (isAgentRunning_ && localAgentTab_ != nullptr)
     {
         const double elapsedSec = std::max (0.0, (nowMs - agentStartMs_) * 0.001);
-        if (elapsedSec > 90.0)
+        if (elapsedSec > 92.0)
         {
             cancelAgentRun();
             localAgentTab_->setAgentRunningState (
@@ -1148,13 +1310,28 @@ void AiTuningContentComponent::handleStartOrCancelCapture()
 
     if (capturing_)
     {
+        if (! dialogInitiatedCapture_)
+            return;
+
         analyzer.cancelCapture();
         capturing_ = false;
+        dialogInitiatedCapture_ = false;
+        startCaptureButton_.setEnabled (true);
         startCaptureButton_.setButtonText (u8 ("🎙 开始 5 秒试音"));
         captureProgressBar_->setState (false, 0.0f, 0.0, hasReport_);
         diagnosisSummaryLabel_.setText (u8 ("已取消本次 5 秒试音。"), juce::dontSendNotification);
         diagnosisSummaryLabel_.setColour (juce::Label::textColourId, theme::kTextSecondary);
         updateTimerState();
+        return;
+    }
+
+    if (analyzer.isCapturing() || analyzer.hasPendingFinalize())
+    {
+        diagnosisSummaryLabel_.setText (
+            u8 ("当前已有外部 CLI / MCP 试音正在进行中，请等待其完成。"),
+            juce::dontSendNotification);
+        diagnosisSummaryLabel_.setColour (juce::Label::textColourId, theme::kWarningAmber);
+        syncFromSession (false);
         return;
     }
 
@@ -1166,9 +1343,11 @@ void AiTuningContentComponent::handleStartOrCancelCapture()
     }
 
     capturing_ = true;
+    dialogInitiatedCapture_ = true;
     captureStartMs_ = juce::Time::getMillisecondCounterHiRes();
     lastProgressAdvanceMs_ = captureStartMs_;
     lastSeenProgress_ = 0.0f;
+    startCaptureButton_.setEnabled (true);
     startCaptureButton_.setButtonText (u8 ("⏹ 取消试音"));
     captureProgressBar_->setState (true, 0.0f, 5.0, hasReport_);
     diagnosisSummaryLabel_.setText (u8 ("请保持正常说话或清唱 5 秒（正在采集未经效果器处理的麦克风干声）..."),
@@ -1376,12 +1555,20 @@ void AiTuningContentComponent::handleInstallSkill()
     }
     if (! errors.isEmpty())
     {
-        report << u8 ("\n⚠ 部分目录安装遇到错误：\n") << errors.joinIntoString ("\n");
+        report << (installed.isEmpty() ? u8 ("✗ 安装 Skill 失败：\n") : u8 ("\n⚠ 部分目录安装遇到错误：\n"))
+               << errors.joinIntoString ("\n");
     }
 
     localAgentTab_->setLogText (report.trim());
     if (onStatusMessage_)
-        onStatusMessage_ (u8 ("已安装 VoxRack 调音师 Skill"), ! errors.isEmpty());
+    {
+        if (installed.isEmpty())
+            onStatusMessage_ (u8 ("安装 VoxRack 调音师 Skill 失败"), true);
+        else if (! errors.isEmpty())
+            onStatusMessage_ (u8 ("部分目录安装 VoxRack Skill 失败"), true);
+        else
+            onStatusMessage_ (u8 ("已安装 VoxRack 调音师 Skill"), false);
+    }
 }
 
 void AiTuningContentComponent::handleCopyWakeCommand()
@@ -1452,8 +1639,6 @@ void AiTuningContentComponent::handleRunOrCancelLocalAgent()
                               .getChildFile ("voxrack_codex_reply_" + juce::Uuid().toString() + ".txt");
     }
 
-    const juce::StringArray cmdArgs = buildLocalAgentCommandArgs (agent, prompt, codexOutputFile);
-
     cancelAgentRun();
 
     isAgentRunning_ = true;
@@ -1467,7 +1652,7 @@ void AiTuningContentComponent::handleRunOrCancelLocalAgent()
     localAgentTab_->setLogText (u8 ("正在后台执行 ") + agent.displayName + u8 (" 生成调音方案，请稍候（界面保持响应，可随时取消）..."));
 
     auto uiTarget = std::make_shared<juce::Component::SafePointer<AiTuningContentComponent>> (this);
-    agentWorker_ = std::make_unique<AgentWorkerThread> (std::move (uiTarget), reqId, cmdArgs, codexOutputFile);
+    agentWorker_ = std::make_unique<AgentWorkerThread> (std::move (uiTarget), reqId, agent, prompt, codexOutputFile);
     agentWorker_->startThread();
     updateTimerState();
 }
@@ -1498,13 +1683,23 @@ void AiTuningContentComponent::onAgentWorkerFinished (uint64_t requestId,
     if (localAgentTab_ == nullptr)
         return;
 
-    if (! ok && startError.isNotEmpty() && rawOutput.trim().isEmpty())
+    if (! ok)
     {
         localAgentTab_->setAgentRunningState (
             false, ! detectedAgents_.empty(),
             u8 ("本机 Agent 执行失败"),
             theme::kRecordCrimson);
-        localAgentTab_->setLogText (startError);
+
+        juce::String diag = startError.isNotEmpty()
+                                ? startError
+                                : u8 ("本机 Agent 未能成功完成调音。");
+        const juce::String snippet = rawOutput.trim().substring (0, 800);
+        if (snippet.isNotEmpty() && ! diag.contains (snippet.substring (0, std::min (64, snippet.length()))))
+            diag << u8 ("\n\nAgent 输出片段：\n") << snippet;
+
+        localAgentTab_->setLogText (diag);
+        if (onStatusMessage_)
+            onStatusMessage_ (u8 ("本机 Agent 调用失败"), true);
         return;
     }
 
@@ -1532,6 +1727,35 @@ void AiTuningContentComponent::onAgentWorkerFinished (uint64_t requestId,
 
 bool AiTuningContentComponent::applyPatchTextAndSync (const juce::String& rawText, bool fromLocalAgent)
 {
+    juce::var extractedObj;
+    juce::String extractError;
+    if (! VocalPatchProtocol::extractJsonObjectFromText (rawText, extractedObj, extractError))
+    {
+        if (! fromLocalAgent && doubaoTab_ != nullptr)
+        {
+            doubaoTab_->setSummaryMessage (
+                u8 ("未能应用调音补丁：") + extractError,
+                theme::kRecordCrimson);
+        }
+        if (onStatusMessage_)
+            onStatusMessage_ (u8 ("AI 调音补丁解析失败: ") + extractError, true);
+        return false;
+    }
+
+    if (! hasKnownVoxRackPatchKey (extractedObj.getDynamicObject()))
+    {
+        const juce::String missingKeysErr = u8 ("JSON 中未包含有效的 VoxRack 调音参数字段（如 vocal / mixer / reverb / delay / ducker）。");
+        if (! fromLocalAgent && doubaoTab_ != nullptr)
+        {
+            doubaoTab_->setSummaryMessage (
+                u8 ("未能应用调音补丁：") + missingKeysErr,
+                theme::kRecordCrimson);
+        }
+        if (onStatusMessage_)
+            onStatusMessage_ (u8 ("AI 调音补丁解析失败: ") + missingKeysErr, true);
+        return false;
+    }
+
     PatchApplyOutcome outcome;
     const bool ok = tuningSession_.applyTextPatch (engine_, rawText, outcome);
 

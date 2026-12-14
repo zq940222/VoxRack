@@ -102,6 +102,7 @@ private:
     juce::Label diagnosisSummaryLabel_;
 
     bool capturing_ = false;
+    bool dialogInitiatedCapture_ = false;
     double captureStartMs_ = 0.0;
     double lastProgressAdvanceMs_ = 0.0;
     float lastSeenProgress_ = 0.0f;
