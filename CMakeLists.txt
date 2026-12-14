@@ -64,6 +64,8 @@ add_library(VoxRackCore STATIC
     src/hosting/PluginRack.cpp
     src/state/SceneManager.h
     src/state/SceneManager.cpp
+    src/update/SemVer.h
+    src/update/SemVer.cpp
 )
 
 target_include_directories(VoxRackCore
@@ -73,6 +75,7 @@ target_include_directories(VoxRackCore
 
 target_compile_definitions(VoxRackCore
     PUBLIC
+        VOXRACK_VERSION_STRING="${PROJECT_VERSION}"
         JUCE_PLUGINHOST_VST3=1
         JUCE_WASAPI=1
         JUCE_WEB_BROWSER=0
@@ -109,6 +112,7 @@ target_link_libraries(VoxRackCore
         juce::juce_dsp
         juce::juce_data_structures
         juce::juce_events
+        juce::juce_cryptography
     PRIVATE
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags
@@ -221,6 +225,7 @@ target_sources(VoxRackTests
         tests/VocalPatchProtocolTests.cpp
         tests/LocalControlServerTests.cpp
         tests/CliAndMcpTests.cpp
+        tests/UpdaterTests.cpp
 )
 
 target_link_libraries(VoxRackTests

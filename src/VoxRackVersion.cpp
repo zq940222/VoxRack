@@ -1,10 +1,14 @@
 #include "VoxRackVersion.h"
 
+#ifndef VOXRACK_VERSION_STRING
+#define VOXRACK_VERSION_STRING "0.1.0"
+#endif
+
 namespace voxrack {
 
 const char* getAppVersion() noexcept
 {
-    return "0.1.0";
+    return VOXRACK_VERSION_STRING;
 }
 
 } // namespace voxrack
