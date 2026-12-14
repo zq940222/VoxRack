@@ -6,6 +6,14 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
+#include <string>
+
+#if ! JUCE_WINDOWS
+ #include <cerrno>
+ #include <fcntl.h>
+ #include <unistd.h>
+#endif
 
 namespace voxrack {
 
@@ -172,129 +180,251 @@ bool hasKnownVoxRackPatchKey (const juce::DynamicObject* obj) noexcept
     return false;
 }
 
+bool createPrivateEmptyFile (const juce::File& file)
+{
+    if (file == juce::File())
+        return false;
+
+   #if ! JUCE_WINDOWS
+    const int fd = ::open (file.getFullPathName().toRawUTF8(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0)
+        return false;
+    ::close (fd);
+    return true;
+   #else
+    return file.replaceWithData (nullptr, 0);
+   #endif
+}
+
+bool writePrivateUtf8TempFile (const juce::File& file, const juce::String& content)
+{
+    if (file == juce::File())
+        return false;
+
+   #if ! JUCE_WINDOWS
+    const int fd = ::open (file.getFullPathName().toRawUTF8(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0)
+        return false;
+
+    const std::string utf8 = content.toStdString();
+    size_t offset = 0;
+    while (offset < utf8.size())
+    {
+        const ssize_t written = ::write (fd, utf8.data() + offset, utf8.size() - offset);
+        if (written < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            ::close (fd);
+            return false;
+        }
+        offset += static_cast<size_t> (written);
+    }
+
+    return ::close (fd) == 0;
+   #else
+    return file.replaceWithText (content, false, false, "\n");
+   #endif
+}
+
+juce::String readFileHeadUtf8 (const juce::File& file, size_t maxBytes)
+{
+    if (file == juce::File() || ! file.existsAsFile() || maxBytes == 0)
+        return {};
+
+    juce::FileInputStream stream (file);
+    if (! stream.openedOk())
+        return {};
+
+    std::string bytes;
+    bytes.reserve (std::min<size_t> (maxBytes, 16384u));
+    char buf[4096];
+
+    while (bytes.size() < maxBytes)
+    {
+        const int toRead = static_cast<int> (std::min<size_t> (sizeof (buf), maxBytes - bytes.size()));
+        const int n = stream.read (buf, toRead);
+        if (n <= 0)
+            break;
+        bytes.append (buf, static_cast<size_t> (n));
+    }
+
+    size_t startOffset = 0;
+    if (bytes.size() >= 3
+        && static_cast<unsigned char> (bytes[0]) == 0xEFu
+        && static_cast<unsigned char> (bytes[1]) == 0xBBu
+        && static_cast<unsigned char> (bytes[2]) == 0xBFu)
+    {
+        startOffset = 3;
+    }
+
+    // Trim any incomplete trailing UTF-8 multibyte sequence if truncated at maxBytes
+    if (bytes.size() == maxBytes && bytes.size() > startOffset)
+    {
+        size_t len = bytes.size();
+        size_t cont = 0;
+        while (len > startOffset && cont < 4 && (static_cast<unsigned char> (bytes[len - 1]) & 0xC0u) == 0x80u)
+        {
+            --len;
+            ++cont;
+        }
+        if (len > startOffset)
+        {
+            const unsigned char lead = static_cast<unsigned char> (bytes[len - 1]);
+            size_t expectedLen = 1;
+            if ((lead & 0xE0u) == 0xC0u)      expectedLen = 2;
+            else if ((lead & 0xF0u) == 0xE0u) expectedLen = 3;
+            else if ((lead & 0xF8u) == 0xF0u) expectedLen = 4;
+
+            if (expectedLen > 1 && (bytes.size() - (len - 1)) < expectedLen)
+                bytes.resize (len - 1);
+        }
+    }
+
+    if (bytes.size() <= startOffset)
+        return {};
+
+    return juce::String::fromUTF8 (bytes.data() + startOffset,
+                                   static_cast<int> (bytes.size() - startOffset));
+}
+
 #if JUCE_WINDOWS
 juce::String escapePowerShellSingleQuoted (const juce::String& text)
 {
     return "'" + text.replace ("'", "''") + "'";
 }
+
+juce::String encodePowerShellUtf16Base64 (const juce::String& script)
+{
+    juce::MemoryOutputStream utf16Stream;
+    const auto utf16 = script.toUTF16();
+    const auto* ptr = utf16.getAddress();
+    while (ptr != nullptr && *ptr != 0)
+    {
+        const uint16_t unit = static_cast<uint16_t> (*ptr);
+        utf16Stream.writeByte (static_cast<char> (unit & 0xffu));
+        utf16Stream.writeByte (static_cast<char> ((unit >> 8) & 0xffu));
+        ++ptr;
+    }
+    return juce::Base64::toBase64 (utf16Stream.getData(), utf16Stream.getDataSize());
+}
 #endif
+
+struct LocalAgentExecutionPlan
+{
+    juce::StringArray args;
+    juce::File promptFile;
+    juce::File stdoutFile;
+    juce::File replyFile;
+};
 
 bool buildLocalAgentExecutionPlan (const AiTuningContentComponent::DetectedAgentCli& agent,
                                    const juce::String& prompt,
                                    const juce::File& codexOutputFile,
-                                   juce::StringArray& outArgs,
+                                   LocalAgentExecutionPlan& outPlan,
                                    std::vector<juce::File>& outTempFiles,
                                    juce::String& outError)
 {
-    outArgs.clear();
+    outPlan = LocalAgentExecutionPlan {};
     outError.clear();
 
-    if (codexOutputFile != juce::File())
-        outTempFiles.push_back (codexOutputFile);
+    const juce::File tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory);
+    const juce::String uniqueTag = juce::Uuid().toString();
+
+    outPlan.promptFile = tempDir.getChildFile ("voxrack_prompt_" + uniqueTag + ".txt");
+    outPlan.stdoutFile = tempDir.getChildFile ("voxrack_agent_out_" + uniqueTag + ".txt");
+    outPlan.replyFile = codexOutputFile;
+
+    outTempFiles.push_back (outPlan.promptFile);
+    outTempFiles.push_back (outPlan.stdoutFile);
+    if (outPlan.replyFile != juce::File())
+        outTempFiles.push_back (outPlan.replyFile);
+
+    if (! writePrivateUtf8TempFile (outPlan.promptFile, prompt)
+        || ! createPrivateEmptyFile (outPlan.stdoutFile)
+        || (outPlan.replyFile != juce::File() && ! createPrivateEmptyFile (outPlan.replyFile)))
+    {
+        outError = u8 ("无法创建临时文件以安全调用本机 Agent CLI。");
+        return false;
+    }
 
    #if JUCE_WINDOWS
-    const juce::String ext = agent.executable.getFileExtension().toLowerCase();
-    const bool isBatch = (ext == ".cmd" || ext == ".bat");
-    if (isBatch)
+    // Use UTF-16LE -EncodedCommand + stdin file pipe so neither CreateProcess, PowerShell,
+    // nor cmd.exe (.cmd wrappers) ever parses prompt text or non-ASCII paths as shell syntax.
+    juce::String psScript;
+    psScript << "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
+             << "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
+             << "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
+             << "$PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'\n";
+    if (agent.augmentedPath.isNotEmpty())
+        psScript << "$env:PATH = " << escapePowerShellSingleQuoted (agent.augmentedPath) << " + ';' + $env:PATH\n";
+
+    psScript << "$prompt = Get-Content -LiteralPath "
+             << escapePowerShellSingleQuoted (outPlan.promptFile.getFullPathName())
+             << " -Raw -Encoding UTF8\n"
+             << "$cli = " << escapePowerShellSingleQuoted (agent.executable.getFullPathName()) << "\n"
+             << "$out = " << escapePowerShellSingleQuoted (outPlan.stdoutFile.getFullPathName()) << "\n";
+
+    if (agent.kind == AiTuningContentComponent::LocalAgentKind::Codex)
     {
-        const juce::File tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory);
-        const juce::String uniqueTag = juce::Uuid().toString();
-        const juce::File promptFile = tempDir.getChildFile ("voxrack_agent_prompt_" + uniqueTag + ".txt");
-        const juce::File scriptFile = tempDir.getChildFile ("voxrack_agent_run_" + uniqueTag + ".ps1");
-
-        outTempFiles.push_back (promptFile);
-        outTempFiles.push_back (scriptFile);
-
-        if (! promptFile.replaceWithText (prompt, false, false, "\n"))
+        if (outPlan.replyFile != juce::File())
         {
-            outError = u8 ("无法创建临时提示词文件以调用本机 Agent CLI。");
-            return false;
-        }
-
-        // Load prompt from UTF-8 file in PowerShell so cmd.exe / shell never sees prompt metacharacters
-        juce::String psScript;
-        psScript << "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
-                 << "$OutputEncoding = [Console]::OutputEncoding\n"
-                 << "$rawPrompt = Get-Content -LiteralPath " << escapePowerShellSingleQuoted (promptFile.getFullPathName()) << " -Raw -Encoding UTF8\n"
-                 << "$promptText = $rawPrompt -replace \"[\\r\\n]+\", \" \"\n"
-                 << "$cliPath = " << escapePowerShellSingleQuoted (agent.executable.getFullPathName()) << "\n";
-
-        if (agent.kind == AiTuningContentComponent::LocalAgentKind::Codex)
-        {
-            if (codexOutputFile != juce::File())
-            {
-                psScript << "$outFile = " << escapePowerShellSingleQuoted (codexOutputFile.getFullPathName()) << "\n"
-                         << "& $cliPath exec --skip-git-repo-check --color never -o $outFile $promptText\n";
-            }
-            else
-            {
-                psScript << "& $cliPath exec --skip-git-repo-check --color never $promptText\n";
-            }
+            psScript << "$reply = " << escapePowerShellSingleQuoted (outPlan.replyFile.getFullPathName()) << "\n"
+                     << "$prompt | & $cli exec --skip-git-repo-check --color never -o $reply - *> $out\n";
         }
         else
         {
-            psScript << "& $cliPath -p $promptText\n";
+            psScript << "$prompt | & $cli exec --skip-git-repo-check --color never - *> $out\n";
         }
-        psScript << "exit $LASTEXITCODE\n";
-
-        if (! scriptFile.replaceWithText (psScript, false, false, "\n"))
-        {
-            outError = u8 ("无法创建临时 PowerShell 启动脚本以调用本机 Agent CLI。");
-            return false;
-        }
-
-        outArgs.add ("powershell.exe");
-        outArgs.add ("-NoProfile");
-        outArgs.add ("-NonInteractive");
-        outArgs.add ("-ExecutionPolicy");
-        outArgs.add ("Bypass");
-        outArgs.add ("-File");
-        outArgs.add (scriptFile.getFullPathName());
-        return true;
-    }
-
-    const juce::String flatPrompt = prompt.replace ("\r\n", " ").replace ("\n", " ").replace ("\r", " ");
-    outArgs.add (agent.executable.getFullPathName());
-    if (agent.kind == AiTuningContentComponent::LocalAgentKind::Codex)
-    {
-        outArgs.add ("exec");
-        outArgs.add ("--skip-git-repo-check");
-        outArgs.add ("--color");
-        outArgs.add ("never");
-        if (codexOutputFile != juce::File())
-        {
-            outArgs.add ("-o");
-            outArgs.add (codexOutputFile.getFullPathName());
-        }
-        outArgs.add (flatPrompt);
     }
     else
     {
-        outArgs.add ("-p");
-        outArgs.add (flatPrompt);
+        psScript << "$prompt | & $cli -p --output-format text *> $out\n";
     }
+    psScript << "exit $LASTEXITCODE\n";
+
+    outPlan.args.add ("powershell.exe");
+    outPlan.args.add ("-NoProfile");
+    outPlan.args.add ("-NonInteractive");
+    outPlan.args.add ("-ExecutionPolicy");
+    outPlan.args.add ("Bypass");
+    outPlan.args.add ("-EncodedCommand");
+    outPlan.args.add (encodePowerShellUtf16Base64 (psScript));
     return true;
    #else
-    outArgs.add ("/usr/bin/env");
-    outArgs.add ("PATH=" + agent.augmentedPath);
-    outArgs.add (agent.executable.getFullPathName());
+    outPlan.args.add ("/bin/sh");
+    outPlan.args.add ("-c");
+
     if (agent.kind == AiTuningContentComponent::LocalAgentKind::Codex)
     {
-        outArgs.add ("exec");
-        outArgs.add ("--skip-git-repo-check");
-        outArgs.add ("--color");
-        outArgs.add ("never");
-        if (codexOutputFile != juce::File())
+        if (outPlan.replyFile != juce::File())
         {
-            outArgs.add ("-o");
-            outArgs.add (codexOutputFile.getFullPathName());
+            outPlan.args.add ("PATH=\"$5\"; export PATH; exec \"$1\" exec --skip-git-repo-check --color never -o \"$4\" - < \"$2\" > \"$3\" 2>&1");
+            outPlan.args.add ("_");
+            outPlan.args.add (agent.executable.getFullPathName());
+            outPlan.args.add (outPlan.promptFile.getFullPathName());
+            outPlan.args.add (outPlan.stdoutFile.getFullPathName());
+            outPlan.args.add (outPlan.replyFile.getFullPathName());
+            outPlan.args.add (agent.augmentedPath);
         }
-        outArgs.add (prompt);
+        else
+        {
+            outPlan.args.add ("PATH=\"$4\"; export PATH; exec \"$1\" exec --skip-git-repo-check --color never - < \"$2\" > \"$3\" 2>&1");
+            outPlan.args.add ("_");
+            outPlan.args.add (agent.executable.getFullPathName());
+            outPlan.args.add (outPlan.promptFile.getFullPathName());
+            outPlan.args.add (outPlan.stdoutFile.getFullPathName());
+            outPlan.args.add (agent.augmentedPath);
+        }
     }
     else
     {
-        outArgs.add ("-p");
-        outArgs.add (prompt);
+        outPlan.args.add ("PATH=\"$4\"; export PATH; exec \"$1\" -p --output-format text < \"$2\" > \"$3\" 2>&1");
+        outPlan.args.add ("_");
+        outPlan.args.add (agent.executable.getFullPathName());
+        outPlan.args.add (outPlan.promptFile.getFullPathName());
+        outPlan.args.add (outPlan.stdoutFile.getFullPathName());
+        outPlan.args.add (agent.augmentedPath);
     }
     return true;
    #endif
@@ -866,10 +996,10 @@ public:
         if (cancelled_.load (std::memory_order_acquire) || threadShouldExit())
             return;
 
-        juce::StringArray commandArgs;
+        LocalAgentExecutionPlan plan;
         juce::String planError;
         if (! buildLocalAgentExecutionPlan (agent_, prompt_, codexOutputFile_,
-                                            commandArgs, tempCleanup.files, planError))
+                                            plan, tempCleanup.files, planError))
         {
             dispatchResult (false, -1, {}, planError);
             return;
@@ -878,8 +1008,10 @@ public:
         if (cancelled_.load (std::memory_order_acquire) || threadShouldExit())
             return;
 
+        // Zero pipes opened (streamFlags = 0) so output never deadlocks on pipe buffer
+        // or hangs wait/cancel on grandchild inherited FDs.
         juce::ChildProcess localProcess;
-        if (! localProcess.start (commandArgs, juce::ChildProcess::wantStdOut | juce::ChildProcess::wantStdErr))
+        if (! localProcess.start (plan.args, 0))
         {
             dispatchResult (false, -1, {}, u8 ("无法启动本机 Agent CLI 进程，请检查可执行权限与 PATH。"));
             return;
@@ -887,8 +1019,6 @@ public:
 
         const double startMs = juce::Time::getMillisecondCounterHiRes();
 
-        // Poll process liveness every 25 ms on the worker thread itself so localProcess
-        // is never accessed concurrently from another thread and cancellation is immediate.
         while (localProcess.isRunning())
         {
             if (cancelled_.load (std::memory_order_acquire) || threadShouldExit())
@@ -911,31 +1041,12 @@ public:
             return;
 
         const int exitCode = static_cast<int> (localProcess.getExitCode());
-
-        // Drain stdout/stderr incrementally up to 256 KB once the child process has exited
-        juce::MemoryOutputStream outputStream;
-        char chunk[4096];
-        while (! cancelled_.load (std::memory_order_acquire)
-               && ! threadShouldExit()
-               && outputStream.getDataSize() < kMaxOutputBytes)
-        {
-            const int toRead = static_cast<int> (std::min<size_t> (
-                sizeof (chunk), kMaxOutputBytes - outputStream.getDataSize()));
-            const int bytesRead = localProcess.readProcessOutput (chunk, toRead);
-            if (bytesRead <= 0)
-                break;
-            outputStream.write (chunk, static_cast<size_t> (bytesRead));
-        }
-
-        if (cancelled_.load (std::memory_order_acquire) || threadShouldExit())
-            return;
-
-        const juce::String rawStreamOutput = outputStream.toString();
+        const juce::String rawStreamOutput = readFileHeadUtf8 (plan.stdoutFile, kMaxOutputBytes);
 
         juce::String finalOutput = rawStreamOutput;
-        if (codexOutputFile_ != juce::File() && codexOutputFile_.existsAsFile())
+        if (plan.replyFile != juce::File() && plan.replyFile.existsAsFile())
         {
-            const juce::String fileText = codexOutputFile_.loadFileAsString().trim();
+            const juce::String fileText = readFileHeadUtf8 (plan.replyFile, kMaxOutputBytes).trim();
             if (fileText.isNotEmpty())
                 finalOutput = fileText;
         }
