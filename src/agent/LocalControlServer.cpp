@@ -911,7 +911,11 @@ void LocalControlServer::handleGetStatus (juce::StreamingSocket& client)
 
 void LocalControlServer::handleGetState (juce::StreamingSocket& client)
 {
-    const auto snapshot = VocalPatchProtocol::captureFromEngine (engine_);
+    EngineStateSnapshot snapshot {};
+    {
+        const juce::ScopedLock lock (controlMutex_);
+        snapshot = VocalPatchProtocol::captureFromEngine (engine_);
+    }
     writeHttpResponse (client, 200, "OK", VocalPatchProtocol::snapshotToVar (snapshot));
 }
 
@@ -1042,14 +1046,34 @@ void LocalControlServer::handlePostPatch (juce::StreamingSocket& client,
         {
             if (const auto* obj = parsedEnvelope.getDynamicObject())
             {
-                if (obj->hasProperty ("patchText") && obj->getProperty ("patchText").isString())
+                if (obj->hasProperty ("patchText"))
+                {
+                    if (! obj->getProperty ("patchText").isString())
+                    {
+                        writeHttpError (client, 400, "Bad Request", "Field 'patchText' must be a JSON/Markdown string.");
+                        return;
+                    }
                     rawPatchText = obj->getProperty ("patchText").toString();
+                }
             }
         }
     }
 
     PatchApplyOutcome outcome;
-    if (! tuningSession_.applyTextPatch (engine_, rawPatchText, outcome) || ! outcome.ok)
+    bool applied = false;
+    bool hasHistory = false;
+    bool showingBefore = false;
+    {
+        const juce::ScopedLock lock (controlMutex_);
+        applied = tuningSession_.applyTextPatch (engine_, rawPatchText, outcome) && outcome.ok;
+        if (applied)
+        {
+            hasHistory = tuningSession_.hasHistory();
+            showingBefore = tuningSession_.isShowingBefore();
+        }
+    }
+
+    if (! applied)
     {
         writeHttpError (client,
                         400,
@@ -1068,8 +1092,8 @@ void LocalControlServer::handlePostPatch (juce::StreamingSocket& client,
     for (const auto& field : outcome.clampedFields)
         clampedArr.add (field);
     resp->setProperty ("clampedFields", juce::var (clampedArr));
-    resp->setProperty ("hasHistory", tuningSession_.hasHistory());
-    resp->setProperty ("showingBefore", tuningSession_.isShowingBefore());
+    resp->setProperty ("hasHistory", hasHistory);
+    resp->setProperty ("showingBefore", showingBefore);
     resp->setProperty ("state", VocalPatchProtocol::snapshotToVar (outcome.appliedState));
 
     writeHttpResponse (client, 200, "OK", juce::var (resp));
@@ -1078,7 +1102,24 @@ void LocalControlServer::handlePostPatch (juce::StreamingSocket& client,
 void LocalControlServer::handlePostToggleAb (juce::StreamingSocket& client,
                                              const std::shared_ptr<CallbackGate>& gate)
 {
-    if (! tuningSession_.toggleAb (engine_))
+    bool toggled = false;
+    bool hasHistory = false;
+    bool showingBefore = false;
+    juce::String lastSummary;
+    EngineStateSnapshot currentState {};
+    {
+        const juce::ScopedLock lock (controlMutex_);
+        toggled = tuningSession_.toggleAb (engine_);
+        if (toggled)
+        {
+            hasHistory = tuningSession_.hasHistory();
+            showingBefore = tuningSession_.isShowingBefore();
+            lastSummary = tuningSession_.getLastSummary();
+            currentState = VocalPatchProtocol::captureFromEngine (engine_);
+        }
+    }
+
+    if (! toggled)
     {
         writeHttpError (client, 409, "Conflict", "No AI tuning history available for A/B comparison.");
         return;
@@ -1086,14 +1127,13 @@ void LocalControlServer::handlePostToggleAb (juce::StreamingSocket& client,
 
     notifyExternalStateMutated (gate);
 
-    const bool showingBefore = tuningSession_.isShowingBefore();
     auto* resp = new juce::DynamicObject();
     resp->setProperty ("ok", true);
-    resp->setProperty ("hasHistory", tuningSession_.hasHistory());
+    resp->setProperty ("hasHistory", hasHistory);
     resp->setProperty ("showingBefore", showingBefore);
     resp->setProperty ("mode", juce::String (showingBefore ? "before" : "after"));
-    resp->setProperty ("lastSummary", tuningSession_.getLastSummary());
-    resp->setProperty ("state", VocalPatchProtocol::snapshotToVar (VocalPatchProtocol::captureFromEngine (engine_)));
+    resp->setProperty ("lastSummary", lastSummary);
+    resp->setProperty ("state", VocalPatchProtocol::snapshotToVar (currentState));
 
     writeHttpResponse (client, 200, "OK", juce::var (resp));
 }
@@ -1101,7 +1141,22 @@ void LocalControlServer::handlePostToggleAb (juce::StreamingSocket& client,
 void LocalControlServer::handlePostUndo (juce::StreamingSocket& client,
                                          const std::shared_ptr<CallbackGate>& gate)
 {
-    if (! tuningSession_.undoToBefore (engine_))
+    bool undone = false;
+    bool hasHistory = false;
+    bool showingBefore = false;
+    EngineStateSnapshot currentState {};
+    {
+        const juce::ScopedLock lock (controlMutex_);
+        undone = tuningSession_.undoToBefore (engine_);
+        if (undone)
+        {
+            hasHistory = tuningSession_.hasHistory();
+            showingBefore = tuningSession_.isShowingBefore();
+            currentState = VocalPatchProtocol::captureFromEngine (engine_);
+        }
+    }
+
+    if (! undone)
     {
         writeHttpError (client, 409, "Conflict", "No AI tuning history available to undo.");
         return;
@@ -1111,9 +1166,9 @@ void LocalControlServer::handlePostUndo (juce::StreamingSocket& client,
 
     auto* resp = new juce::DynamicObject();
     resp->setProperty ("ok", true);
-    resp->setProperty ("hasHistory", tuningSession_.hasHistory());
-    resp->setProperty ("showingBefore", tuningSession_.isShowingBefore());
-    resp->setProperty ("state", VocalPatchProtocol::snapshotToVar (VocalPatchProtocol::captureFromEngine (engine_)));
+    resp->setProperty ("hasHistory", hasHistory);
+    resp->setProperty ("showingBefore", showingBefore);
+    resp->setProperty ("state", VocalPatchProtocol::snapshotToVar (currentState));
 
     writeHttpResponse (client, 200, "OK", juce::var (resp));
 }

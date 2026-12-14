@@ -107,6 +107,7 @@ public:
         testCompositeSignalDetectsMudAndHarshSibilance();
         testClippedPeaksDetected();
         testAnalyzeAudioFileAndMissingFileHandling();
+        testAnalyzeAudioFileSampleRateUpperBound();
         testEngineDryTapCaptureAndMidCaptureReprepareSafety();
         testConcurrentPushAndLifecycleSafety();
     }
@@ -272,6 +273,47 @@ private:
         juce::String missingErr;
         expect (! voxrack::VoiceAnalyzer::analyzeAudioFile (missingFile, missingReport, missingErr));
         expect (missingErr.isNotEmpty());
+
+        tempDir.deleteRecursively();
+    }
+
+    void testAnalyzeAudioFileSampleRateUpperBound()
+    {
+        beginTest ("analyzeAudioFile accepts 384000 Hz WAV and rejects sampleRate > 384000 Hz cleanly");
+
+        const juce::File tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                       .getChildFile ("voxrack_sr_bound_test_" + juce::Uuid().toString());
+        expect (tempDir.createDirectory().wasOk());
+
+        // 1. Boundary valid sample rate: 384000 Hz (0.05s = 19200 samples)
+        {
+            const std::vector<float> validSamples (19200, 0.1f);
+            const juce::File boundaryWav = tempDir.getChildFile ("sr_384k.wav");
+            expect (writeStereo24BitWav (boundaryWav, validSamples, 384000.0));
+
+            voxrack::VoiceAnalysisReport okReport;
+            juce::String okErr;
+            expect (voxrack::VoiceAnalyzer::analyzeAudioFile (boundaryWav, okReport, okErr),
+                    "384000 Hz WAV should succeed: " + okErr);
+            expect (okErr.isEmpty());
+            expect (okReport.valid);
+            expectWithinAbsoluteError (okReport.sampleRate, 384000.0, 1.0e-3);
+        }
+
+        // 2. Out-of-bounds sample rate: 384001 Hz and 768000 Hz must be rejected
+        for (double excessiveSr : { 384001.0, 768000.0 })
+        {
+            const std::vector<float> samples (4096, 0.1f);
+            const juce::File excessiveWav = tempDir.getChildFile ("sr_" + juce::String (static_cast<int> (excessiveSr)) + ".wav");
+            expect (writeStereo24BitWav (excessiveWav, samples, excessiveSr));
+
+            voxrack::VoiceAnalysisReport rejectedReport;
+            juce::String rejectedErr;
+            expect (! voxrack::VoiceAnalyzer::analyzeAudioFile (excessiveWav, rejectedReport, rejectedErr),
+                    "WAV above 384 kHz must be rejected: " + juce::String (excessiveSr));
+            expect (! rejectedReport.valid);
+            expect (rejectedErr.isNotEmpty(), "Rejected sample rate must populate errorOut");
+        }
 
         tempDir.deleteRecursively();
     }

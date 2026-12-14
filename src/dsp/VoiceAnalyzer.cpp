@@ -602,7 +602,17 @@ bool VoiceAnalyzer::analyzeAudioFile (const juce::File& file,
         return false;
     }
 
-    if (reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0 || reader->numChannels == 0)
+    constexpr double kMaxSupportedSampleRate = 384000.0;
+    if (! std::isfinite (reader->sampleRate)
+        || reader->sampleRate <= 0.0
+        || reader->sampleRate > kMaxSupportedSampleRate)
+    {
+        errorOut = "Unsupported audio sample rate (" + juce::String (reader->sampleRate, 1)
+                   + " Hz; expected <= 384000 Hz): " + file.getFullPathName();
+        return false;
+    }
+
+    if (reader->lengthInSamples <= 0 || reader->numChannels == 0)
     {
         errorOut = "Audio file contains no valid samples: " + file.getFullPathName();
         return false;
@@ -611,8 +621,13 @@ bool VoiceAnalyzer::analyzeAudioFile (const juce::File& file,
     constexpr double kMaxOfflineSeconds = 60.0;
     const juce::int64 maxSamplesToRead = std::max<juce::int64> (
         1,
-        static_cast<juce::int64> ( std::llround (reader->sampleRate * kMaxOfflineSeconds)));
+        static_cast<juce::int64> (std::llround (reader->sampleRate * kMaxOfflineSeconds)));
     const int totalSamples = static_cast<int> (std::min<juce::int64> (reader->lengthInSamples, maxSamplesToRead));
+    if (totalSamples <= 0)
+    {
+        errorOut = "Audio file contains no valid samples: " + file.getFullPathName();
+        return false;
+    }
 
     std::vector<float> monoSamples (static_cast<size_t> (totalSamples), 0.0f);
 

@@ -247,9 +247,12 @@ juce::var McpStdioServer::executeToolCall (const juce::String& toolName,
             const juce::String filePath = argsObj->getProperty ("filePath").toString().trim();
             if (filePath.isNotEmpty())
             {
+                const juce::File targetFile = juce::File::isAbsolutePath (filePath)
+                                                  ? juce::File (filePath)
+                                                  : juce::File::getCurrentWorkingDirectory().getChildFile (filePath);
                 VoiceAnalysisReport report;
                 juce::String analyzeErr;
-                if (! VoiceAnalyzer::analyzeAudioFile (juce::File (filePath), report, analyzeErr))
+                if (! VoiceAnalyzer::analyzeAudioFile (targetFile, report, analyzeErr))
                     return makeToolContentResult (analyzeErr, true);
 
                 return makeToolContentResult (toSingleLineJson (VoiceAnalyzer::reportToVar (report)), false);

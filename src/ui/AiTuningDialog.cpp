@@ -1569,7 +1569,11 @@ juce::String AiTuningContentComponent::buildSuggestedSceneName() const
 
 void AiTuningContentComponent::handleCopyPrompt()
 {
-    const auto snapshot = VocalPatchProtocol::captureFromEngine (engine_);
+    EngineStateSnapshot snapshot {};
+    {
+        const juce::ScopedLock lock (controlServer_.getControlMutex());
+        snapshot = VocalPatchProtocol::captureFromEngine (engine_);
+    }
     const juce::String prompt = VocalPatchProtocol::buildTuningPrompt (
         hasReport_ ? &latestReport_ : nullptr,
         snapshot,
@@ -1737,7 +1741,11 @@ void AiTuningContentComponent::handleRunOrCancelLocalAgent()
                                 static_cast<int> (detectedAgents_.size()) - 1);
     const auto& agent = detectedAgents_[static_cast<size_t> (idx)];
 
-    const auto snapshot = VocalPatchProtocol::captureFromEngine (engine_);
+    EngineStateSnapshot snapshot {};
+    {
+        const juce::ScopedLock lock (controlServer_.getControlMutex());
+        snapshot = VocalPatchProtocol::captureFromEngine (engine_);
+    }
     const juce::String prompt = VocalPatchProtocol::buildTuningPrompt (
         hasReport_ ? &latestReport_ : nullptr,
         snapshot,
@@ -1868,7 +1876,11 @@ bool AiTuningContentComponent::applyPatchTextAndSync (const juce::String& rawTex
     }
 
     PatchApplyOutcome outcome;
-    const bool ok = tuningSession_.applyTextPatch (engine_, rawText, outcome);
+    bool ok = false;
+    {
+        const juce::ScopedLock lock (controlServer_.getControlMutex());
+        ok = tuningSession_.applyTextPatch (engine_, rawText, outcome);
+    }
 
     if (! ok || ! outcome.ok)
     {
@@ -1914,7 +1926,15 @@ bool AiTuningContentComponent::applyPatchTextAndSync (const juce::String& rawTex
 
 void AiTuningContentComponent::handleToggleAb()
 {
-    if (! tuningSession_.toggleAb (engine_))
+    bool toggled = false;
+    bool showingBefore = false;
+    {
+        const juce::ScopedLock lock (controlServer_.getControlMutex());
+        toggled = tuningSession_.toggleAb (engine_);
+        if (toggled)
+            showingBefore = tuningSession_.isShowingBefore();
+    }
+    if (! toggled)
         return;
 
     syncBottomSafetyBar();
@@ -1924,7 +1944,7 @@ void AiTuningContentComponent::handleToggleAb()
 
     if (onStatusMessage_)
     {
-        onStatusMessage_ (tuningSession_.isShowingBefore()
+        onStatusMessage_ (showingBefore
                               ? u8 ("A/B 对比：当前试听调整前原声")
                               : u8 ("A/B 对比：当前试听 AI 调音后音色"),
                           false);
@@ -1933,7 +1953,12 @@ void AiTuningContentComponent::handleToggleAb()
 
 void AiTuningContentComponent::handleUndo()
 {
-    if (! tuningSession_.undoToBefore (engine_))
+    bool undone = false;
+    {
+        const juce::ScopedLock lock (controlServer_.getControlMutex());
+        undone = tuningSession_.undoToBefore (engine_);
+    }
+    if (! undone)
         return;
 
     lastAppliedPatchText_.clear();

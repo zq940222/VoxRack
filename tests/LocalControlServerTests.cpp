@@ -171,6 +171,8 @@ public:
         testClientRoundTripPatchAbUndoScenesAndLiveAnalyze();
         testConcurrentRequestsDoNotBlockDuringInFlightAnalyze();
         testCachedPrimaryDeviceNameAndMessageThreadSceneMarshaling();
+        testNonStringPatchTextRejectedWith400();
+        testControlMutexSerializesGetStatePatchAbAndUndo();
     }
 
 private:
@@ -773,6 +775,182 @@ private:
 
             expect (stopElapsedMs < 1000.0, "stop() on Message Thread must abort pending scene wait without deadlocking");
         }
+    }
+
+    void testNonStringPatchTextRejectedWith400()
+    {
+        beginTest ("POST /v1/patch rejects non-string 'patchText' fields with 400 Bad Request without mutating session history");
+
+        ScopedTempDir tempDir ("voxrack_ipc_bad_patchtext");
+        voxrack::VoxRackEngine engine;
+        voxrack::SceneManager sceneManager;
+        voxrack::AgentTuningSession tuningSession;
+        voxrack::LocalControlServer server (engine, sceneManager, nullptr, tuningSession);
+
+        auto initialVocal = engine.getVocalChainParams();
+        initialVocal.eq.enabled = false;
+        initialVocal.eq.hpfHz = 80.0f;
+        engine.setVocalChainParams (initialVocal);
+
+        expect (server.start (tempDir.dir, 0));
+        const int port = server.getBoundPort();
+        const std::string token = server.getAuthToken().toStdString();
+
+        const std::string invalidBodies[] = {
+            "{\"patchText\":123}",
+            "{\"patchText\":{\"vocal\":{\"eq\":{\"enabled\":true,\"hpfHz\":145.0}}}}",
+            "{\"patchText\":[\"bad\"]}",
+            "{\"patchText\":false}",
+            "{\"patchText\":null}"
+        };
+
+        for (const auto& body : invalidBodies)
+        {
+            const std::string req =
+                "POST /v1/patch HTTP/1.1\r\n"
+                "Host: 127.0.0.1\r\n"
+                "Authorization: Bearer " + token + "\r\n"
+                "Content-Type: application/json\r\n"
+                "Content-Length: " + std::to_string (body.size()) + "\r\n"
+                "Connection: close\r\n\r\n"
+                + body;
+            const auto resp = sendRawHttpRequest (port, req);
+            expectEquals (resp.statusCode, 400);
+            expect (resp.body.contains ("Field 'patchText' must be a JSON/Markdown string."),
+                    "Expected clear 400 error for body " + juce::String (body) + ", got: " + resp.body);
+            expect (! tuningSession.hasHistory(), "Rejected patchText payload must not create tuning history");
+            expect (! engine.getVocalChainParams().eq.enabled);
+            expectWithinAbsoluteError (engine.getVocalChainParams().eq.hpfHz, 80.0f, 1.0e-4f);
+        }
+
+        server.stop();
+    }
+
+    void testControlMutexSerializesGetStatePatchAbAndUndo()
+    {
+        beginTest ("controlMutex_ serializes GET /v1/state, POST /v1/patch, POST /v1/ab, and POST /v1/undo against concurrent scene/UI mutations");
+
+        ScopedTempDir tempDir ("voxrack_ipc_ctrl_mutex");
+        voxrack::VoxRackEngine engine;
+        voxrack::SceneManager sceneManager;
+        voxrack::AgentTuningSession tuningSession;
+        voxrack::LocalControlServer server (engine, sceneManager, nullptr, tuningSession);
+
+        {
+            auto m = engine.getMixerParams();
+            m.micGainDb = 0.0f;
+            engine.setMixerParams (m);
+
+            auto v = engine.getVocalChainParams();
+            v.eq.enabled = false;
+            v.eq.hpfHz = 80.0f;
+            engine.setVocalChainParams (v);
+        }
+
+        expect (server.start (tempDir.dir, 0));
+
+        voxrack::RuntimeEndpointInfo endpoint;
+        juce::String discoverErr;
+        expect (voxrack::LocalControlClient::discoverEndpoint (tempDir.dir, endpoint, discoverErr));
+        voxrack::LocalControlClient client (endpoint);
+
+        // 1. GET /v1/state waits for controlMutex_ and never observes a torn multi-module update
+        {
+            voxrack::ClientResult stateRes;
+            std::atomic<bool> requestStarted { false };
+            std::atomic<bool> requestDone { false };
+
+            server.getControlMutex().enter();
+
+            auto m = engine.getMixerParams();
+            m.micGainDb = 11.5f;
+            engine.setMixerParams (m);
+
+            std::thread readerThread ([&]()
+            {
+                requestStarted.store (true, std::memory_order_release);
+                stateRes = client.getState (3000);
+                requestDone.store (true, std::memory_order_release);
+            });
+
+            while (! requestStarted.load (std::memory_order_acquire))
+                std::this_thread::yield();
+            std::this_thread::sleep_for (std::chrono::milliseconds (50));
+
+            const bool waitedForLock = ! requestDone.load (std::memory_order_acquire);
+
+            auto v = engine.getVocalChainParams();
+            v.eq.enabled = true;
+            v.eq.hpfHz = 222.0f;
+            engine.setVocalChainParams (v);
+
+            server.getControlMutex().exit();
+            readerThread.join();
+
+            expect (waitedForLock, "GET /v1/state must wait while controlMutex_ is held");
+            expect (stateRes.ok, "Serialized getState should succeed: " + stateRes.error);
+            if (const auto* root = stateRes.data.getDynamicObject())
+            {
+                const auto* mixerObj = root->getProperty ("mixer").getDynamicObject();
+                const auto* vocalObj = root->getProperty ("vocal").getDynamicObject();
+                expect (mixerObj != nullptr && vocalObj != nullptr);
+                if (mixerObj != nullptr)
+                    expectWithinAbsoluteError (static_cast<double> (mixerObj->getProperty ("micGainDb")), 11.5, 1.0e-4);
+                if (vocalObj != nullptr)
+                {
+                    if (const auto* eqObj = vocalObj->getProperty ("eq").getDynamicObject())
+                        expectWithinAbsoluteError (static_cast<double> (eqObj->getProperty ("hpfHz")), 222.0, 1.0e-4);
+                }
+            }
+        }
+
+        // 2. POST /v1/patch, POST /v1/ab, and POST /v1/undo all block while controlMutex_ is held
+        auto verifySerializedMutation = [&] (const char* label, std::function<voxrack::ClientResult()> fn)
+        {
+            voxrack::ClientResult res;
+            std::atomic<bool> started { false };
+            std::atomic<bool> finished { false };
+
+            server.getControlMutex().enter();
+            std::thread worker ([&]()
+            {
+                started.store (true, std::memory_order_release);
+                res = fn();
+                finished.store (true, std::memory_order_release);
+            });
+
+            while (! started.load (std::memory_order_acquire))
+                std::this_thread::yield();
+            std::this_thread::sleep_for (std::chrono::milliseconds (50));
+
+            const bool stayedBlocked = ! finished.load (std::memory_order_acquire);
+            server.getControlMutex().exit();
+
+            worker.join();
+            expect (stayedBlocked, juce::String (label) + " must serialize on controlMutex_");
+            expect (res.ok, juce::String (label) + " should succeed once controlMutex_ is released: " + res.error);
+        };
+
+        verifySerializedMutation ("POST /v1/patch", [&]()
+        {
+            return client.applyPatch ("{\"summary\":\"lock test\",\"vocal\":{\"eq\":{\"enabled\":true,\"hpfHz\":140.0}}}", 3000);
+        });
+        expectWithinAbsoluteError (engine.getVocalChainParams().eq.hpfHz, 140.0f, 1.0e-4f);
+
+        verifySerializedMutation ("POST /v1/ab", [&]()
+        {
+            return client.toggleAb (3000);
+        });
+        expectWithinAbsoluteError (engine.getVocalChainParams().eq.hpfHz, 222.0f, 1.0e-4f);
+
+        verifySerializedMutation ("POST /v1/undo", [&]()
+        {
+            return client.undo (3000);
+        });
+        expect (! tuningSession.hasHistory());
+        expectWithinAbsoluteError (engine.getVocalChainParams().eq.hpfHz, 222.0f, 1.0e-4f);
+
+        server.stop();
     }
 };
 

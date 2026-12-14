@@ -40,6 +40,22 @@ struct ScopedTempDir
     }
 };
 
+struct ScopedWorkingDirectory
+{
+    juce::File originalDir;
+
+    explicit ScopedWorkingDirectory (const juce::File& newDir)
+        : originalDir (juce::File::getCurrentWorkingDirectory())
+    {
+        newDir.setAsCurrentWorkingDirectory();
+    }
+
+    ~ScopedWorkingDirectory()
+    {
+        originalDir.setAsCurrentWorkingDirectory();
+    }
+};
+
 float nextDeterministicNoise (uint32_t& state) noexcept
 {
     state = state * 1664525u + 1013904223u;
@@ -109,6 +125,7 @@ public:
         testCliOfflineAnalyzeFile();
         testSkillInstallerMarkdownAndMcpConfig();
         testMcpStdioServerProtocolAndTools();
+        testMcpAnalyzeVoiceResolvesRelativeFilePath();
     }
 
 private:
@@ -573,6 +590,67 @@ private:
             {
                 if (const auto* res = obj->getProperty ("result").getDynamicObject())
                     expect (! static_cast<bool> (res->getProperty ("isError")));
+            }
+        }
+    }
+
+    void testMcpAnalyzeVoiceResolvesRelativeFilePath()
+    {
+        beginTest ("McpStdioServer voxrack_analyze_voice resolves relative filePath against current working directory");
+
+        ScopedTempDir tempDir ("voxrack_mcp_relpath");
+        const juce::File subDir = tempDir.dir.getChildFile ("samples");
+        expect (subDir.createDirectory().wasOk());
+
+        const juce::File wavFile = subDir.getChildFile ("relative_dry.wav");
+        expect (writeTestVoiceWav (wavFile, 48000.0, 0.8));
+
+        voxrack::McpStdioServer mcp (tempDir.dir.getChildFile ("unused_storage"));
+        ScopedWorkingDirectory cwdGuard (tempDir.dir);
+
+        for (const char* relPath : { "samples/relative_dry.wav", "./samples/relative_dry.wav" })
+        {
+            auto* argsObj = new juce::DynamicObject();
+            argsObj->setProperty ("filePath", juce::String (relPath));
+            auto* paramsObj = new juce::DynamicObject();
+            paramsObj->setProperty ("name", "voxrack_analyze_voice");
+            paramsObj->setProperty ("arguments", juce::var (argsObj));
+            auto* reqObj = new juce::DynamicObject();
+            reqObj->setProperty ("jsonrpc", "2.0");
+            reqObj->setProperty ("id", 42);
+            reqObj->setProperty ("method", "tools/call");
+            reqObj->setProperty ("params", juce::var (paramsObj));
+
+            juce::String respLine;
+            expect (mcp.handleJsonRpcLine (juce::JSON::toString (juce::var (reqObj), true), respLine));
+
+            juce::var parsed;
+            expect (juce::JSON::parse (respLine, parsed).wasOk());
+            const auto* root = parsed.getDynamicObject();
+            expect (root != nullptr);
+            if (root != nullptr)
+            {
+                const auto* res = root->getProperty ("result").getDynamicObject();
+                expect (res != nullptr);
+                if (res != nullptr)
+                {
+                    const bool isErr = static_cast<bool> (res->getProperty ("isError"));
+                    juce::String contentText;
+                    if (const auto* contentArr = res->getProperty ("content").getArray();
+                        contentArr != nullptr && ! contentArr->isEmpty())
+                    {
+                        if (const auto* block = (*contentArr)[0].getDynamicObject())
+                            contentText = block->getProperty ("text").toString();
+                    }
+
+                    expect (! isErr, "Relative filePath '" + juce::String (relPath) + "' failed: " + contentText);
+                    if (! isErr)
+                    {
+                        const auto report = voxrack::VoiceAnalyzer::reportFromVar (juce::JSON::parse (contentText));
+                        expect (report.valid);
+                        expectWithinAbsoluteError (report.sampleRate, 48000.0, 1.0);
+                    }
+                }
             }
         }
     }
