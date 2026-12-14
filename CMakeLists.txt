@@ -27,6 +27,8 @@ FetchContent_MakeAvailable(JUCE)
 add_library(VoxRackCore STATIC
     src/VoxRackVersion.h
     src/VoxRackVersion.cpp
+    src/agent/VocalPatchProtocol.h
+    src/agent/VocalPatchProtocol.cpp
     src/audio/DriftCompensatedFifo.h
     src/audio/DriftCompensatedFifo.cpp
     src/audio/MultiStemRecorder.h
@@ -169,6 +171,7 @@ target_sources(VoxRackTests
         tests/PluginRackTests.cpp
         tests/EngineAndSceneTests.cpp
         tests/VoiceAnalyzerTests.cpp
+        tests/VocalPatchProtocolTests.cpp
 )
 
 target_link_libraries(VoxRackTests
