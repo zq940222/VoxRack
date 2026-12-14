@@ -265,6 +265,11 @@ describe('InteractiveConsole, Navbar & HeroSection', () => {
 
     const mid1Node = screen.getByTestId('eq-node-mid1');
     const mid1Readout = screen.getByTestId('eq-readout-mid1');
+    const lowShelfNode = screen.getByTestId('eq-node-lowShelf');
+    const lowShelfReadout = screen.getByTestId('eq-readout-lowShelf');
+    expect(lowShelfReadout.className).not.toContain('border-sky-400/40');
+    fireEvent.focus(lowShelfNode);
+    expect(lowShelfReadout.className).toContain('border-sky-400/40');
     expect(mid1Readout).toHaveTextContent('500 Hz');
     expect(mid1Readout).toHaveTextContent('-1.0 dB');
 

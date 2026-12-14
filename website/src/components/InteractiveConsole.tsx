@@ -1367,6 +1367,7 @@ export function InteractiveConsole(): React.JSX.Element {
                       aria-valuemax={EQ_MAX_GAIN_DB}
                       aria-valuenow={Number(band.gainDb.toFixed(1))}
                       className="cursor-grab active:cursor-grabbing focus:outline-none"
+                      onFocus={() => setSelectedBandId(band.id)}
                       onPointerDown={(e) => {
                         e.preventDefault();
                         e.stopPropagation();

@@ -20,6 +20,9 @@ describe('VoxRack website scaffold', () => {
       'VoxRack — 跨平台实时人声机架调音台 | Real-Time Vocal Rack & Live Mixer'
     );
     expect(indexHtml).toContain('./icon.png');
+    expect(indexHtml).toContain(
+      '<meta property="og:image" content="https://zq940222.github.io/VoxRack/logo-highres.png" />'
+    );
     expect(indexHtml).not.toMatch(/\b(?:href|src)=["']\//i);
   });
 
