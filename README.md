@@ -6,10 +6,14 @@
   **跨平台实时人声机架调音台与多轨快捷录音工具**  
   *Cross-Platform Real-Time Vocal Rack, Live Mixer & Multi-Stem Quick Recorder*
 
+  [![Official Website](https://img.shields.io/badge/Website-zq940222.github.io%2FVoxRack-38BDF8?logo=googlechrome&logoColor=white)](https://zq940222.github.io/VoxRack/)
   [![Build and Test](https://github.com/zq940222/VoxRack/actions/workflows/build.yml/badge.svg)](https://github.com/zq940222/VoxRack/actions/workflows/build.yml)
+  [![Deploy Website](https://github.com/zq940222/VoxRack/actions/workflows/deploy-website.yml/badge.svg)](https://github.com/zq940222/VoxRack/actions/workflows/deploy-website.yml)
   [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
   [![Platform](https://img.shields.io/badge/Platform-macOS%2013%2B%20%7C%20Windows%2010%2F11-informational)](#)
   [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus)](#)
+
+  **官方网站 / Official Website：[https://zq940222.github.io/VoxRack/](https://zq940222.github.io/VoxRack/)**
 </div>
 
 ---
@@ -90,9 +94,10 @@
 ## 下载与构建 (Download & Build)
 
 ### 直接下载构建包
-每次提交均由 GitHub Actions 自动编译并运行全套 44 项单元测试，可在仓库 [**Actions**](https://github.com/zq940222/VoxRack/actions) 最新成功任务的 **Artifacts** 中下载：
-- **macOS (13.0+)**：`VoxRack-macOS-dmg`（`.dmg` 安装镜像）
-- **Windows (10/11 x64)**：`VoxRack-Windows-x64`（免安装 `.zip`）
+- **官方网站与正式版发布**：访问 [**VoxRack 官方网站**](https://zq940222.github.io/VoxRack/) 或 [**GitHub Releases**](https://github.com/zq940222/VoxRack/releases) 下载最新正式版安装包：
+  - **macOS (13.0+ · Apple Silicon & Intel Universal)**：`VoxRack-macOS.dmg`
+  - **Windows (10/11 x64)**：`VoxRack-Windows-x64.zip`
+- **开发分支最新构建 (CI Artifacts)**：每次提交均由 GitHub Actions 自动编译并运行全套 44 项单元测试，可在仓库 [**Actions**](https://github.com/zq940222/VoxRack/actions) 最新成功任务的 **Artifacts** 中下载 `VoxRack-macOS-dmg`（`.dmg` 安装镜像）与 `VoxRack-Windows-x64`（免安装 `.zip`）。
 
 ### 从源码编译
 
@@ -145,7 +150,8 @@ VoxRack/
 │   ├── hosting/                # VST3/AU 插件管理器、崩溃黑名单扫描与无锁插件机架
 │   ├── state/                  # 出厂/用户场景预设 JSON + Base64 插件状态序列化
 │   └── ui/                     # 深色硬件风调音台界面、OLED EQ 曲线检查器与设置面板
-└── tests/                      # 44 项自动化单元测试与并发压力测试
+├── tests/                      # 44 项自动化单元测试与并发压力测试
+└── website/                    # 官方产品网站 (React 19 + TypeScript + Vite + Tailwind CSS v4)
 ```
 
 ---
