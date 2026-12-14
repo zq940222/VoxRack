@@ -3,12 +3,18 @@
 
 #include "VoxRackVersion.h"
 #include "update/SemVer.h"
+#include "update/UpdateInstaller.h"
 #include "update/UpdateManager.h"
 
 #include <cstring>
 #include <map>
 #include <utility>
 #include <vector>
+
+#if ! JUCE_WINDOWS
+ #include <sys/stat.h>
+ #include <unistd.h>
+#endif
 
 namespace {
 
@@ -168,6 +174,10 @@ public:
         testReleaseJsonAndDualSourceSha256();
         testStreamingDownloadVerificationAndCancellation();
         testUpdaterSettingsRoundTrip();
+        testInstallTargetInspectionAndReadOnlyFallback();
+        testWindowsZipStagingAndZipSlipDefense();
+        testMacOsStagingAndPosixSwapRollback();
+        testWindowsPowerShellScriptAndBase64Utf16Le();
     }
 
 private:
@@ -833,6 +843,529 @@ private:
         }
 
         tempDir.deleteRecursively();
+    }
+
+    static bool writeZipFromEntries (const juce::File& destZip,
+                                     const std::vector<std::pair<juce::String, juce::MemoryBlock>>& entries,
+                                     const juce::String& symlinkEntryNameToPatch = {})
+    {
+        juce::ZipFile::Builder builder;
+        for (const auto& [name, data] : entries)
+            builder.addEntry (new juce::MemoryInputStream (data, true), 6, name, juce::Time::getCurrentTime());
+
+        juce::MemoryBlock zipBytes;
+        {
+            juce::MemoryOutputStream out (zipBytes, false);
+            if (! builder.writeToStream (out, nullptr))
+                return false;
+        }
+
+        if (symlinkEntryNameToPatch.isNotEmpty())
+        {
+            auto* raw = static_cast<juce::uint8*> (zipBytes.getData());
+            const size_t total = zipBytes.getSize();
+            const juce::String targetUtf8 = symlinkEntryNameToPatch;
+            const size_t targetLen = targetUtf8.getNumBytesAsUTF8();
+            bool patched = false;
+
+            for (size_t pos = 0; pos + 46 <= total; ++pos)
+            {
+                if (raw[pos] == 0x50 && raw[pos + 1] == 0x4B && raw[pos + 2] == 0x01 && raw[pos + 3] == 0x02)
+                {
+                    const size_t nameLen = static_cast<size_t> (raw[pos + 28]) | (static_cast<size_t> (raw[pos + 29]) << 8);
+                    if (pos + 46 + nameLen <= total && nameLen == targetLen
+                        && std::memcmp (raw + pos + 46, targetUtf8.toRawUTF8(), nameLen) == 0)
+                    {
+                        // Patch external file attributes at +38 to POSIX symlink 0120755 << 16 (0xA1ED0000)
+                        raw[pos + 38] = 0x00;
+                        raw[pos + 39] = 0x00;
+                        raw[pos + 40] = 0xED;
+                        raw[pos + 41] = 0xA1;
+                        patched = true;
+                        break;
+                    }
+                }
+            }
+
+            if (! patched)
+                return false;
+        }
+
+        return destZip.replaceWithData (zipBytes.getData(), zipBytes.getSize());
+    }
+
+    static juce::MemoryBlock makeBlock (const juce::String& text)
+    {
+        juce::MemoryBlock block;
+        block.append (text.toRawUTF8(), text.getNumBytesAsUTF8());
+        return block;
+    }
+
+#if ! JUCE_WINDOWS
+    struct ScopedDirModeGuard
+    {
+        juce::File dir;
+        mode_t restoreMode = 0755;
+
+        ~ScopedDirModeGuard()
+        {
+            if (dir.exists())
+                ::chmod (dir.getFullPathName().toRawUTF8(), restoreMode);
+        }
+    };
+#endif
+
+    void testInstallTargetInspectionAndReadOnlyFallback()
+    {
+        beginTest ("Install target inspection and read-only / AppTranslocation / /Volumes fallback");
+
+        expect (voxrack::UpdateInstaller::currentProcessId() > 0);
+
+        const juce::File tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+            .getChildFile ("voxrack_install_target_test_" + juce::Uuid().toString());
+        expect (tempDir.createDirectory());
+
+        // 1. Writable macOS .app bundle via CLI or GUI executable
+        {
+            const juce::File appsDir = tempDir.getChildFile ("Apps");
+            const juce::File bundle = appsDir.getChildFile ("VoxRack.app");
+            const juce::File macOsDir = bundle.getChildFile ("Contents").getChildFile ("MacOS");
+            expect (macOsDir.createDirectory());
+
+            const juce::File guiExe = macOsDir.getChildFile ("VoxRack");
+            const juce::File cliExe = macOsDir.getChildFile ("voxrack-cli");
+            expect (guiExe.replaceWithText ("gui-0.1.0"));
+            expect (cliExe.replaceWithText ("cli-0.1.0"));
+
+            const auto fromCli = voxrack::UpdateInstaller::inspectInstallTarget (cliExe, voxrack::UpdatePlatform::MacOS);
+            expect (fromCli.platform == voxrack::UpdatePlatform::MacOS);
+            expectEquals (fromCli.targetRoot.getFullPathName(), bundle.getFullPathName());
+            expectEquals (fromCli.guiExecutable.getFullPathName(), guiExe.getFullPathName());
+            expect (fromCli.isWritable, fromCli.readOnlyReason);
+            expect (fromCli.readOnlyReason.isEmpty());
+
+            const auto fromGui = voxrack::UpdateInstaller::inspectInstallTarget (guiExe, voxrack::UpdatePlatform::MacOS);
+            expectEquals (fromGui.targetRoot.getFullPathName(), bundle.getFullPathName());
+            expectEquals (fromGui.guiExecutable.getFullPathName(), guiExe.getFullPathName());
+            expect (fromGui.isWritable, fromGui.readOnlyReason);
+        }
+
+        // 2. /Volumes/ and AppTranslocation paths must return isWritable == false and FallbackManualReveal
+        {
+            const juce::File dummyDmg = tempDir.getChildFile ("VoxRack-macOS.dmg");
+            expect (dummyDmg.replaceWithText ("not-mounted-dmg"));
+
+            const juce::File volExe ("/Volumes/VoxRack/VoxRack.app/Contents/MacOS/VoxRack");
+            const auto volInfo = voxrack::UpdateInstaller::inspectInstallTarget (volExe, voxrack::UpdatePlatform::MacOS);
+            expectEquals (volInfo.targetRoot.getFullPathName(), juce::String ("/Volumes/VoxRack/VoxRack.app"));
+            expect (! volInfo.isWritable);
+            expect (volInfo.readOnlyReason.isNotEmpty());
+
+            const auto volStage = voxrack::UpdateInstaller::stageUpdateBeforeQuit (dummyDmg, volExe, voxrack::UpdatePlatform::MacOS);
+            expect (volStage.outcome == voxrack::StageOutcome::FallbackManualReveal);
+            expect (volStage.stagedPath == juce::File());
+
+            const juce::File translocatedExe ("/private/var/folders/xx/AppTranslocation/UUID/d/VoxRack.app/Contents/MacOS/VoxRack");
+            const auto transInfo = voxrack::UpdateInstaller::inspectInstallTarget (translocatedExe, voxrack::UpdatePlatform::MacOS);
+            expectEquals (transInfo.targetRoot.getFullPathName(), juce::String ("/private/var/folders/xx/AppTranslocation/UUID/d/VoxRack.app"));
+            expect (! transInfo.isWritable);
+            expect (transInfo.readOnlyReason.isNotEmpty());
+
+            const auto transStage = voxrack::UpdateInstaller::stageUpdateBeforeQuit (dummyDmg, translocatedExe, voxrack::UpdatePlatform::MacOS);
+            expect (transStage.outcome == voxrack::StageOutcome::FallbackManualReveal);
+            expect (transStage.stagedPath == juce::File());
+        }
+
+        // 3. Windows target resolution
+        {
+            const juce::File winDir = tempDir.getChildFile ("WinInstall");
+            expect (winDir.createDirectory());
+            const juce::File winCli = winDir.getChildFile ("voxrack-cli.exe");
+            expect (winCli.replaceWithText ("cli"));
+
+            const auto winInfo = voxrack::UpdateInstaller::inspectInstallTarget (winCli, voxrack::UpdatePlatform::WindowsX64);
+            expect (winInfo.platform == voxrack::UpdatePlatform::WindowsX64);
+            expectEquals (winInfo.targetRoot.getFullPathName(), winDir.getFullPathName());
+            expectEquals (winInfo.guiExecutable.getFullPathName(), winDir.getChildFile ("VoxRack.exe").getFullPathName());
+            expect (winInfo.isWritable, winInfo.readOnlyReason);
+        }
+
+#if ! JUCE_WINDOWS
+        // 4. Unwritable install parent directory returns FallbackManualReveal without touching target
+        if (::geteuid() != 0)
+        {
+            const juce::File lockedApps = tempDir.getChildFile ("LockedApps");
+            const juce::File lockedBundle = lockedApps.getChildFile ("VoxRack.app");
+            const juce::File lockedExe = lockedBundle.getChildFile ("Contents").getChildFile ("MacOS").getChildFile ("VoxRack");
+            expect (lockedExe.getParentDirectory().createDirectory());
+            expect (lockedExe.replaceWithText ("v0.1.0"));
+
+            ScopedDirModeGuard modeGuard { lockedApps, 0755 };
+            expectEquals (::chmod (lockedApps.getFullPathName().toRawUTF8(), 0555), 0);
+
+            const auto lockedInfo = voxrack::UpdateInstaller::inspectInstallTarget (lockedExe, voxrack::UpdatePlatform::MacOS);
+            expect (! lockedInfo.isWritable);
+            expect (lockedInfo.readOnlyReason.isNotEmpty());
+
+            const juce::File dummyPkg = tempDir.getChildFile ("pkg.dmg");
+            expect (dummyPkg.replaceWithText ("pkg"));
+            const auto lockedStage = voxrack::UpdateInstaller::stageUpdateBeforeQuit (dummyPkg, lockedExe, voxrack::UpdatePlatform::MacOS);
+            expect (lockedStage.outcome == voxrack::StageOutcome::FallbackManualReveal);
+            expect (! lockedApps.getChildFile (".VoxRack.app.staged").exists());
+            expectEquals (lockedExe.loadFileAsString(), juce::String ("v0.1.0"));
+        }
+#endif
+
+        tempDir.deleteRecursively();
+    }
+
+    void testWindowsZipStagingAndZipSlipDefense()
+    {
+        beginTest ("Windows ZIP staging, single-folder unwrap, Zip-Slip defense, symlinks, and missing/empty EXE rejection");
+
+        const juce::File tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+            .getChildFile ("voxrack_zip_staging_test_" + juce::Uuid().toString());
+        expect (tempDir.createDirectory());
+
+        // 1. Valid flat ZIP replaces stale staging directory
+        {
+            const juce::File zipFile = tempDir.getChildFile ("valid_flat.zip");
+            const juce::File stagingDir = tempDir.getChildFile (".voxrack-staged-flat");
+            expect (stagingDir.createDirectory());
+            expect (stagingDir.getChildFile ("stale_file.txt").replaceWithText ("stale"));
+
+            expect (writeZipFromEntries (zipFile, {
+                { "VoxRack.exe", makeBlock ("GUI_0.2.0") },
+                { "voxrack-cli.exe", makeBlock ("CLI_0.2.0") }
+            }));
+
+            juce::String err;
+            expect (voxrack::UpdateInstaller::extractWindowsZipToStaging (zipFile, stagingDir, err), err);
+            expect (! stagingDir.getChildFile ("stale_file.txt").exists());
+            expectEquals (stagingDir.getChildFile ("VoxRack.exe").loadFileAsString(), juce::String ("GUI_0.2.0"));
+            expectEquals (stagingDir.getChildFile ("voxrack-cli.exe").loadFileAsString(), juce::String ("CLI_0.2.0"));
+        }
+
+        // 2. Valid single-top-level-folder ZIP unwraps cleanly and stageUpdateBeforeQuit(WindowsX64) succeeds
+        {
+            const juce::File winTargetDir = tempDir.getChildFile ("WinTarget");
+            expect (winTargetDir.createDirectory());
+            const juce::File existingGui = winTargetDir.getChildFile ("VoxRack.exe");
+            expect (existingGui.replaceWithText ("GUI_0.1.0"));
+
+            const juce::File zipFile = tempDir.getChildFile ("valid_nested.zip");
+            expect (writeZipFromEntries (zipFile, {
+                { "VoxRack-v0.2.0-win64/VoxRack.exe", makeBlock ("GUI_0.2.0_NESTED") },
+                { "VoxRack-v0.2.0-win64/voxrack-cli.exe", makeBlock ("CLI_0.2.0_NESTED") },
+                { "VoxRack-v0.2.0-win64/docs/README.txt", makeBlock ("notes") }
+            }));
+
+            const auto stageRes = voxrack::UpdateInstaller::stageUpdateBeforeQuit (
+                zipFile, existingGui, voxrack::UpdatePlatform::WindowsX64);
+            expect (stageRes.outcome == voxrack::StageOutcome::StagedReadyToSwap, stageRes.message);
+            expectEquals (stageRes.stagedPath.getFullPathName(), winTargetDir.getChildFile (".voxrack-staged").getFullPathName());
+            expectEquals (stageRes.stagedPath.getChildFile ("VoxRack.exe").loadFileAsString(), juce::String ("GUI_0.2.0_NESTED"));
+            expectEquals (stageRes.stagedPath.getChildFile ("voxrack-cli.exe").loadFileAsString(), juce::String ("CLI_0.2.0_NESTED"));
+            expectEquals (stageRes.stagedPath.getChildFile ("docs").getChildFile ("README.txt").loadFileAsString(), juce::String ("notes"));
+        }
+
+        // 3. Zip-Slip and dangerous entry names are rejected and staging is cleaned up
+        {
+            const juce::StringArray dangerousNames {
+                "../escaped.dll",
+                "..\\escaped.dll",
+                "sub/../../escaped.dll",
+                "/escaped.dll",
+                "\\escaped.dll",
+                "C:/escaped.dll",
+                "C:\\escaped.dll"
+            };
+
+            const juce::File escapeTargetDir = tempDir.getChildFile ("escape_box");
+            expect (escapeTargetDir.createDirectory());
+            const juce::File stagingDir = escapeTargetDir.getChildFile (".voxrack-staged");
+
+            for (int i = 0; i < dangerousNames.size(); ++i)
+            {
+                expect (stagingDir.createDirectory());
+                expect (stagingDir.getChildFile ("stale_before_fail.txt").replaceWithText ("stale"));
+
+                const juce::File badZip = tempDir.getChildFile ("zipslip_" + juce::String (i) + ".zip");
+                expect (writeZipFromEntries (badZip, {
+                    { "VoxRack.exe", makeBlock ("GUI") },
+                    { "voxrack-cli.exe", makeBlock ("CLI") },
+                    { dangerousNames[i], makeBlock ("PWNED") }
+                }));
+
+                juce::String err;
+                expect (! voxrack::UpdateInstaller::extractWindowsZipToStaging (badZip, stagingDir, err),
+                        "Expected Zip-Slip rejection for: " + dangerousNames[i]);
+                expect (err.isNotEmpty());
+                expect (! escapeTargetDir.getChildFile ("escaped.dll").exists());
+                expect (! tempDir.getChildFile ("escaped.dll").exists());
+                expect (! stagingDir.exists());
+            }
+        }
+
+        // 4. POSIX symlink mode (0120000) entry is rejected and staging is cleaned up
+        {
+            const juce::File symlinkZip = tempDir.getChildFile ("symlink.zip");
+            const juce::File stagingDir = tempDir.getChildFile ("symlink_box").getChildFile (".voxrack-staged");
+            expect (stagingDir.getParentDirectory().createDirectory());
+
+            expect (writeZipFromEntries (symlinkZip, {
+                { "VoxRack.exe", makeBlock ("GUI") },
+                { "voxrack-cli.exe", makeBlock ("CLI") },
+                { "evil_link", makeBlock ("/etc/passwd") }
+            }, "evil_link"));
+
+            juce::String err;
+            expect (! voxrack::UpdateInstaller::extractWindowsZipToStaging (symlinkZip, stagingDir, err));
+            expect (err.isNotEmpty());
+            expect (! stagingDir.exists());
+        }
+
+        // 5. Missing or 0-byte required binaries fail and clean up staging
+        {
+            const juce::File stagingDir = tempDir.getChildFile ("invalid_bins_box").getChildFile (".voxrack-staged");
+            expect (stagingDir.getParentDirectory().createDirectory());
+
+            const juce::File missingGuiZip = tempDir.getChildFile ("missing_gui.zip");
+            expect (writeZipFromEntries (missingGuiZip, {
+                { "voxrack-cli.exe", makeBlock ("CLI") }
+            }));
+
+            juce::String err;
+            expect (! voxrack::UpdateInstaller::extractWindowsZipToStaging (missingGuiZip, stagingDir, err));
+            expect (! stagingDir.exists());
+
+            const juce::File zeroGuiZip = tempDir.getChildFile ("zero_gui.zip");
+            expect (writeZipFromEntries (zeroGuiZip, {
+                { "VoxRack.exe", juce::MemoryBlock() },
+                { "voxrack-cli.exe", makeBlock ("CLI") }
+            }));
+            expect (! voxrack::UpdateInstaller::extractWindowsZipToStaging (zeroGuiZip, stagingDir, err));
+            expect (! stagingDir.exists());
+
+            const juce::File zeroCliZip = tempDir.getChildFile ("zero_cli.zip");
+            expect (writeZipFromEntries (zeroCliZip, {
+                { "VoxRack.exe", makeBlock ("GUI") },
+                { "voxrack-cli.exe", juce::MemoryBlock() }
+            }));
+            expect (! voxrack::UpdateInstaller::extractWindowsZipToStaging (zeroCliZip, stagingDir, err));
+            expect (! stagingDir.exists());
+        }
+
+        tempDir.deleteRecursively();
+    }
+
+    void testMacOsStagingAndPosixSwapRollback()
+    {
+        beginTest ("macOS volume staging, POSIX swap, and .bak atomic rollback");
+
+#if JUCE_MAC
+        const juce::File tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+            .getChildFile ("voxrack_macos_swap_test_" + juce::Uuid().toString());
+        expect (tempDir.createDirectory());
+
+        const juce::File mntRoot = tempDir.getChildFile ("mnt");
+        const juce::File mntGui = mntRoot.getChildFile ("VoxRack.app/Contents/MacOS/VoxRack");
+        const juce::File mntCli = mntRoot.getChildFile ("VoxRack.app/Contents/MacOS/voxrack-cli");
+        expect (mntGui.getParentDirectory().createDirectory());
+        expect (mntGui.replaceWithText ("v0.2.0"));
+        expect (mntCli.replaceWithText ("cli-0.2.0"));
+
+        const juce::File appsDir = tempDir.getChildFile ("Apps");
+        const juce::File appBundle = appsDir.getChildFile ("VoxRack.app");
+        const juce::File appGui = appBundle.getChildFile ("Contents/MacOS/VoxRack");
+        expect (appGui.getParentDirectory().createDirectory());
+        expect (appGui.replaceWithText ("v0.1.0"));
+
+        const juce::File stagedBundle = appsDir.getChildFile (".VoxRack.app.staged");
+
+        // 1. Stage from mock mounted volume into .VoxRack.app.staged
+        juce::String stageErr;
+        expect (voxrack::UpdateInstaller::stageMacOsBundleFromVolume (mntRoot, stagedBundle, stageErr), stageErr);
+        expectEquals (stagedBundle.getChildFile ("Contents/MacOS/VoxRack").loadFileAsString(), juce::String ("v0.2.0"));
+        expectEquals (stagedBundle.getChildFile ("Contents/MacOS/voxrack-cli").loadFileAsString(), juce::String ("cli-0.2.0"));
+
+        // 2. Execute POSIX swap script with positional args (no relaunch)
+        const juce::String swapScript = voxrack::UpdateInstaller::buildPosixSwapScript();
+        expect (swapScript.isNotEmpty());
+
+        {
+            juce::ChildProcess sh;
+            expect (sh.start (juce::StringArray {
+                "/bin/sh", "-c", swapScript, "_",
+                "0", "0",
+                appBundle.getFullPathName(),
+                stagedBundle.getFullPathName(),
+                "0"
+            }));
+            expect (sh.waitForProcessToFinish (10000));
+            expectEquals (static_cast<int> (sh.getExitCode()), 0);
+            expectEquals (appBundle.getChildFile ("Contents/MacOS/VoxRack").loadFileAsString(), juce::String ("v0.2.0"));
+            expectEquals (appBundle.getChildFile ("Contents/MacOS/voxrack-cli").loadFileAsString(), juce::String ("cli-0.2.0"));
+            expect (! stagedBundle.exists());
+            expect (! appsDir.getChildFile ("VoxRack.app.bak").exists());
+        }
+
+        // 3. Non-existent <staged> fails safely leaving original v0.1.0 VoxRack.app intact
+        expect (appBundle.getChildFile ("Contents/MacOS/VoxRack").replaceWithText ("v0.1.0"));
+        {
+            juce::ChildProcess sh;
+            expect (sh.start (juce::StringArray {
+                "/bin/sh", "-c", swapScript, "_",
+                "0", "0",
+                appBundle.getFullPathName(),
+                appsDir.getChildFile ("does_not_exist.staged").getFullPathName(),
+                "0"
+            }));
+            expect (sh.waitForProcessToFinish (10000));
+            expect (sh.getExitCode() != 0);
+            expectEquals (appBundle.getChildFile ("Contents/MacOS/VoxRack").loadFileAsString(), juce::String ("v0.1.0"));
+            expect (! appsDir.getChildFile ("VoxRack.app.bak").exists());
+        }
+
+        // 4. Mid-swap failure after APP -> BAK restores BAK -> APP cleanly
+        if (::geteuid() != 0)
+        {
+            const juce::File roParent = tempDir.getChildFile ("RoParent");
+            const juce::File roStaged = roParent.getChildFile (".VoxRack.app.staged");
+            expect (roStaged.getChildFile ("Contents/MacOS").createDirectory());
+            expect (roStaged.getChildFile ("Contents/MacOS/VoxRack").replaceWithText ("v0.2.0"));
+
+            ScopedDirModeGuard roGuard { roParent, 0755 };
+            expectEquals (::chmod (roParent.getFullPathName().toRawUTF8(), 0555), 0);
+
+            juce::ChildProcess sh;
+            expect (sh.start (juce::StringArray {
+                "/bin/sh", "-c", swapScript, "_",
+                "0", "0",
+                appBundle.getFullPathName(),
+                roStaged.getFullPathName(),
+                "0"
+            }));
+            expect (sh.waitForProcessToFinish (10000));
+            expect (sh.getExitCode() != 0);
+            expectEquals (appBundle.getChildFile ("Contents/MacOS/VoxRack").loadFileAsString(), juce::String ("v0.1.0"));
+            expect (! appsDir.getChildFile ("VoxRack.app.bak").exists());
+        }
+
+        // 5. launchDetachedSwap executes asynchronously without blocking caller
+        {
+            const juce::File detachedDir = tempDir.getChildFile ("Detached");
+            const juce::File detachedApp = detachedDir.getChildFile ("VoxRack.app");
+            const juce::File detachedStaged = detachedDir.getChildFile (".VoxRack.app.staged");
+            expect (detachedApp.getChildFile ("Contents/MacOS").createDirectory());
+            expect (detachedApp.getChildFile ("Contents/MacOS/VoxRack").replaceWithText ("v0.1.0"));
+            expect (voxrack::UpdateInstaller::stageMacOsBundleFromVolume (mntRoot, detachedStaged, stageErr), stageErr);
+
+            voxrack::SwapPlan plan;
+            plan.platform = voxrack::UpdatePlatform::MacOS;
+            plan.waitGuiPid = 0;
+            plan.waitCliPid = 0;
+            plan.targetRoot = detachedApp;
+            plan.stagedPath = detachedStaged;
+            plan.relaunchGui = false;
+
+            juce::String launchErr;
+            expect (voxrack::UpdateInstaller::launchDetachedSwap (plan, launchErr), launchErr);
+
+            bool swapped = false;
+            for (int attempt = 0; attempt < 50; ++attempt)
+            {
+                if (! detachedStaged.exists()
+                    && ! detachedDir.getChildFile ("VoxRack.app.bak").exists()
+                    && detachedApp.getChildFile ("Contents/MacOS/VoxRack").loadFileAsString() == "v0.2.0")
+                {
+                    swapped = true;
+                    break;
+                }
+                juce::Thread::sleep (50);
+            }
+            expect (swapped, "Detached swap did not complete within 2.5s");
+        }
+
+        // 6. Real .dmg stageUpdateBeforeQuit mounts, stages via ditto+xattr, and detaches cleanly
+        {
+            const juce::File dmgFile = tempDir.getChildFile ("VoxRack-test.dmg");
+            juce::ChildProcess dmgCreator;
+            expect (dmgCreator.start (juce::StringArray {
+                "/usr/bin/hdiutil", "create",
+                "-volname", "VoxRackTest",
+                "-srcfolder", mntRoot.getFullPathName(),
+                "-ov", "-format", "UDZO",
+                dmgFile.getFullPathName()
+            }, 0));
+            expect (dmgCreator.waitForProcessToFinish (15000));
+            expectEquals (static_cast<int> (dmgCreator.getExitCode()), 0);
+            expect (dmgFile.existsAsFile());
+
+            const juce::File dmgApps = tempDir.getChildFile ("DmgApps");
+            const juce::File dmgAppGui = dmgApps.getChildFile ("VoxRack.app/Contents/MacOS/VoxRack");
+            expect (dmgAppGui.getParentDirectory().createDirectory());
+            expect (dmgAppGui.replaceWithText ("v0.1.0"));
+
+            const auto dmgStage = voxrack::UpdateInstaller::stageUpdateBeforeQuit (
+                dmgFile, dmgAppGui, voxrack::UpdatePlatform::MacOS);
+            expect (dmgStage.outcome == voxrack::StageOutcome::StagedReadyToSwap, dmgStage.message);
+            expectEquals (dmgStage.stagedPath.getFullPathName(), dmgApps.getChildFile (".VoxRack.app.staged").getFullPathName());
+            expectEquals (dmgStage.stagedPath.getChildFile ("Contents/MacOS/VoxRack").loadFileAsString(), juce::String ("v0.2.0"));
+            expectEquals (dmgStage.stagedPath.getChildFile ("Contents/MacOS/voxrack-cli").loadFileAsString(), juce::String ("cli-0.2.0"));
+        }
+
+        tempDir.deleteRecursively();
+#endif
+    }
+
+    void testWindowsPowerShellScriptAndBase64Utf16Le()
+    {
+        beginTest ("Windows PowerShell swap script single-quote escaping, .bak rollback, and UTF-16LE Base64");
+
+        voxrack::SwapPlan plan;
+        plan.platform = voxrack::UpdatePlatform::WindowsX64;
+        plan.waitGuiPid = 1234;
+        plan.waitCliPid = 5678;
+        plan.targetRoot = juce::File ("/tmp/O'Connor/VoxRack");
+        plan.stagedPath = juce::File ("/tmp/O'Connor/VoxRack/.voxrack-staged");
+        plan.relaunchGui = true;
+
+        const juce::String psScript = voxrack::UpdateInstaller::buildWindowsSwapPowerShellScript (plan);
+        expect (psScript.isNotEmpty());
+        expect (psScript.contains ("O''Connor"));
+        expect (! psScript.contains ("'O'Connor"));
+        expect (psScript.contains ("VoxRack.exe"));
+        expect (psScript.contains ("voxrack-cli.exe"));
+        expect (psScript.contains (".bak"));
+        expect (psScript.contains ("catch"));
+        expect (psScript.contains ("1234"));
+        expect (psScript.contains ("5678"));
+
+        // Verify UTF-16LE Base64 encoding for "A" -> [0x41, 0x00]
+        {
+            const juce::String b64 = voxrack::UpdateInstaller::encodePowerShellBase64Utf16Le ("A");
+            juce::MemoryOutputStream decoded;
+            expect (juce::Base64::convertFromBase64 (decoded, b64));
+            expectEquals (static_cast<int> (decoded.getDataSize()), 2);
+            const auto* bytes = static_cast<const juce::uint8*> (decoded.getData());
+            expectEquals (static_cast<int> (bytes[0]), 0x41);
+            expectEquals (static_cast<int> (bytes[1]), 0x00);
+        }
+
+        // Verify supplementary plane character (U+1F3B5) -> UTF-16LE surrogate pair [0x3C, 0xD8, 0xB5, 0xDF]
+        {
+            const juce::String note = juce::String::fromUTF8 ("\xF0\x9F\x8E\xB5");
+            const juce::String b64 = voxrack::UpdateInstaller::encodePowerShellBase64Utf16Le (note);
+            juce::MemoryOutputStream decoded;
+            expect (juce::Base64::convertFromBase64 (decoded, b64));
+            expectEquals (static_cast<int> (decoded.getDataSize()), 4);
+            const auto* bytes = static_cast<const juce::uint8*> (decoded.getData());
+            expectEquals (static_cast<int> (bytes[0]), 0x3C);
+            expectEquals (static_cast<int> (bytes[1]), 0xD8);
+            expectEquals (static_cast<int> (bytes[2]), 0xB5);
+            expectEquals (static_cast<int> (bytes[3]), 0xDF);
+        }
     }
 };
 
