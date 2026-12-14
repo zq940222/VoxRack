@@ -12,6 +12,7 @@
 #include "dsp/VocalChannelDsp.h"
 #include "dsp/VocalDspParams.h"
 #include "dsp/VocalFxBus.h"
+#include "dsp/VoiceAnalyzer.h"
 #include "hosting/PluginRack.h"
 
 #include <array>
@@ -67,6 +68,7 @@ public:
                                  juce::AudioBuffer<float>& streamOut);
 
     juce::AudioDeviceManager& getPrimaryDeviceManager() noexcept;
+    juce::String getCurrentPrimaryDeviceName() const;
 
     bool enableSecondaryStreamOutput (const juce::String& deviceTypeName,
                                       const juce::String& outputDeviceName);
@@ -95,6 +97,8 @@ public:
     PluginRack& getPluginRack() noexcept;
     BackingTrackPlayer& getBackingTrackPlayer() noexcept;
     MultiStemRecorder& getRecorder() noexcept;
+    VoiceAnalyzer& getVoiceAnalyzer() noexcept;
+    const VoiceAnalyzer& getVoiceAnalyzer() const noexcept;
 
     MeterLevels getMeterLevels() const noexcept;
 
@@ -154,6 +158,9 @@ private:
     SecondaryOutputCallback secondaryCallback_ { *this };
     DriftCompensatedFifo streamBridgeFifo_;
 
+    mutable juce::CriticalSection primaryDeviceInfoMutex_; // Non-RT only
+    juce::String primaryDeviceName_;
+
     mutable juce::CriticalSection secondaryStateMutex_; // Non-RT only
     std::atomic<bool> secondaryOutputEnabled_ { false };
     std::atomic<int> inFlightStreamPushes_ { 0 };
@@ -169,6 +176,7 @@ private:
     PluginRack pluginRack_;
     BackingTrackPlayer backingTrackPlayer_;
     MultiStemRecorder recorder_;
+    VoiceAnalyzer voiceAnalyzer_;
 
     // Lock-free triple buffer for MixerParams handoff to audio thread
     std::array<MixerParams, 3> mixerSlots_ {};

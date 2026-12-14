@@ -36,8 +36,8 @@ jobs:
       - name: Configure CMake (Release)
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake_args }}
 
-      - name: Build VoxRack and VoxRackTests
-        run: cmake --build build --config Release --target VoxRackTests VoxRack --parallel
+      - name: Build VoxRack, VoxRackCLI and VoxRackTests
+        run: cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --parallel
 
       - name: Run VoxRackTests
         shell: bash
@@ -48,6 +48,8 @@ jobs:
         run: |
           lipo -info build/VoxRack_artefacts/Release/VoxRack.app/Contents/MacOS/VoxRack
           lipo -verify_arch arm64 x86_64 build/VoxRack_artefacts/Release/VoxRack.app/Contents/MacOS/VoxRack
+          lipo -info build/VoxRack_artefacts/Release/VoxRack.app/Contents/MacOS/voxrack-cli
+          lipo -verify_arch arm64 x86_64 build/VoxRack_artefacts/Release/VoxRack.app/Contents/MacOS/voxrack-cli
           mkdir -p dist/dmg-staging
           cp -R build/VoxRack_artefacts/Release/VoxRack.app dist/dmg-staging/
           ln -s /Applications dist/dmg-staging/Applications
@@ -59,6 +61,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist/win-staging | Out-Null
           Copy-Item build/VoxRack_artefacts/Release/VoxRack.exe dist/win-staging/
+          Copy-Item build/VoxRackCLI_artefacts/Release/voxrack-cli.exe dist/win-staging/
           Compress-Archive -Path dist/win-staging/* -DestinationPath dist/VoxRack-Windows-x64.zip -Force
 
       - name: Upload VoxRack artifact

@@ -35,6 +35,7 @@ MainComponent::MainComponent()
         m.softwareMonitorEnabled = enabled;
         engine_.setMixerParams (m);
     };
+    topBar_.onOpenAiTuningClicked = [this] { openAiTuningWindow(); };
     topBar_.onOpenSettingsClicked = [this] { openSettingsWindow (0); };
 
     // Wire ChannelStrip & Inspector cross-sync callbacks
@@ -69,9 +70,13 @@ MainComponent::MainComponent()
 MainComponent::~MainComponent()
 {
     stopTimer();
+    controlServer_.stop();
     pluginManager_.stopActiveScan();
 
     juce::ModalComponentManager::getInstance()->cancelAllModalComponents();
+    if (aiTuningWindow_ != nullptr)
+        aiTuningWindow_->cancelActiveOperations();
+    aiTuningWindow_.reset();
     settingsWindow_.reset();
 
     if (engine_.getRecorder().isRecording())
@@ -114,6 +119,25 @@ void MainComponent::initializeAudioAndState()
             activePresetId_ = factoryPresets_.front().id;
     }
 
+    controlServer_.setActiveSceneId (activePresetId_);
+
+    {
+        juce::Component::SafePointer<MainComponent> safeThis (this);
+        controlServer_.onExternalStateMutated = [safeThis]
+        {
+            if (safeThis == nullptr)
+                return;
+
+            safeThis->activePresetId_ = safeThis->controlServer_.getActiveSceneId();
+            safeThis->refreshSceneButtons();
+            safeThis->syncAllUiFromEngine();
+            if (safeThis->aiTuningWindow_ != nullptr)
+                safeThis->aiTuningWindow_->syncFromSession (true);
+        };
+    }
+
+    controlServer_.start (storageDir_);
+
     refreshSceneButtons();
     selectInspectorTarget (InspectorTarget::VocalEq);
     syncAllUiFromEngine();
@@ -122,13 +146,23 @@ void MainComponent::initializeAudioAndState()
 void MainComponent::savePersistentState()
 {
     storageDir_.createDirectory();
-    sceneManager_.saveUserPresets (storageDir_.getChildFile ("scenes.json"));
+    {
+        const juce::ScopedLock sl (controlServer_.getControlMutex());
+        sceneManager_.saveUserPresets (storageDir_.getChildFile ("scenes.json"));
+    }
     pluginManager_.saveState (storageDir_);
 }
 
 void MainComponent::refreshSceneButtons()
 {
-    topBar_.setScenes (factoryPresets_, sceneManager_.getUserPresets(), activePresetId_);
+    std::vector<ScenePreset> userPresetsCopy;
+    juce::String activeIdCopy;
+    {
+        const juce::ScopedLock sl (controlServer_.getControlMutex());
+        userPresetsCopy = sceneManager_.getUserPresets();
+        activeIdCopy = activePresetId_;
+    }
+    topBar_.setScenes (factoryPresets_, userPresetsCopy, activeIdCopy);
 }
 
 void MainComponent::syncAllUiFromEngine()
@@ -150,31 +184,48 @@ void MainComponent::selectInspectorTarget (InspectorTarget target)
 
 void MainComponent::handleSelectScene (const juce::String& presetId)
 {
-    const ScenePreset* found = nullptr;
-    for (const auto& p : factoryPresets_)
+    ScenePreset selectedPreset;
+    bool found = false;
+    bool applied = false;
+    juce::String errorOut;
+
     {
-        if (p.id == presetId)
-        {
-            found = &p;
-            break;
-        }
-    }
-    if (found == nullptr)
-    {
-        for (const auto& p : sceneManager_.getUserPresets())
+        const juce::ScopedLock sl (controlServer_.getControlMutex());
+
+        for (const auto& p : factoryPresets_)
         {
             if (p.id == presetId)
             {
-                found = &p;
+                selectedPreset = p;
+                found = true;
                 break;
             }
         }
+        if (! found)
+        {
+            for (const auto& p : sceneManager_.getUserPresets())
+            {
+                if (p.id == presetId)
+                {
+                    selectedPreset = p;
+                    found = true;
+                    break;
+                }
+            }
+        }
+
+        if (found)
+        {
+            applied = sceneManager_.applySceneToEngine (selectedPreset, engine_, &pluginManager_, errorOut);
+            if (applied)
+                activePresetId_ = selectedPreset.id;
+        }
     }
-    if (found == nullptr)
+
+    if (! found)
         return;
 
-    juce::String errorOut;
-    if (! sceneManager_.applySceneToEngine (*found, engine_, &pluginManager_, errorOut))
+    if (! applied)
     {
         topBar_.setStatusMessage (errorOut, true);
         juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
@@ -184,18 +235,28 @@ void MainComponent::handleSelectScene (const juce::String& presetId)
         return;
     }
 
-    activePresetId_ = found->id;
+    controlServer_.setActiveSceneId (activePresetId_);
     topBar_.setActiveSceneId (activePresetId_);
     syncAllUiFromEngine();
-    topBar_.setStatusMessage (u8 ("已切换场景: ") + found->name, false);
+    topBar_.setStatusMessage (u8 ("已切换场景: ") + selectedPreset.name, false);
 }
 
-void MainComponent::handleSaveScene()
+void MainComponent::handleSaveScene (const juce::String& suggestedName)
 {
+    size_t userPresetCount = 0;
+    {
+        const juce::ScopedLock sl (controlServer_.getControlMutex());
+        userPresetCount = sceneManager_.getUserPresets().size();
+    }
+
+    const juce::String initialName = suggestedName.trim().isNotEmpty()
+                                         ? suggestedName.trim()
+                                         : (u8 ("我的场景 ") + juce::String (userPresetCount + 1));
+
     auto* aw = new juce::AlertWindow (u8 ("保存当前场景"),
                                       u8 ("请输入新场景名称（将保存混音、内置效果及插件链状态）:"),
                                       juce::MessageBoxIconType::QuestionIcon);
-    aw->addTextEditor ("sceneName", u8 ("我的场景 ") + juce::String (sceneManager_.getUserPresets().size() + 1), u8 ("场景名称:"));
+    aw->addTextEditor ("sceneName", initialName, u8 ("场景名称:"));
     aw->addButton (u8 ("保存"), 1, juce::KeyPress (juce::KeyPress::returnKey));
     aw->addButton (u8 ("取消"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
 
@@ -221,8 +282,12 @@ void MainComponent::handleSaveScene()
                              preset.ducker = safeThis->engine_.getAutoDuckerParams();
                              preset.plugins = safeThis->engine_.getPluginRack().captureSnapshots();
 
-                             safeThis->sceneManager_.addOrUpdateUserPreset (preset);
-                             safeThis->activePresetId_ = preset.id;
+                             {
+                                 const juce::ScopedLock sl (safeThis->controlServer_.getControlMutex());
+                                 safeThis->sceneManager_.addOrUpdateUserPreset (preset);
+                                 safeThis->activePresetId_ = preset.id;
+                             }
+                             safeThis->controlServer_.setActiveSceneId (safeThis->activePresetId_);
                              safeThis->savePersistentState();
                              safeThis->refreshSceneButtons();
                              safeThis->topBar_.setStatusMessage (u8 ("已保存场景: ") + name, false);
@@ -232,10 +297,17 @@ void MainComponent::handleSaveScene()
 
 void MainComponent::handleDeleteUserScene (const juce::String& presetId)
 {
-    if (sceneManager_.deleteUserPreset (presetId))
+    bool deleted = false;
     {
-        if (activePresetId_ == presetId)
+        const juce::ScopedLock sl (controlServer_.getControlMutex());
+        deleted = sceneManager_.deleteUserPreset (presetId);
+        if (deleted && activePresetId_ == presetId)
             activePresetId_.clear();
+    }
+
+    if (deleted)
+    {
+        controlServer_.setActiveSceneId (activePresetId_);
         savePersistentState();
         topBar_.setStatusMessage (u8 ("已删除用户场景"), false);
 
@@ -288,6 +360,60 @@ void MainComponent::handleOpenRecordDirectory()
         targetDir = recordingDir_;
     }
     targetDir.revealToUser();
+}
+
+void MainComponent::openAiTuningWindow()
+{
+    if (aiTuningWindow_ != nullptr)
+    {
+        aiTuningClosePending_ = false;
+        ++aiTuningCloseGeneration_;
+        aiTuningWindow_->setVisible (true);
+        aiTuningWindow_->syncFromSession();
+        aiTuningWindow_->toFront (true);
+        return;
+    }
+
+    aiTuningClosePending_ = false;
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    aiTuningWindow_ = std::make_unique<AiTuningDialogWindow> (
+        engine_,
+        tuningSession_,
+        controlServer_,
+        [safeThis]
+        {
+            if (safeThis != nullptr)
+                safeThis->syncAllUiFromEngine();
+        },
+        [safeThis] (const juce::String& suggestedSceneName)
+        {
+            if (safeThis != nullptr)
+                safeThis->handleSaveScene (suggestedSceneName);
+        },
+        [safeThis] (const juce::String& msg, bool isErr)
+        {
+            if (safeThis != nullptr)
+                safeThis->topBar_.setStatusMessage (msg, isErr);
+        },
+        [safeThis]
+        {
+            if (safeThis == nullptr)
+                return;
+
+            safeThis->aiTuningClosePending_ = true;
+            const uint64_t expectedGen = ++safeThis->aiTuningCloseGeneration_;
+
+            juce::MessageManager::callAsync ([safeThis, expectedGen]
+            {
+                if (safeThis != nullptr
+                    && safeThis->aiTuningClosePending_
+                    && safeThis->aiTuningCloseGeneration_ == expectedGen)
+                {
+                    safeThis->aiTuningClosePending_ = false;
+                    safeThis->aiTuningWindow_.reset();
+                }
+            });
+        });
 }
 
 void MainComponent::openSettingsWindow (int tabIndex)
