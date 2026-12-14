@@ -29,6 +29,10 @@ add_library(VoxRackCore STATIC
     src/VoxRackVersion.cpp
     src/agent/VocalPatchProtocol.h
     src/agent/VocalPatchProtocol.cpp
+    src/agent/LocalControlClient.h
+    src/agent/LocalControlClient.cpp
+    src/agent/LocalControlServer.h
+    src/agent/LocalControlServer.cpp
     src/audio/DriftCompensatedFifo.h
     src/audio/DriftCompensatedFifo.cpp
     src/audio/MultiStemRecorder.h
@@ -172,6 +176,7 @@ target_sources(VoxRackTests
         tests/EngineAndSceneTests.cpp
         tests/VoiceAnalyzerTests.cpp
         tests/VocalPatchProtocolTests.cpp
+        tests/LocalControlServerTests.cpp
 )
 
 target_link_libraries(VoxRackTests
