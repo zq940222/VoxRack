@@ -26,6 +26,7 @@ public:
     std::function<void()> onOpenRecordDirClicked;
     std::function<void (bool enabled)> onToggleMonitor;
     std::function<void()> onOpenAiTuningClicked;
+    std::function<void()> onOpenUpdateClicked;
     std::function<void()> onOpenSettingsClicked;
 
     void setScenes (const std::vector<ScenePreset>& factoryPresets,
@@ -40,6 +41,7 @@ public:
     RecordStemSelection getStemSelection() const noexcept;
 
     void setStatusMessage (const juce::String& message, bool isError = false);
+    void setAvailableUpdateVersion (const juce::String& latestVersion);
 
     void paint (juce::Graphics& g) override;
     void resized() override;
@@ -83,6 +85,19 @@ private:
                           bool shouldDrawButtonAsDown) override;
     };
 
+    class UpdatePillButton final : public juce::TextButton
+    {
+    public:
+        explicit UpdatePillButton (const juce::String& text = {})
+            : juce::TextButton (text)
+        {
+        }
+
+        void paintButton (juce::Graphics& g,
+                          bool shouldDrawButtonAsHighlighted,
+                          bool shouldDrawButtonAsDown) override;
+    };
+
     static juce::String formatTimeMmSs (double seconds);
 
     juce::Label brandLabel_;
@@ -98,6 +113,7 @@ private:
     juce::ToggleButton mixStemToggle_ { u8 ("混音") };
     juce::TextButton openDirButton_ { u8 ("打开目录") };
 
+    UpdatePillButton updatePillButton_;
     AiTuningButton aiTuningButton_ { u8 ("✨ AI 调音") };
     juce::TextButton monitorToggleButton_ { u8 ("耳返: 开") };
     juce::TextButton settingsButton_ { u8 ("⚙ 设置") };

@@ -1,5 +1,6 @@
 #include <juce_core/juce_core.h>
 #include <juce_cryptography/juce_cryptography.h>
+#include <juce_events/juce_events.h>
 
 #include "VoxRackVersion.h"
 #include "agent/LocalControlClient.h"
@@ -18,6 +19,12 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#if JUCE_MAC
+ #include <CoreFoundation/CoreFoundation.h>
+#elif JUCE_WINDOWS
+ #include <windows.h>
+#endif
 
 #if ! JUCE_WINDOWS
  #include <sys/stat.h>
@@ -217,6 +224,7 @@ public:
         testPrepareUpdateQuitRecordingGuardAndSuccess();
         testCliUpdateCheckAndPromptModes();
         testCliUpdateEndToEndStagingAndQuitCoordination();
+        testUiSettingsAndMessageThreadQuitCoordination();
     }
 
 private:
@@ -2364,6 +2372,127 @@ private:
             }
         }
 #endif
+
+        tempDir.deleteRecursively();
+    }
+
+    void testUiSettingsAndMessageThreadQuitCoordination()
+    {
+        beginTest ("UpdaterSettings skip-version preservation/clearing and MessageManager quit dispatch");
+
+        const juce::File tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+            .getChildFile ("voxrack_ui_coord_test_" + juce::Uuid().toString());
+        expect (tempDir.createDirectory());
+
+        // 1. Settings Tab 3 toggle preserves skippedVersion; manual check clears skippedVersion while preserving autoCheckOnStartup
+        {
+            const juce::File storageDir = tempDir.getChildFile ("settings");
+            expect (storageDir.createDirectory());
+
+            voxrack::UpdaterSettings initial;
+            initial.autoCheckOnStartup = false;
+            initial.skippedVersion = "0.2.0";
+            expect (voxrack::UpdateManager::saveSettings (storageDir, initial));
+
+            // Toggle autoCheckOnStartup ON (like VersionUpdateTab::autoCheckToggle_)
+            auto toggled = voxrack::UpdateManager::loadSettings (storageDir);
+            toggled.autoCheckOnStartup = true;
+            expect (voxrack::UpdateManager::saveSettings (storageDir, toggled));
+
+            const auto afterToggle = voxrack::UpdateManager::loadSettings (storageDir);
+            expect (afterToggle.autoCheckOnStartup);
+            expectEquals (afterToggle.skippedVersion, juce::String ("0.2.0"));
+
+            // Clear skippedVersion on manual check (like VersionUpdateTab::handleCheckNowClicked)
+            auto cleared = voxrack::UpdateManager::loadSettings (storageDir);
+            cleared.skippedVersion.clear();
+            expect (voxrack::UpdateManager::saveSettings (storageDir, cleared));
+
+            const auto afterClear = voxrack::UpdateManager::loadSettings (storageDir);
+            expect (afterClear.autoCheckOnStartup);
+            expectEquals (afterClear.skippedVersion, juce::String());
+        }
+
+        // 2. MainComponent-style onPrepareQuitForUpdate marshals cleanly onto MessageManager thread
+        {
+            if (auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+                mm != nullptr && mm->hasStopMessageBeenSent())
+            {
+                juce::MessageManager::deleteInstance();
+                juce::MessageManager::getInstance();
+            }
+
+            const juce::File ipcStorage = tempDir.getChildFile ("ipc");
+            const juce::File recDir = tempDir.getChildFile ("rec");
+            expect (ipcStorage.createDirectory());
+
+            voxrack::VoxRackEngine engine;
+            engine.prepareForTesting (48000.0, 512);
+            voxrack::SceneManager sceneManager;
+            voxrack::AgentTuningSession tuningSession;
+            voxrack::LocalControlServer server (engine, sceneManager, nullptr, tuningSession);
+
+            std::atomic<bool> quitExecutedOnMessageThread { false };
+            std::atomic<int> messageThreadQuitCount { 0 };
+
+            server.onPrepareQuitForUpdate = [&engine, &quitExecutedOnMessageThread, &messageThreadQuitCount]()
+            {
+                juce::MessageManager::callAsync ([&engine, &quitExecutedOnMessageThread, &messageThreadQuitCount]()
+                {
+                    if (engine.getRecorder().isRecording())
+                        return;
+
+                    if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
+                        quitExecutedOnMessageThread.store (mm->isThisTheMessageThread(), std::memory_order_release);
+
+                    messageThreadQuitCount.fetch_add (1, std::memory_order_acq_rel);
+                });
+            };
+
+            expect (server.start (ipcStorage, 0));
+
+            voxrack::RuntimeEndpointInfo endpoint;
+            juce::String discoverErr;
+            expect (voxrack::LocalControlClient::discoverEndpoint (ipcStorage, endpoint, discoverErr), discoverErr);
+            voxrack::LocalControlClient client (endpoint);
+
+            // Recording active => 409 and no quit dispatched
+            voxrack::RecordStemSelection sel {};
+            sel.recordDry = true;
+            expect (engine.getRecorder().startRecording (recDir, sel, 0));
+            const auto recQuitRes = client.prepareUpdateQuit();
+            expect (! recQuitRes.ok);
+            expectEquals (recQuitRes.httpStatus, 409);
+            engine.getRecorder().stopRecording();
+
+            // Recording stopped => 200 and quit runs on MessageManager thread when message loop pumps
+            const auto okQuitRes = client.prepareUpdateQuit();
+            expect (okQuitRes.ok, okQuitRes.error);
+            expectEquals (okQuitRes.httpStatus, 200);
+
+            const double deadlineMs = juce::Time::getMillisecondCounterHiRes() + 3000.0;
+            while (messageThreadQuitCount.load (std::memory_order_acquire) == 0
+                   && juce::Time::getMillisecondCounterHiRes() < deadlineMs)
+            {
+               #if JUCE_MAC
+                CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0.005, true);
+               #elif JUCE_WINDOWS
+                MSG msg {};
+                while (PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE))
+                {
+                    TranslateMessage (&msg);
+                    DispatchMessageW (&msg);
+                }
+               #else
+                juce::Thread::sleep (5);
+               #endif
+            }
+
+            expectEquals (messageThreadQuitCount.load (std::memory_order_acquire), 1);
+            expect (quitExecutedOnMessageThread.load (std::memory_order_acquire));
+
+            server.stop();
+        }
 
         tempDir.deleteRecursively();
     }

@@ -12,10 +12,16 @@
 #include "ui/EffectInspectorComponent.h"
 #include "ui/SettingsDialog.h"
 #include "ui/TopBarComponent.h"
+#include "ui/UpdateDialog.h"
 #include "ui/VoxRackLookAndFeel.h"
+#include "update/UpdateInstaller.h"
+#include "update/UpdateManager.h"
 
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <thread>
 #include <vector>
 
 namespace voxrack {
@@ -46,6 +52,10 @@ private:
     void handleOpenRecordDirectory();
     void openAiTuningWindow();
     void openSettingsWindow (int tabIndex);
+    void openUpdateDialog (const UpdateCheckResult& checkResult);
+    void startUpdateCheckAsync (bool isManual, std::function<void (const UpdateCheckResult&)> onComplete);
+    void handleUpdateCheckCompleted (const UpdateCheckResult& result);
+    void executeStagedSwapAndQuit (const StageResult& staged);
 
     VoxRackLookAndFeel lookAndFeel_;
 
@@ -75,6 +85,18 @@ private:
     std::unique_ptr<AiTuningDialogWindow> aiTuningWindow_;
     bool aiTuningClosePending_ = false;
     uint64_t aiTuningCloseGeneration_ = 0;
+
+    std::unique_ptr<UpdateDialogWindow> updateWindow_;
+    bool updateClosePending_ = false;
+    uint64_t updateCloseGeneration_ = 0;
+
+    UpdateCheckResult latestUpdateResult_ {};
+    int startupUpdateCountdownTicks_ = 90;
+    bool updateCheckInFlight_ = false;
+    bool updateCheckWasManual_ = false;
+    std::vector<std::function<void (const UpdateCheckResult&)>> pendingUpdateCheckCallbacks_;
+    std::atomic<bool> updateCheckCancel_ { false };
+    std::thread updateCheckThread_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };

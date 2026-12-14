@@ -1,6 +1,9 @@
 #include "ui/SettingsDialog.h"
 
+#include "VoxRackVersion.h"
 #include "ui/VoxRackLookAndFeel.h"
+
+#include <algorithm>
 
 namespace voxrack {
 
@@ -383,19 +386,325 @@ private:
 };
 
 // =============================================================================
+// Tab 3: 版本与更新 (VersionUpdateTab)
+// =============================================================================
+class SettingsContentComponent::VersionUpdateTab final : public juce::Component
+{
+public:
+    VersionUpdateTab (const juce::File& storageDir,
+                      ManualCheckUpdateCallback onManualCheckUpdate,
+                      OpenUpdateDialogCallback onOpenUpdateDialog,
+                      const UpdateCheckResult& initialUpdateResult)
+        : storageDir_ (storageDir),
+          onManualCheckUpdate_ (std::move (onManualCheckUpdate)),
+          onOpenUpdateDialog_ (std::move (onOpenUpdateDialog))
+    {
+        appVersionLabel_.setText ("VoxRack v" + juce::String (getAppVersion()), juce::dontSendNotification);
+        appVersionLabel_.setFont (VoxRackLookAndFeel::makeFont (18.0f, true));
+        appVersionLabel_.setColour (juce::Label::textColourId, theme::kTextPrimary);
+        appVersionLabel_.setJustificationType (juce::Justification::centredLeft);
+        addAndMakeVisible (appVersionLabel_);
+
+        licenseLabel_.setText (u8 ("GNU AGPLv3 · Cross-Platform Vocal Rack"), juce::dontSendNotification);
+        licenseLabel_.setFont (VoxRackLookAndFeel::makeFont (12.5f, false));
+        licenseLabel_.setColour (juce::Label::textColourId, theme::kAccentCyan);
+        licenseLabel_.setJustificationType (juce::Justification::centredLeft);
+        addAndMakeVisible (licenseLabel_);
+
+        subtitleLabel_.setText (
+            u8 ("实时低延迟专业人声机架 · 支持 VST3 / AU 插件宿主、多轨分轨录音与 AI 调音"),
+            juce::dontSendNotification);
+        subtitleLabel_.setFont (VoxRackLookAndFeel::makeFont (11.5f, false));
+        subtitleLabel_.setColour (juce::Label::textColourId, theme::kTextSecondary);
+        subtitleLabel_.setJustificationType (juce::Justification::centredLeft);
+        addAndMakeVisible (subtitleLabel_);
+
+        updateHeaderLabel_.setText (u8 ("软件更新"), juce::dontSendNotification);
+        updateHeaderLabel_.setFont (VoxRackLookAndFeel::makeFont (13.0f, true));
+        updateHeaderLabel_.setColour (juce::Label::textColourId, theme::kAccentCyan);
+        updateHeaderLabel_.setJustificationType (juce::Justification::centredLeft);
+        addAndMakeVisible (updateHeaderLabel_);
+
+        const auto settings = UpdateManager::loadSettings (storageDir_);
+        autoCheckToggle_.setToggleState (settings.autoCheckOnStartup, juce::dontSendNotification);
+        autoCheckToggle_.onClick = [this]
+        {
+            auto current = UpdateManager::loadSettings (storageDir_);
+            current.autoCheckOnStartup = autoCheckToggle_.getToggleState();
+            UpdateManager::saveSettings (storageDir_, current);
+        };
+        addAndMakeVisible (autoCheckToggle_);
+
+        checkNowButton_.setColour (juce::TextButton::buttonColourId, theme::kAccentCyan);
+        checkNowButton_.setColour (juce::TextButton::textColourOffId, theme::kControlBg);
+        checkNowButton_.onClick = [this] { handleCheckNowClicked(); };
+        addAndMakeVisible (checkNowButton_);
+
+        openUpdateButton_.setColour (juce::TextButton::buttonColourId, theme::kWarningAmber);
+        openUpdateButton_.setColour (juce::TextButton::textColourOffId, theme::kControlBg);
+        openUpdateButton_.setVisible (false);
+        openUpdateButton_.onClick = [this]
+        {
+            if (onOpenUpdateDialog_ && latestResult_.ok && latestResult_.updateAvailable)
+                onOpenUpdateDialog_ (latestResult_);
+        };
+        addChildComponent (openUpdateButton_);
+
+        openReleasesButton_.setColour (juce::TextButton::buttonColourId, theme::kPanelElevated);
+        openReleasesButton_.setColour (juce::TextButton::textColourOffId, theme::kTextPrimary);
+        openReleasesButton_.onClick = []
+        {
+            juce::URL (UpdateManager::kDefaultReleasesPageUrl).launchInDefaultBrowser();
+        };
+        addAndMakeVisible (openReleasesButton_);
+
+        statusLabel_.setText (u8 ("点击“立即检查更新”从 GitHub Releases 获取最新版本信息。"),
+                              juce::dontSendNotification);
+        statusLabel_.setFont (VoxRackLookAndFeel::makeFont (12.0f, false));
+        statusLabel_.setColour (juce::Label::textColourId, theme::kTextSecondary);
+        statusLabel_.setJustificationType (juce::Justification::centredLeft);
+        statusLabel_.setMinimumHorizontalScale (0.78f);
+        addAndMakeVisible (statusLabel_);
+
+        securityHintLabel_.setText (
+            u8 ("所有更新包均仅从官方 GitHub HTTPS 域名下载并校验 SHA-256 指纹；多轨录音期间将禁止自动替换重启。"),
+            juce::dontSendNotification);
+        securityHintLabel_.setFont (VoxRackLookAndFeel::makeFont (11.0f, false));
+        securityHintLabel_.setColour (juce::Label::textColourId, theme::kTextMuted);
+        securityHintLabel_.setJustificationType (juce::Justification::topLeft);
+        addAndMakeVisible (securityHintLabel_);
+
+        if (initialUpdateResult.ok
+            && initialUpdateResult.updateAvailable
+            && initialUpdateResult.latestVersion != settings.skippedVersion)
+        {
+            applyCheckResult (initialUpdateResult);
+        }
+    }
+
+    void setKnownUpdateResult (const UpdateCheckResult& result)
+    {
+        if (checking_)
+            return;
+
+        if (! result.ok)
+        {
+            latestResult_ = {};
+            openUpdateButton_.setVisible (false);
+            statusLabel_.setText (u8 ("点击“立即检查更新”从 GitHub Releases 获取最新版本信息。"),
+                                  juce::dontSendNotification);
+            statusLabel_.setColour (juce::Label::textColourId, theme::kTextSecondary);
+            resized();
+            return;
+        }
+
+        const auto settings = UpdateManager::loadSettings (storageDir_);
+        if (result.updateAvailable && result.latestVersion == settings.skippedVersion)
+        {
+            latestResult_ = {};
+            openUpdateButton_.setVisible (false);
+            statusLabel_.setText (u8 ("已跳过版本 v") + formatVersionNumber (result.latestVersion),
+                                  juce::dontSendNotification);
+            statusLabel_.setColour (juce::Label::textColourId, theme::kTextMuted);
+            resized();
+            return;
+        }
+
+        applyCheckResult (result);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (theme::kBackground);
+
+        auto drawCard = [&g] (juce::Rectangle<int> bounds)
+        {
+            if (bounds.isEmpty())
+                return;
+            const auto r = bounds.toFloat().reduced (0.5f);
+            g.setColour (theme::kPanelSurface);
+            g.fillRoundedRectangle (r, 8.0f);
+            g.setColour (theme::kBorderLight.withAlpha (0.65f));
+            g.drawRoundedRectangle (r, 8.0f, 1.0f);
+        };
+
+        drawCard (aboutCardBounds_);
+        drawCard (updateCardBounds_);
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced (14);
+
+        aboutCardBounds_ = area.removeFromTop (108);
+        auto aboutInner = aboutCardBounds_.reduced (14, 12);
+        appVersionLabel_.setBounds (aboutInner.removeFromTop (28));
+        aboutInner.removeFromTop (4);
+        licenseLabel_.setBounds (aboutInner.removeFromTop (20));
+        aboutInner.removeFromTop (6);
+        subtitleLabel_.setBounds (aboutInner);
+
+        area.removeFromTop (12);
+
+        updateCardBounds_ = area.removeFromTop (196);
+        auto updateInner = updateCardBounds_.reduced (14, 12);
+        updateHeaderLabel_.setBounds (updateInner.removeFromTop (22));
+        updateInner.removeFromTop (8);
+        autoCheckToggle_.setBounds (updateInner.removeFromTop (24));
+        updateInner.removeFromTop (12);
+
+        auto btnRow = updateInner.removeFromTop (30);
+        checkNowButton_.setBounds (btnRow.removeFromLeft (132));
+        btnRow.removeFromLeft (8);
+        if (openUpdateButton_.isVisible())
+        {
+            openUpdateButton_.setBounds (btnRow.removeFromLeft (128));
+            btnRow.removeFromLeft (8);
+        }
+        else
+        {
+            openUpdateButton_.setBounds ({});
+        }
+        openReleasesButton_.setBounds (btnRow.removeFromLeft (168));
+
+        updateInner.removeFromTop (12);
+        statusLabel_.setBounds (updateInner.removeFromTop (22));
+        updateInner.removeFromTop (8);
+        securityHintLabel_.setBounds (updateInner);
+    }
+
+private:
+    static juce::String formatVersionNumber (const juce::String& raw)
+    {
+        juce::String clean = raw.trim();
+        if (clean.startsWithIgnoreCase ("v"))
+            clean = clean.substring (1).trim();
+        return clean;
+    }
+
+    void handleCheckNowClicked()
+    {
+        if (checking_)
+            return;
+
+        // Clear skippedVersion so manual check always surfaces any available release
+        auto settings = UpdateManager::loadSettings (storageDir_);
+        if (settings.skippedVersion.isNotEmpty())
+        {
+            settings.skippedVersion.clear();
+            UpdateManager::saveSettings (storageDir_, settings);
+        }
+
+        if (! onManualCheckUpdate_)
+        {
+            statusLabel_.setText (u8 ("更新检查服务暂不可用。"), juce::dontSendNotification);
+            statusLabel_.setColour (juce::Label::textColourId, theme::kTextMuted);
+            return;
+        }
+
+        checking_ = true;
+        checkNowButton_.setEnabled (false);
+        checkNowButton_.setButtonText (u8 ("正在检查..."));
+        openUpdateButton_.setVisible (false);
+        statusLabel_.setText (u8 ("正在检查 GitHub Releases 最新版本..."), juce::dontSendNotification);
+        statusLabel_.setColour (juce::Label::textColourId, theme::kAccentCyan);
+        resized();
+
+        juce::Component::SafePointer<VersionUpdateTab> safeThis (this);
+        onManualCheckUpdate_ ([safeThis] (const UpdateCheckResult& result)
+        {
+            if (safeThis == nullptr)
+                return;
+
+            safeThis->checking_ = false;
+            safeThis->checkNowButton_.setEnabled (true);
+            safeThis->checkNowButton_.setButtonText (u8 ("立即检查更新"));
+            safeThis->applyCheckResult (result);
+        });
+    }
+
+    void applyCheckResult (const UpdateCheckResult& result)
+    {
+        if (! result.ok)
+        {
+            latestResult_ = {};
+            openUpdateButton_.setVisible (false);
+            statusLabel_.setText (
+                u8 ("检查更新失败：") + (result.error.isNotEmpty() ? result.error : u8 ("网络请求失败")),
+                juce::dontSendNotification);
+            statusLabel_.setColour (juce::Label::textColourId, theme::kRecordCrimson);
+            resized();
+            return;
+        }
+
+        if (result.updateAvailable)
+        {
+            latestResult_ = result;
+            const juce::String cleanVer = formatVersionNumber (result.latestVersion);
+            statusLabel_.setText (u8 ("发现新版本 v") + cleanVer, juce::dontSendNotification);
+            statusLabel_.setColour (juce::Label::textColourId, theme::kWarningAmber);
+            openUpdateButton_.setVisible (true);
+            resized();
+            return;
+        }
+
+        latestResult_ = {};
+        openUpdateButton_.setVisible (false);
+        statusLabel_.setText (u8 ("当前已是最新版本"), juce::dontSendNotification);
+        statusLabel_.setColour (juce::Label::textColourId, theme::kSuccessGreen);
+        resized();
+    }
+
+    juce::File storageDir_;
+    ManualCheckUpdateCallback onManualCheckUpdate_;
+    OpenUpdateDialogCallback onOpenUpdateDialog_;
+
+    UpdateCheckResult latestResult_ {};
+    bool checking_ = false;
+
+    juce::Rectangle<int> aboutCardBounds_;
+    juce::Rectangle<int> updateCardBounds_;
+
+    juce::Label appVersionLabel_;
+    juce::Label licenseLabel_;
+    juce::Label subtitleLabel_;
+
+    juce::Label updateHeaderLabel_;
+    juce::ToggleButton autoCheckToggle_ { u8 ("启动 3 秒后在后台自动检查更新") };
+    juce::TextButton checkNowButton_ { u8 ("立即检查更新") };
+    juce::TextButton openUpdateButton_ { u8 ("打开更新窗口") };
+    juce::TextButton openReleasesButton_ { u8 ("打开 GitHub Releases") };
+    juce::Label statusLabel_;
+    juce::Label securityHintLabel_;
+};
+
+// =============================================================================
 // SettingsContentComponent
 // =============================================================================
 
 SettingsContentComponent::SettingsContentComponent (VoxRackEngine& engine,
                                                     PluginManager& pluginManager,
                                                     const juce::File& storageDir,
-                                                    int initialTabIndex)
+                                                    int initialTabIndex,
+                                                    ManualCheckUpdateCallback onManualCheckUpdate,
+                                                    OpenUpdateDialogCallback onOpenUpdateDialog,
+                                                    const UpdateCheckResult& initialUpdateResult)
 {
     tabs_.addTab (u8 ("音频设备与路由"), theme::kBackground,
                   new AudioRoutingTab (engine), true);
     tabs_.addTab (u8 ("第三方插件管理"), theme::kBackground,
                   new PluginManagerTab (pluginManager, storageDir), true);
-    tabs_.setCurrentTabIndex (std::clamp (initialTabIndex, 0, 1));
+
+    auto versionTab = std::make_unique<VersionUpdateTab> (
+        storageDir,
+        std::move (onManualCheckUpdate),
+        std::move (onOpenUpdateDialog),
+        initialUpdateResult);
+    versionUpdateTab_ = versionTab.get();
+    tabs_.addTab (u8 ("版本与更新"), theme::kBackground,
+                  versionTab.release(), true);
+
+    tabs_.setCurrentTabIndex (std::clamp (initialTabIndex, 0, 2));
     addAndMakeVisible (tabs_);
 
     setSize (740, 560);
@@ -403,7 +712,13 @@ SettingsContentComponent::SettingsContentComponent (VoxRackEngine& engine,
 
 void SettingsContentComponent::setCurrentTabIndex (int tabIndex)
 {
-    tabs_.setCurrentTabIndex (std::clamp (tabIndex, 0, 1));
+    tabs_.setCurrentTabIndex (std::clamp (tabIndex, 0, 2));
+}
+
+void SettingsContentComponent::setKnownUpdateResult (const UpdateCheckResult& checkResult)
+{
+    if (versionUpdateTab_ != nullptr)
+        versionUpdateTab_->setKnownUpdateResult (checkResult);
 }
 
 void SettingsContentComponent::resized()
@@ -419,11 +734,21 @@ SettingsDialogWindow::SettingsDialogWindow (VoxRackEngine& engine,
                                             PluginManager& pluginManager,
                                             const juce::File& storageDir,
                                             int initialTabIndex,
-                                            std::function<void()> onCloseCallback)
+                                            std::function<void()> onCloseCallback,
+                                            SettingsContentComponent::ManualCheckUpdateCallback onManualCheckUpdate,
+                                            SettingsContentComponent::OpenUpdateDialogCallback onOpenUpdateDialog,
+                                            const UpdateCheckResult& initialUpdateResult)
     : juce::DialogWindow (u8 ("VoxRack 设置"), theme::kBackground, true, true),
       onCloseCallback_ (std::move (onCloseCallback))
 {
-    auto content = std::make_unique<SettingsContentComponent> (engine, pluginManager, storageDir, initialTabIndex);
+    auto content = std::make_unique<SettingsContentComponent> (
+        engine,
+        pluginManager,
+        storageDir,
+        initialTabIndex,
+        std::move (onManualCheckUpdate),
+        std::move (onOpenUpdateDialog),
+        initialUpdateResult);
     content_ = content.get();
     setContentOwned (content.release(), true);
     setUsingNativeTitleBar (true);
@@ -438,6 +763,12 @@ void SettingsDialogWindow::selectTab (int tabIndex)
     if (content_ != nullptr)
         content_->setCurrentTabIndex (tabIndex);
     toFront (true);
+}
+
+void SettingsDialogWindow::setKnownUpdateResult (const UpdateCheckResult& checkResult)
+{
+    if (content_ != nullptr)
+        content_->setKnownUpdateResult (checkResult);
 }
 
 void SettingsDialogWindow::closeButtonPressed()

@@ -36,6 +36,11 @@ MainComponent::MainComponent()
         engine_.setMixerParams (m);
     };
     topBar_.onOpenAiTuningClicked = [this] { openAiTuningWindow(); };
+    topBar_.onOpenUpdateClicked = [this]
+    {
+        if (latestUpdateResult_.ok && latestUpdateResult_.updateAvailable)
+            openUpdateDialog (latestUpdateResult_);
+    };
     topBar_.onOpenSettingsClicked = [this] { openSettingsWindow (0); };
 
     // Wire ChannelStrip & Inspector cross-sync callbacks
@@ -70,6 +75,12 @@ MainComponent::MainComponent()
 MainComponent::~MainComponent()
 {
     stopTimer();
+
+    updateCheckCancel_.store (true, std::memory_order_release);
+    if (updateCheckThread_.joinable())
+        updateCheckThread_.join();
+    pendingUpdateCheckCallbacks_.clear();
+
     controlServer_.stop();
     pluginManager_.stopActiveScan();
 
@@ -77,6 +88,9 @@ MainComponent::~MainComponent()
     if (aiTuningWindow_ != nullptr)
         aiTuningWindow_->cancelActiveOperations();
     aiTuningWindow_.reset();
+    if (updateWindow_ != nullptr)
+        updateWindow_->cancelActiveOperations();
+    updateWindow_.reset();
     settingsWindow_.reset();
 
     if (engine_.getRecorder().isRecording())
@@ -133,6 +147,21 @@ void MainComponent::initializeAudioAndState()
             safeThis->syncAllUiFromEngine();
             if (safeThis->aiTuningWindow_ != nullptr)
                 safeThis->aiTuningWindow_->syncFromSession (true);
+        };
+
+        controlServer_.onPrepareQuitForUpdate = [safeThis]
+        {
+            juce::MessageManager::callAsync ([safeThis]
+            {
+                if (safeThis == nullptr)
+                    return;
+
+                if (safeThis->engine_.getRecorder().isRecording())
+                    return;
+
+                safeThis->savePersistentState();
+                juce::JUCEApplicationBase::quit();
+            });
         };
     }
 
@@ -423,6 +452,7 @@ void MainComponent::openSettingsWindow (int tabIndex)
         settingsClosePending_ = false;
         ++settingsCloseGeneration_;
         settingsWindow_->setVisible (true);
+        settingsWindow_->setKnownUpdateResult (latestUpdateResult_);
         settingsWindow_->selectTab (tabIndex);
         settingsWindow_->toFront (true);
         return;
@@ -454,11 +484,219 @@ void MainComponent::openSettingsWindow (int tabIndex)
                     safeThis->savePersistentState();
                 }
             });
+        },
+        [safeThis] (std::function<void (const UpdateCheckResult&)> onComplete)
+        {
+            if (safeThis != nullptr)
+                safeThis->startUpdateCheckAsync (true, std::move (onComplete));
+        },
+        [safeThis] (const UpdateCheckResult& checkResult)
+        {
+            if (safeThis != nullptr && checkResult.ok && checkResult.updateAvailable)
+            {
+                safeThis->latestUpdateResult_ = checkResult;
+                safeThis->openUpdateDialog (checkResult);
+            }
+        },
+        latestUpdateResult_);
+}
+
+void MainComponent::openUpdateDialog (const UpdateCheckResult& checkResult)
+{
+    if (updateWindow_ != nullptr)
+    {
+        updateClosePending_ = false;
+        ++updateCloseGeneration_;
+        updateWindow_->setCheckResult (checkResult);
+        updateWindow_->setVisible (true);
+        updateWindow_->toFront (true);
+        return;
+    }
+
+    updateClosePending_ = false;
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    updateWindow_ = std::make_unique<UpdateDialogWindow> (
+        engine_,
+        storageDir_,
+        checkResult,
+        [safeThis] (const StageResult& staged)
+        {
+            if (safeThis != nullptr)
+                safeThis->executeStagedSwapAndQuit (staged);
+        },
+        [safeThis] (const juce::String& skippedVer)
+        {
+            if (safeThis == nullptr)
+                return;
+
+            auto settings = UpdateManager::loadSettings (safeThis->storageDir_);
+            settings.skippedVersion = skippedVer.trim();
+            UpdateManager::saveSettings (safeThis->storageDir_, settings);
+            safeThis->topBar_.setAvailableUpdateVersion ({});
+            if (safeThis->settingsWindow_ != nullptr)
+                safeThis->settingsWindow_->setKnownUpdateResult (UpdateCheckResult {});
+            safeThis->topBar_.setStatusMessage (u8 ("已跳过版本 v") + skippedVer.trim(), false);
+        },
+        [safeThis]
+        {
+            if (safeThis == nullptr)
+                return;
+
+            safeThis->updateClosePending_ = true;
+            const uint64_t expectedGen = ++safeThis->updateCloseGeneration_;
+
+            juce::MessageManager::callAsync ([safeThis, expectedGen]
+            {
+                if (safeThis != nullptr
+                    && safeThis->updateClosePending_
+                    && safeThis->updateCloseGeneration_ == expectedGen)
+                {
+                    safeThis->updateClosePending_ = false;
+                    safeThis->updateWindow_.reset();
+                }
+            });
         });
+}
+
+void MainComponent::startUpdateCheckAsync (bool isManual,
+                                           std::function<void (const UpdateCheckResult&)> onComplete)
+{
+    if (isManual)
+    {
+        startupUpdateCountdownTicks_ = -1;
+        updateCheckWasManual_ = true;
+    }
+
+    if (onComplete)
+        pendingUpdateCheckCallbacks_.push_back (std::move (onComplete));
+
+    if (updateCheckInFlight_)
+        return;
+
+    if (updateCheckThread_.joinable())
+        updateCheckThread_.join();
+
+    updateCheckCancel_.store (false, std::memory_order_release);
+    updateCheckInFlight_ = true;
+
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    updateCheckThread_ = std::thread ([this, safeThis]
+    {
+        UpdateManager manager;
+        const UpdateCheckResult res = manager.checkForUpdatesSync (updateCheckCancel_);
+
+        if (updateCheckCancel_.load (std::memory_order_acquire))
+            return;
+
+        juce::MessageManager::callAsync ([safeThis, res]
+        {
+            if (safeThis != nullptr)
+                safeThis->handleUpdateCheckCompleted (res);
+        });
+    });
+}
+
+void MainComponent::handleUpdateCheckCompleted (const UpdateCheckResult& result)
+{
+    updateCheckInFlight_ = false;
+
+    auto callbacks = std::move (pendingUpdateCheckCallbacks_);
+    pendingUpdateCheckCallbacks_.clear();
+
+    const bool wasManual = updateCheckWasManual_;
+    updateCheckWasManual_ = false;
+
+    if (updateCheckCancel_.load (std::memory_order_acquire))
+        return;
+
+    const auto settings = UpdateManager::loadSettings (storageDir_);
+    if (result.ok && result.updateAvailable)
+    {
+        latestUpdateResult_ = result;
+        const bool isSkipped = (! wasManual)
+                               && settings.skippedVersion.isNotEmpty()
+                               && (result.latestVersion == settings.skippedVersion);
+        topBar_.setAvailableUpdateVersion (isSkipped ? juce::String() : result.latestVersion);
+
+        if (updateWindow_ != nullptr && ! isSkipped)
+            updateWindow_->setCheckResult (result);
+    }
+    else if (result.ok && ! result.updateAvailable)
+    {
+        latestUpdateResult_ = {};
+        topBar_.setAvailableUpdateVersion ({});
+    }
+
+    if (settingsWindow_ != nullptr && result.ok)
+        settingsWindow_->setKnownUpdateResult (result);
+
+    for (const auto& cb : callbacks)
+    {
+        if (cb)
+            cb (result);
+    }
+}
+
+void MainComponent::executeStagedSwapAndQuit (const StageResult& staged)
+{
+    if (engine_.getRecorder().isRecording())
+    {
+        topBar_.setStatusMessage (u8 ("正在多轨录音中，请先停止录音后再更新重启"), true);
+        juce::AlertWindow::showMessageBoxAsync (
+            juce::MessageBoxIconType::WarningIcon,
+            u8 ("无法在录音时更新"),
+            u8 ("检测到多轨录音仍在进行中，请先停止录音后再更新重启。"),
+            u8 ("知道了"));
+        return;
+    }
+
+    savePersistentState();
+    controlServer_.stop();
+
+    const SwapPlan plan {
+        UpdateManager::currentPlatform(),
+        UpdateInstaller::currentProcessId(),
+        0,
+        staged.target.targetRoot,
+        staged.stagedPath,
+        true
+    };
+
+    juce::String swapErr;
+    if (! UpdateInstaller::launchDetachedSwap (plan, swapErr))
+    {
+        if (staged.stagedPath != juce::File() && staged.stagedPath.exists())
+            staged.stagedPath.deleteRecursively();
+
+        controlServer_.start (storageDir_);
+        topBar_.setStatusMessage (u8 ("启动更新替换失败: ") + swapErr, true);
+        juce::AlertWindow::showMessageBoxAsync (
+            juce::MessageBoxIconType::WarningIcon,
+            u8 ("更新替换失败"),
+            u8 ("无法启动后台更新替换脚本：") + swapErr,
+            u8 ("知道了"));
+        return;
+    }
+
+    if (updateWindow_ != nullptr)
+        updateWindow_->cancelActiveOperations();
+
+    juce::JUCEApplicationBase::quit();
 }
 
 void MainComponent::timerCallback()
 {
+    if (startupUpdateCountdownTicks_ > 0)
+    {
+        --startupUpdateCountdownTicks_;
+        if (startupUpdateCountdownTicks_ == 0)
+        {
+            startupUpdateCountdownTicks_ = -1;
+            if (! updateCheckInFlight_ && UpdateManager::loadSettings (storageDir_).autoCheckOnStartup)
+                startUpdateCheckAsync (false, {});
+        }
+    }
+
     const auto levels = engine_.getMeterLevels();
 
     micStrip_.updateMeter (levels.micPeakDb);
