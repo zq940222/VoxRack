@@ -33,6 +33,12 @@ add_library(VoxRackCore STATIC
     src/agent/LocalControlClient.cpp
     src/agent/LocalControlServer.h
     src/agent/LocalControlServer.cpp
+    src/agent/SkillInstaller.h
+    src/agent/SkillInstaller.cpp
+    src/agent/McpStdioServer.h
+    src/agent/McpStdioServer.cpp
+    src/cli/CliRunner.h
+    src/cli/CliRunner.cpp
     src/audio/DriftCompensatedFifo.h
     src/audio/DriftCompensatedFifo.cpp
     src/audio/MultiStemRecorder.h
@@ -158,6 +164,41 @@ target_link_libraries(VoxRack
 )
 
 # ------------------------------------------------------------------------------
+# VoxRackCLI (companion CLI & MCP stdio server)
+# ------------------------------------------------------------------------------
+juce_add_console_app(VoxRackCLI
+    PRODUCT_NAME "voxrack-cli"
+)
+
+set_target_properties(VoxRackCLI PROPERTIES
+    OUTPUT_NAME "voxrack-cli"
+)
+
+target_sources(VoxRackCLI
+    PRIVATE
+        src/cli/CliMain.cpp
+)
+
+target_link_libraries(VoxRackCLI
+    PRIVATE
+        VoxRackCore
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags
+)
+
+if(APPLE)
+    add_dependencies(VoxRack VoxRackCLI)
+    add_custom_command(TARGET VoxRack POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:VoxRackCLI>"
+            "$<TARGET_BUNDLE_DIR:VoxRack>/Contents/MacOS/voxrack-cli"
+        COMMENT "Copying voxrack-cli into VoxRack.app/Contents/MacOS"
+    )
+endif()
+
+# ------------------------------------------------------------------------------
 # VoxRackTests (console test runner)
 # ------------------------------------------------------------------------------
 juce_add_console_app(VoxRackTests
@@ -177,6 +218,7 @@ target_sources(VoxRackTests
         tests/VoiceAnalyzerTests.cpp
         tests/VocalPatchProtocolTests.cpp
         tests/LocalControlServerTests.cpp
+        tests/CliAndMcpTests.cpp
 )
 
 target_link_libraries(VoxRackTests
