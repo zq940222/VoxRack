@@ -99,6 +99,8 @@ VoxRackEngine::~VoxRackEngine()
 
     if (recorder_.isRecording())
         recorder_.stopRecording();
+
+    voiceAnalyzer_.cancelCapture();
 }
 
 void VoxRackEngine::prepareForTesting (double sampleRate, int blockSize)
@@ -216,6 +218,7 @@ void VoxRackEngine::prepareInternal (double sampleRate, int blockSize)
     pluginRack_.prepare (safeRate, preparedBlockSize_);
     backingTrackPlayer_.prepare (safeRate, preparedBlockSize_);
     recorder_.prepare (safeRate, preparedBlockSize_);
+    voiceAnalyzer_.prepare (safeRate);
 
     const int fifoCapacity = std::max (16384, preparedBlockSize_ * 16);
     const int fifoTargetFill = std::max (1024, preparedBlockSize_ * 2);
@@ -433,6 +436,16 @@ MultiStemRecorder& VoxRackEngine::getRecorder() noexcept
     return recorder_;
 }
 
+VoiceAnalyzer& VoxRackEngine::getVoiceAnalyzer() noexcept
+{
+    return voiceAnalyzer_;
+}
+
+const VoiceAnalyzer& VoxRackEngine::getVoiceAnalyzer() const noexcept
+{
+    return voiceAnalyzer_;
+}
+
 MeterLevels VoxRackEngine::getMeterLevels() const noexcept
 {
     MeterLevels levels {};
@@ -457,6 +470,8 @@ void VoxRackEngine::audioDeviceStopped()
 {
     if (recorder_.isRecording())
         recorder_.stopRecording();
+
+    voiceAnalyzer_.cancelCapture();
 }
 
 void VoxRackEngine::audioDeviceIOCallbackWithContext (
@@ -640,6 +655,7 @@ void VoxRackEngine::processChunk (const float* const* micInputChannelData,
     // 2. Tap dry vocal pre-FX / pre-DSP
     juce::FloatVectorOperations::copy (dryPtrs[0], micPtrs[0], chunkSamples);
     juce::FloatVectorOperations::copy (dryPtrs[1], micPtrs[1], chunkSamples);
+    voiceAnalyzer_.pushDryStereoBlock (dryTapView);
 
     // 3. Built-in Vocal DSP chain -> VST3/AU Plugin Rack
     vocalDsp_.process (micView);

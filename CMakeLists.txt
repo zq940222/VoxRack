@@ -44,6 +44,8 @@ add_library(VoxRackCore STATIC
     src/dsp/VocalFxBus.cpp
     src/dsp/AutoDucker.h
     src/dsp/AutoDucker.cpp
+    src/dsp/VoiceAnalyzer.h
+    src/dsp/VoiceAnalyzer.cpp
     src/hosting/PluginManager.h
     src/hosting/PluginManager.cpp
     src/hosting/PluginRack.h
@@ -166,6 +168,7 @@ target_sources(VoxRackTests
         tests/BackingTrackTests.cpp
         tests/PluginRackTests.cpp
         tests/EngineAndSceneTests.cpp
+        tests/VoiceAnalyzerTests.cpp
 )
 
 target_link_libraries(VoxRackTests

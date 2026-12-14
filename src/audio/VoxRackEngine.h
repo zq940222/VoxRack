@@ -12,6 +12,7 @@
 #include "dsp/VocalChannelDsp.h"
 #include "dsp/VocalDspParams.h"
 #include "dsp/VocalFxBus.h"
+#include "dsp/VoiceAnalyzer.h"
 #include "hosting/PluginRack.h"
 
 #include <array>
@@ -95,6 +96,8 @@ public:
     PluginRack& getPluginRack() noexcept;
     BackingTrackPlayer& getBackingTrackPlayer() noexcept;
     MultiStemRecorder& getRecorder() noexcept;
+    VoiceAnalyzer& getVoiceAnalyzer() noexcept;
+    const VoiceAnalyzer& getVoiceAnalyzer() const noexcept;
 
     MeterLevels getMeterLevels() const noexcept;
 
@@ -169,6 +172,7 @@ private:
     PluginRack pluginRack_;
     BackingTrackPlayer backingTrackPlayer_;
     MultiStemRecorder recorder_;
+    VoiceAnalyzer voiceAnalyzer_;
 
     // Lock-free triple buffer for MixerParams handoff to audio thread
     std::array<MixerParams, 3> mixerSlots_ {};
