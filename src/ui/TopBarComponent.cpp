@@ -6,6 +6,53 @@
 
 namespace voxrack {
 
+void TopBarComponent::AiTuningButton::paintButton (juce::Graphics& g,
+                                                 bool shouldDrawButtonAsHighlighted,
+                                                 bool shouldDrawButtonAsDown)
+{
+    const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
+    const float alphaScale = isEnabled() ? 1.0f : 0.45f;
+
+    // Electric cyan-violet outer glow
+    const float glowAlpha = (shouldDrawButtonAsHighlighted ? 0.30f : 0.18f) * alphaScale;
+    juce::ColourGradient glowGrad (theme::kAccentCyan.withAlpha (glowAlpha), bounds.getX(), bounds.getY(),
+                                   theme::kAccentViolet.withAlpha (glowAlpha), bounds.getRight(), bounds.getBottom(), false);
+    g.setGradientFill (glowGrad);
+    g.fillRoundedRectangle (bounds.expanded (1.4f), 7.0f);
+
+    juce::Colour topCol (0xff1a2436);
+    juce::Colour botCol (0xff19182b);
+    if (shouldDrawButtonAsDown)
+    {
+        topCol = topCol.darker (0.25f);
+        botCol = botCol.darker (0.25f);
+    }
+    else if (shouldDrawButtonAsHighlighted)
+    {
+        topCol = topCol.brighter (0.18f);
+        botCol = botCol.brighter (0.18f);
+    }
+
+    juce::ColourGradient fillGrad (topCol, bounds.getX(), bounds.getY(),
+                                   botCol, bounds.getRight(), bounds.getBottom(), false);
+    g.setGradientFill (fillGrad);
+    g.fillRoundedRectangle (bounds, 6.0f);
+
+    // Subtle specular hairline
+    g.setColour (juce::Colours::white.withAlpha (0.12f * alphaScale));
+    g.drawHorizontalLine (static_cast<int> (bounds.getY()) + 1, bounds.getX() + 4.0f, bounds.getRight() - 4.0f);
+
+    // Electric cyan -> violet gradient stroke border
+    juce::ColourGradient borderGrad (theme::kAccentCyan.withAlpha (0.95f * alphaScale), bounds.getX(), bounds.getY(),
+                                     theme::kAccentViolet.withAlpha (0.95f * alphaScale), bounds.getRight(), bounds.getBottom(), false);
+    g.setGradientFill (borderGrad);
+    g.drawRoundedRectangle (bounds, 6.0f, 1.4f);
+
+    g.setColour (theme::kTextPrimary.withAlpha (alphaScale));
+    g.setFont (VoxRackLookAndFeel::makeFont (12.0f, true));
+    g.drawFittedText (getButtonText(), getLocalBounds().reduced (4, 1), juce::Justification::centred, 1);
+}
+
 TopBarComponent::TopBarComponent()
 {
     brandLabel_.setText ("VoxRack", juce::dontSendNotification);
@@ -17,6 +64,7 @@ TopBarComponent::TopBarComponent()
     statusLabel_.setFont (VoxRackLookAndFeel::makeFont (11.5f, false));
     statusLabel_.setColour (juce::Label::textColourId, theme::kTextSecondary);
     statusLabel_.setJustificationType (juce::Justification::centredLeft);
+    statusLabel_.setMinimumHorizontalScale (0.75f);
     addAndMakeVisible (statusLabel_);
 
     saveSceneButton_.onClick = [this]
@@ -54,6 +102,14 @@ TopBarComponent::TopBarComponent()
             onOpenRecordDirClicked();
     };
     addAndMakeVisible (openDirButton_);
+
+    aiTuningButton_.setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    aiTuningButton_.onClick = [this]
+    {
+        if (onOpenAiTuningClicked)
+            onOpenAiTuningClicked();
+    };
+    addAndMakeVisible (aiTuningButton_);
 
     monitorToggleButton_.setClickingTogglesState (true);
     monitorToggleButton_.onClick = [this]
@@ -284,14 +340,16 @@ void TopBarComponent::resized()
 {
     auto area = getLocalBounds().reduced (10, 6);
 
-    // Top row: Brand + Right-side controls (Monitor, Settings, Record cluster)
+    // Top row: Brand + Right-side controls (Settings, Monitor, AI Tuning, Record cluster)
     auto topRow = area.removeFromTop (32);
     brandLabel_.setBounds (topRow.removeFromLeft (124).withTrimmedLeft (32));
 
     settingsButton_.setBounds (topRow.removeFromRight (76).reduced (2, 1));
     topRow.removeFromRight (6);
     monitorToggleButton_.setBounds (topRow.removeFromRight (90).reduced (2, 1));
-    topRow.removeFromRight (16);
+    topRow.removeFromRight (6);
+    aiTuningButton_.setBounds (topRow.removeFromRight (102).reduced (2, 1));
+    topRow.removeFromRight (14);
 
     // Record cluster on right-center
     openDirButton_.setBounds (topRow.removeFromRight (68).reduced (2, 2));
@@ -302,7 +360,7 @@ void TopBarComponent::resized()
     recordButton_.setBounds (topRow.removeFromRight (84).reduced (2, 1));
 
     // Remaining middle space on top row for status message
-    topRow.removeFromRight (14);
+    topRow.removeFromRight (12);
     statusLabel_.setBounds (topRow);
 
     // Second row: Scene preset pills + Save Scene button

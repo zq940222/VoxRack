@@ -146,6 +146,8 @@ target_sources(VoxRack
         src/ui/ChannelStripComponents.cpp
         src/ui/EffectInspectorComponent.h
         src/ui/EffectInspectorComponent.cpp
+        src/ui/AiTuningDialog.h
+        src/ui/AiTuningDialog.cpp
         src/ui/SettingsDialog.h
         src/ui/SettingsDialog.cpp
         src/ui/MainComponent.h
