@@ -1,26 +1,64 @@
-export function App() {
+import React, { useEffect, useState } from 'react';
+import { BentoFeatures } from './components/BentoFeatures';
+import { DownloadSection } from './components/DownloadSection';
+import { FaqSection } from './components/FaqSection';
+import { Footer } from './components/Footer';
+import { HeroSection } from './components/HeroSection';
+import { Navbar } from './components/Navbar';
+import { SignalFlowSection } from './components/SignalFlowSection';
+import { StreamingGuide } from './components/StreamingGuide';
+import { I18nProvider } from './i18n/I18nContext';
+import {
+  detectVisitorOs,
+  fetchLatestReleaseDownloads,
+  getDefaultDownloads,
+  type ReleaseDownloads,
+  type VisitorOs,
+} from './utils/platform';
+
+function VoxRackLandingPage(): React.JSX.Element {
+  const [visitorOs] = useState<VisitorOs>(() => detectVisitorOs());
+  const [downloads, setDownloads] = useState<ReleaseDownloads>(() => getDefaultDownloads());
+
+  useEffect(() => {
+    let cancelled = false;
+
+    fetchLatestReleaseDownloads()
+      .then((resolved) => {
+        if (!cancelled && resolved.isDirectAsset) {
+          setDownloads(resolved);
+        }
+      })
+      .catch(() => {
+        // fetchLatestReleaseDownloads already falls back safely on all errors
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   return (
-    <div className="min-h-screen bg-studio-grid text-slate-100 flex items-center justify-center p-6">
-      <main className="studio-panel rounded-2xl px-8 py-10 max-w-xl w-full text-center">
-        <div className="inline-flex items-center gap-2.5 px-3 py-1 rounded-full glass-border bg-white/[0.03] text-xs studio-readout text-sky-300 mb-5">
-          <span className="h-2 w-2 rounded-full led-cyan" aria-hidden="true" />
-          <span>STUDIO CONSOLE READY</span>
-        </div>
-        <div className="flex items-center justify-center gap-3 mb-3">
-          <img
-            src="./icon.png"
-            alt="VoxRack Logo"
-            width={40}
-            height={40}
-            className="h-10 w-10 rounded-xl shadow-lg"
-          />
-          <h1 className="text-3xl font-bold tracking-tight text-white">VoxRack</h1>
-        </div>
-        <p className="text-sm text-slate-400">
-          跨平台实时人声机架调音台 · Real-Time Vocal Rack &amp; Live Mixer
-        </p>
+    <div className="min-h-screen bg-studio-grid text-slate-100 flex flex-col">
+      <Navbar downloads={downloads} />
+      <main className="flex-1">
+        <HeroSection visitorOs={visitorOs} downloads={downloads} />
+        <BentoFeatures />
+        <SignalFlowSection />
+        <StreamingGuide visitorOs={visitorOs} />
+        <DownloadSection visitorOs={visitorOs} downloads={downloads} />
+        <FaqSection />
       </main>
+      <Footer downloads={downloads} />
     </div>
+  );
+}
+
+export function App(): React.JSX.Element {
+  return (
+    <I18nProvider>
+      <VoxRackLandingPage />
+    </I18nProvider>
   );
 }
 
