@@ -285,12 +285,30 @@ bool validateAndNormalizeZipEntries (const juce::ZipFile& zip,
         }
     }
 
-    if (canUnwrapTopFolder && commonTopFolder.isNotEmpty())
+    auto isReservedTopLevelSegment = [] (const juce::String& seg)
+    {
+        return seg.equalsIgnoreCase (".voxrack-staged")
+            || seg.endsWithIgnoreCase (".bak");
+    };
+
+    if (canUnwrapTopFolder && commonTopFolder.isNotEmpty() && ! isReservedTopLevelSegment (commonTopFolder))
     {
         for (auto& item : outEntries)
         {
             if (! item.segments.isEmpty())
                 item.segments.remove (0);
+        }
+    }
+
+    for (const auto& item : outEntries)
+    {
+        if (item.segments.isEmpty())
+            continue;
+
+        if (isReservedTopLevelSegment (item.segments[0]))
+        {
+            errorOut = "ZIP archive contains reserved top-level entry name: " + item.rawName;
+            return false;
         }
     }
 
@@ -309,38 +327,6 @@ bool hasSymbolicParent (const juce::File& root, const juce::File& dir)
 
     return false;
 }
-
-#if JUCE_MAC
-bool runProcessWithTimeout (const juce::StringArray& args, int timeoutMs, juce::String& errorOut)
-{
-    juce::ChildProcess proc;
-    if (! proc.start (args, juce::ChildProcess::wantStdErr))
-    {
-        errorOut = "Failed to launch process: " + args[0];
-        return false;
-    }
-
-    if (! proc.waitForProcessToFinish (timeoutMs))
-    {
-        proc.kill();
-        proc.waitForProcessToFinish (1000);
-        errorOut = "Timed out waiting for " + args[0];
-        return false;
-    }
-
-    const juce::uint32 exitCode = proc.getExitCode();
-    if (exitCode != 0)
-    {
-        const juce::String stderrText = proc.readAllProcessOutput().trim();
-        errorOut = args[0] + " failed with exit code " + juce::String (static_cast<int> (exitCode));
-        if (stderrText.isNotEmpty())
-            errorOut += ": " + stderrText;
-        return false;
-    }
-
-    return true;
-}
-#endif
 
 juce::String escapePowerShellSingleQuoted (const juce::String& value)
 {
@@ -439,9 +425,16 @@ InstallTargetInfo UpdateInstaller::inspectInstallTarget (const juce::File& execu
 
 bool UpdateInstaller::extractWindowsZipToStaging (const juce::File& zipFile,
                                                   const juce::File& stagingDir,
-                                                  juce::String& errorOut)
+                                                  juce::String& errorOut,
+                                                  std::atomic<bool>* cancelFlag)
 {
     errorOut.clear();
+
+    if (cancelFlag != nullptr && cancelFlag->load (std::memory_order_acquire))
+    {
+        errorOut = "Cancelled";
+        return false;
+    }
 
     if (stagingDir == juce::File())
     {
@@ -482,6 +475,12 @@ bool UpdateInstaller::extractWindowsZipToStaging (const juce::File& zipFile,
 
     for (const auto& item : entries)
     {
+        if (cancelFlag != nullptr && cancelFlag->load (std::memory_order_acquire))
+        {
+            errorOut = "Cancelled";
+            return false;
+        }
+
         if (item.segments.isEmpty())
             continue;
 
@@ -548,6 +547,12 @@ bool UpdateInstaller::extractWindowsZipToStaging (const juce::File& zipFile,
         juce::int64 entryWritten = 0;
         while (! in->isExhausted())
         {
+            if (cancelFlag != nullptr && cancelFlag->load (std::memory_order_acquire))
+            {
+                errorOut = "Cancelled";
+                return false;
+            }
+
             const int bytesRead = in->read (copyBuffer.data(), static_cast<int> (copyBuffer.size()));
             if (bytesRead < 0)
             {
@@ -612,11 +617,89 @@ bool UpdateInstaller::extractWindowsZipToStaging (const juce::File& zipFile,
     return true;
 }
 
-bool UpdateInstaller::stageMacOsBundleFromVolume (const juce::File& mountedVolumeRoot,
-                                                  const juce::File& stagedBundlePath,
-                                                  juce::String& errorOut)
+bool UpdateInstaller::runProcessWithTimeout (const juce::StringArray& args,
+                                             int timeoutMs,
+                                             juce::String& errorOut,
+                                             std::atomic<bool>* cancelFlag)
 {
     errorOut.clear();
+
+    if (args.isEmpty())
+    {
+        errorOut = "Empty process arguments";
+        return false;
+    }
+
+    if (cancelFlag != nullptr && cancelFlag->load (std::memory_order_acquire))
+    {
+        errorOut = "Cancelled";
+        return false;
+    }
+
+    juce::ChildProcess proc;
+    if (! proc.start (args, juce::ChildProcess::wantStdErr))
+    {
+        errorOut = "Failed to launch process: " + args[0];
+        return false;
+    }
+
+    const juce::uint32 startMs = juce::Time::getMillisecondCounter();
+    const juce::uint32 maxWaitMs = static_cast<juce::uint32> (std::max (0, timeoutMs));
+
+    while (proc.isRunning())
+    {
+        if (cancelFlag != nullptr && cancelFlag->load (std::memory_order_acquire))
+        {
+            proc.kill();
+            proc.waitForProcessToFinish (1000);
+            errorOut = "Cancelled";
+            return false;
+        }
+
+        const juce::uint32 elapsedMs = juce::Time::getMillisecondCounter() - startMs;
+        if (elapsedMs >= maxWaitMs)
+        {
+            proc.kill();
+            proc.waitForProcessToFinish (1000);
+            errorOut = "Timed out waiting for " + args[0];
+            return false;
+        }
+
+        const juce::uint32 remainingMs = maxWaitMs - elapsedMs;
+        juce::Thread::sleep (static_cast<int> (std::min<juce::uint32> (10u, remainingMs)));
+    }
+
+    if (cancelFlag != nullptr && cancelFlag->load (std::memory_order_acquire))
+    {
+        errorOut = "Cancelled";
+        return false;
+    }
+
+    const juce::uint32 exitCode = proc.getExitCode();
+    if (exitCode != 0)
+    {
+        const juce::String stderrText = proc.readAllProcessOutput().trim();
+        errorOut = args[0] + " failed with exit code " + juce::String (static_cast<int> (exitCode));
+        if (stderrText.isNotEmpty())
+            errorOut += ": " + stderrText;
+        return false;
+    }
+
+    return true;
+}
+
+bool UpdateInstaller::stageMacOsBundleFromVolume (const juce::File& mountedVolumeRoot,
+                                                  const juce::File& stagedBundlePath,
+                                                  juce::String& errorOut,
+                                                  std::atomic<bool>* cancelFlag)
+{
+    errorOut.clear();
+
+    if (cancelFlag != nullptr && cancelFlag->load (std::memory_order_acquire))
+    {
+        errorOut = "Cancelled";
+        return false;
+    }
 
    #if JUCE_MAC
     const juce::File sourceBundle = mountedVolumeRoot.getChildFile ("VoxRack.app");
@@ -647,7 +730,8 @@ bool UpdateInstaller::stageMacOsBundleFromVolume (const juce::File& mountedVolum
                                                      sourceBundle.getFullPathName(),
                                                      stagedBundlePath.getFullPathName() },
                                  kDittoTimeoutMs,
-                                 errorOut))
+                                 errorOut,
+                                 cancelFlag))
     {
         return false;
     }
@@ -664,7 +748,8 @@ bool UpdateInstaller::stageMacOsBundleFromVolume (const juce::File& mountedVolum
                                                      "com.apple.quarantine",
                                                      stagedBundlePath.getFullPathName() },
                                  kXattrTimeoutMs,
-                                 errorOut))
+                                 errorOut,
+                                 cancelFlag))
     {
         return false;
     }
@@ -672,7 +757,7 @@ bool UpdateInstaller::stageMacOsBundleFromVolume (const juce::File& mountedVolum
     cleanupOnFailure.release();
     return true;
    #else
-    juce::ignoreUnused (mountedVolumeRoot, stagedBundlePath);
+    juce::ignoreUnused (mountedVolumeRoot, stagedBundlePath, cancelFlag);
     errorOut = "macOS bundle staging is only supported on macOS";
     return false;
    #endif
@@ -680,10 +765,19 @@ bool UpdateInstaller::stageMacOsBundleFromVolume (const juce::File& mountedVolum
 
 StageResult UpdateInstaller::stageUpdateBeforeQuit (const juce::File& verifiedPackageFile,
                                                     const juce::File& executableOrBundle,
-                                                    UpdatePlatform platform)
+                                                    UpdatePlatform platform,
+                                                    std::atomic<bool>* cancelFlag)
 {
     StageResult result;
     result.downloadedPackage = verifiedPackageFile;
+
+    if (cancelFlag != nullptr && cancelFlag->load (std::memory_order_acquire))
+    {
+        result.outcome = StageOutcome::Failed;
+        result.message = "Cancelled";
+        return result;
+    }
+
     result.target = inspectInstallTarget (executableOrBundle, platform);
 
     if (! result.target.isWritable)
@@ -706,7 +800,7 @@ StageResult UpdateInstaller::stageUpdateBeforeQuit (const juce::File& verifiedPa
     {
         const juce::File stagedDir = result.target.targetRoot.getChildFile (".voxrack-staged");
         juce::String extractError;
-        if (! extractWindowsZipToStaging (verifiedPackageFile, stagedDir, extractError))
+        if (! extractWindowsZipToStaging (verifiedPackageFile, stagedDir, extractError, cancelFlag))
         {
             result.outcome = StageOutcome::Failed;
             result.message = extractError;
@@ -745,7 +839,17 @@ StageResult UpdateInstaller::stageUpdateBeforeQuit (const juce::File& verifiedPa
                                           detachErr);
         }
 
-        mountDir.deleteRecursively();
+        if (! mountDir.deleteRecursively() && ! attached && mountDir.exists())
+        {
+            juce::String detachErr;
+            (void) runProcessWithTimeout (juce::StringArray { "/usr/bin/hdiutil",
+                                                              "detach",
+                                                              mountDir.getFullPathName(),
+                                                              "-force" },
+                                          kHdiutilDetachTimeoutMs,
+                                          detachErr);
+            mountDir.deleteRecursively();
+        }
     });
 
     juce::String hdiutilErr;
@@ -758,7 +862,8 @@ StageResult UpdateInstaller::stageUpdateBeforeQuit (const juce::File& verifiedPa
                                                      mountDir.getFullPathName(),
                                                      verifiedPackageFile.getFullPathName() },
                                  kHdiutilAttachTimeoutMs,
-                                 hdiutilErr))
+                                 hdiutilErr,
+                                 cancelFlag))
     {
         result.outcome = StageOutcome::Failed;
         result.message = hdiutilErr;
@@ -768,7 +873,7 @@ StageResult UpdateInstaller::stageUpdateBeforeQuit (const juce::File& verifiedPa
     attached = true;
 
     juce::String stageErr;
-    if (! stageMacOsBundleFromVolume (mountDir, stagedBundle, stageErr))
+    if (! stageMacOsBundleFromVolume (mountDir, stagedBundle, stageErr, cancelFlag))
     {
         result.outcome = StageOutcome::Failed;
         result.message = stageErr;
@@ -807,7 +912,8 @@ juce::String UpdateInstaller::buildPosixSwapScript()
         "RELAUNCH=\"$5\"\n"
         "BAK=\"${APP}.bak\"\n"
         "[ -d \"$STAGED\" ] || exit 1\n"
-        "rm -rf \"$BAK\"\n"
+        "rm -rf \"$BAK\" || exit 1\n"
+        "[ ! -e \"$BAK\" ] || exit 1\n"
         "if [ -e \"$APP\" ]; then\n"
         "  mv \"$APP\" \"$BAK\" || exit 1\n"
         "fi\n"
@@ -970,17 +1076,24 @@ bool UpdateInstaller::launchDetachedSwap (const SwapPlan& plan, juce::String& er
     }
 
     wchar_t sysDir[MAX_PATH] = {};
-    juce::String psExe = "powershell.exe";
     const UINT sysLen = GetSystemDirectoryW (sysDir, MAX_PATH);
-    if (sysLen > 0 && sysLen < MAX_PATH)
+    if (sysLen == 0 || sysLen >= MAX_PATH)
     {
-        const juce::File candidate = juce::File (juce::String (sysDir))
-            .getChildFile ("WindowsPowerShell")
-            .getChildFile ("v1.0")
-            .getChildFile ("powershell.exe");
-        if (candidate.existsAsFile())
-            psExe = candidate.getFullPathName();
+        errorOut = "Failed to locate Windows system directory for PowerShell";
+        return false;
     }
+
+    const juce::File candidate = juce::File (juce::String (sysDir))
+        .getChildFile ("WindowsPowerShell")
+        .getChildFile ("v1.0")
+        .getChildFile ("powershell.exe");
+    if (! candidate.existsAsFile())
+    {
+        errorOut = "Windows PowerShell executable not found at: " + candidate.getFullPathName();
+        return false;
+    }
+
+    const juce::String psExe = candidate.getFullPathName();
 
     const juce::String cmdLine = "\"" + psExe
         + "\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand "

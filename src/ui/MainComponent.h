@@ -55,7 +55,7 @@ private:
     void openUpdateDialog (const UpdateCheckResult& checkResult);
     void startUpdateCheckAsync (bool isManual, std::function<void (const UpdateCheckResult&)> onComplete);
     void handleUpdateCheckCompleted (const UpdateCheckResult& result);
-    void executeStagedSwapAndQuit (const StageResult& staged);
+    bool executeStagedSwapAndQuit (const StageResult& staged, juce::String& errorOut);
 
     VoxRackLookAndFeel lookAndFeel_;
 

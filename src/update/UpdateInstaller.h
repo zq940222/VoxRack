@@ -4,6 +4,8 @@
 
 #include <juce_core/juce_core.h>
 
+#include <atomic>
+
 namespace voxrack {
 
 enum class StageOutcome
@@ -52,16 +54,24 @@ public:
     // Cross-platform Zip-Slip-safe extractor (compiled & unit-tested on both macOS and Windows)
     static bool extractWindowsZipToStaging (const juce::File& zipFile,
                                             const juce::File& stagingDir,
-                                            juce::String& errorOut);
+                                            juce::String& errorOut,
+                                            std::atomic<bool>* cancelFlag = nullptr);
 
     // Copies VoxRack.app from a mounted DMG root into stagedBundlePath and strips quarantine
     static bool stageMacOsBundleFromVolume (const juce::File& mountedVolumeRoot,
                                             const juce::File& stagedBundlePath,
-                                            juce::String& errorOut);
+                                            juce::String& errorOut,
+                                            std::atomic<bool>* cancelFlag = nullptr);
+
+    static bool runProcessWithTimeout (const juce::StringArray& args,
+                                       int timeoutMs,
+                                       juce::String& errorOut,
+                                       std::atomic<bool>* cancelFlag = nullptr);
 
     static StageResult stageUpdateBeforeQuit (const juce::File& verifiedPackageFile,
                                               const juce::File& executableOrBundle,
-                                              UpdatePlatform platform = UpdateManager::currentPlatform());
+                                              UpdatePlatform platform = UpdateManager::currentPlatform(),
+                                              std::atomic<bool>* cancelFlag = nullptr);
 
     // Positional-arg /bin/sh swap script: $1=guiPid $2=cliPid $3=appPath $4=stagedPath $5=relaunchFlag("1"/"0")
     static juce::String buildPosixSwapScript();

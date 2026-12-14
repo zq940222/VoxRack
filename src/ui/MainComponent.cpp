@@ -519,10 +519,14 @@ void MainComponent::openUpdateDialog (const UpdateCheckResult& checkResult)
         engine_,
         storageDir_,
         checkResult,
-        [safeThis] (const StageResult& staged)
+        [safeThis] (const StageResult& staged, juce::String& errorOut) -> bool
         {
-            if (safeThis != nullptr)
-                safeThis->executeStagedSwapAndQuit (staged);
+            if (safeThis == nullptr)
+            {
+                errorOut = u8 ("主窗口已关闭，无法执行更新替换。");
+                return false;
+            }
+            return safeThis->executeStagedSwapAndQuit (staged, errorOut);
         },
         [safeThis] (const juce::String& skippedVer)
         {
@@ -534,7 +538,7 @@ void MainComponent::openUpdateDialog (const UpdateCheckResult& checkResult)
             UpdateManager::saveSettings (safeThis->storageDir_, settings);
             safeThis->topBar_.setAvailableUpdateVersion ({});
             if (safeThis->settingsWindow_ != nullptr)
-                safeThis->settingsWindow_->setKnownUpdateResult (UpdateCheckResult {});
+                safeThis->settingsWindow_->setKnownUpdateResult (safeThis->latestUpdateResult_);
             safeThis->topBar_.setStatusMessage (u8 ("已跳过版本 v") + skippedVer.trim(), false);
         },
         [safeThis]
@@ -637,17 +641,20 @@ void MainComponent::handleUpdateCheckCompleted (const UpdateCheckResult& result)
     }
 }
 
-void MainComponent::executeStagedSwapAndQuit (const StageResult& staged)
+bool MainComponent::executeStagedSwapAndQuit (const StageResult& staged, juce::String& errorOut)
 {
+    errorOut.clear();
+
     if (engine_.getRecorder().isRecording())
     {
+        errorOut = u8 ("检测到多轨录音仍在进行中，请先停止录音后再更新重启。");
         topBar_.setStatusMessage (u8 ("正在多轨录音中，请先停止录音后再更新重启"), true);
         juce::AlertWindow::showMessageBoxAsync (
             juce::MessageBoxIconType::WarningIcon,
             u8 ("无法在录音时更新"),
-            u8 ("检测到多轨录音仍在进行中，请先停止录音后再更新重启。"),
+            errorOut,
             u8 ("知道了"));
-        return;
+        return false;
     }
 
     savePersistentState();
@@ -669,19 +676,21 @@ void MainComponent::executeStagedSwapAndQuit (const StageResult& staged)
             staged.stagedPath.deleteRecursively();
 
         controlServer_.start (storageDir_);
-        topBar_.setStatusMessage (u8 ("启动更新替换失败: ") + swapErr, true);
+        errorOut = swapErr.isNotEmpty() ? swapErr : u8 ("无法启动后台更新替换脚本。");
+        topBar_.setStatusMessage (u8 ("启动更新替换失败: ") + errorOut, true);
         juce::AlertWindow::showMessageBoxAsync (
             juce::MessageBoxIconType::WarningIcon,
             u8 ("更新替换失败"),
-            u8 ("无法启动后台更新替换脚本：") + swapErr,
+            u8 ("无法启动后台更新替换脚本：") + errorOut,
             u8 ("知道了"));
-        return;
+        return false;
     }
 
     if (updateWindow_ != nullptr)
         updateWindow_->cancelActiveOperations();
 
     juce::JUCEApplicationBase::quit();
+    return true;
 }
 
 void MainComponent::timerCallback()

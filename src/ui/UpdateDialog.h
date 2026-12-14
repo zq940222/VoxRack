@@ -21,7 +21,7 @@ public:
     UpdateContentComponent (VoxRackEngine& engine,
                             const juce::File& storageDir,
                             const UpdateCheckResult& checkResult,
-                            std::function<void (const StageResult&)> onReadyToQuitAndSwap,
+                            std::function<bool (const StageResult&, juce::String& errorOut)> onReadyToQuitAndSwap,
                             std::function<void (const juce::String& skippedVer)> onVersionSkipped,
                             std::function<void()> onDismissRequested);
     ~UpdateContentComponent() override;
@@ -60,6 +60,8 @@ private:
 
     void startDownloadAndStage();
     void cleanupWorker();
+    void cleanupPendingStagedDir();
+    void triggerSwapAndQuit (const StageResult& stageRes);
 
     void onWorkerProgress (uint64_t generation, juce::int64 downloadedBytes, juce::int64 totalBytes, InstallPhase phase);
     void onWorkerUnverifiedDownloaded (uint64_t generation, const juce::File& destFile);
@@ -69,7 +71,7 @@ private:
     VoxRackEngine& engine_;
     juce::File storageDir_;
     UpdateCheckResult checkResult_;
-    std::function<void (const StageResult&)> onReadyToQuitAndSwap_;
+    std::function<bool (const StageResult&, juce::String& errorOut)> onReadyToQuitAndSwap_;
     std::function<void (const juce::String&)> onVersionSkipped_;
     std::function<void()> onDismissRequested_;
 
@@ -122,7 +124,7 @@ public:
     UpdateDialogWindow (VoxRackEngine& engine,
                         const juce::File& storageDir,
                         const UpdateCheckResult& checkResult,
-                        std::function<void (const StageResult&)> onReadyToQuitAndSwap,
+                        std::function<bool (const StageResult&, juce::String& errorOut)> onReadyToQuitAndSwap,
                         std::function<void (const juce::String& skippedVer)> onVersionSkipped,
                         std::function<void()> onCloseCallback);
     ~UpdateDialogWindow() override;

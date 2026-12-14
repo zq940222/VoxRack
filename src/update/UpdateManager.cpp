@@ -6,6 +6,7 @@
 #include <juce_cryptography/juce_cryptography.h>
 
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -75,6 +76,12 @@ juce::String extractUrlOrigin (const juce::String& url)
     return url.substring (0, schemeLen + authorityEnd);
 }
 
+bool isGitHubApiUrl (const juce::String& url) noexcept
+{
+    const juce::String origin = extractUrlOrigin (url).toLowerCase();
+    return origin == "https://api.github.com" || origin == "https://api.github.com:443";
+}
+
 juce::String resolveRedirectUrl (const juce::String& currentUrl, const juce::String& location)
 {
     const juce::String trimmed = location.trim();
@@ -126,7 +133,7 @@ juce::int64 readJsonInt64Prop (const juce::DynamicObject* obj, const juce::Ident
     if (value.isDouble())
     {
         const double asDouble = static_cast<double> (value);
-        if (asDouble >= 0.0)
+        if (std::isfinite (asDouble) && asDouble >= 0.0 && asDouble < 9223372036854775808.0)
             return static_cast<juce::int64> (asDouble);
     }
 
@@ -180,9 +187,12 @@ bool JuceWebHttpTransport::getSingleHop (const juce::String& url,
         return false;
     }
 
+    const juce::String acceptHeader = isGitHubApiUrl (url)
+                                          ? juce::String ("application/vnd.github+json")
+                                          : juce::String ("*/*");
     const juce::String extraHeaders =
         "User-Agent: VoxRack-Updater/" + juce::String (getAppVersion()) + "\r\n"
-        "Accept: application/vnd.github+json\r\n";
+        "Accept: " + acceptHeader + "\r\n";
 
     juce::WebInputStream stream (juce::URL::createWithoutParsing (url), false);
     stream.withExtraHeaders (extraHeaders)
@@ -406,7 +416,8 @@ juce::String UpdateManager::computeFileSha256Hex (const juce::File& file)
     if (stream.failedToOpen())
         return {};
 
-    return juce::SHA256 (stream).toHexString().toLowerCase();
+    juce::BufferedInputStream buffered (&stream, 65536, false);
+    return juce::SHA256 (buffered).toHexString().toLowerCase();
 }
 
 juce::String UpdateManager::parseSha256SumsForAsset (const juce::String& sumsText,

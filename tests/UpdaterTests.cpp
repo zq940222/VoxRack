@@ -493,6 +493,20 @@ private:
         expect (abcFile.replaceWithData ("abc", 3));
         expectEquals (voxrack::UpdateManager::computeFileSha256Hex (abcFile), abcSha);
 
+        // Multi-chunk (>64 KB) buffered SHA-256 hash matches in-memory SHA-256
+        {
+            juce::MemoryBlock largeData (200 * 1024, false);
+            auto* bytes = static_cast<juce::uint8*> (largeData.getData());
+            for (size_t i = 0; i < largeData.getSize(); ++i)
+                bytes[i] = static_cast<juce::uint8> ((i * 131u + 17u) & 0xFFu);
+
+            const juce::String expectedLargeSha =
+                juce::SHA256 (largeData.getData(), largeData.getSize()).toHexString().toLowerCase();
+            const juce::File largeFile = tempDir.getChildFile ("large_200k.bin");
+            expect (largeFile.replaceWithData (largeData.getData(), largeData.getSize()));
+            expectEquals (voxrack::UpdateManager::computeFileSha256Hex (largeFile), expectedLargeSha);
+        }
+
         tempDir.deleteRecursively();
     }
 
@@ -681,6 +695,29 @@ private:
                 voxrack::UpdatePlatform::MacOS);
             expect (! untrustedRes.ok);
             expect (! untrustedRes.updateAvailable);
+
+            // Out-of-range double asset sizes must not overflow int64_t (fallback to 0)
+            const juce::String hugeSizeJson =
+                "{\"tag_name\":\"v0.2.0\",\"draft\":false,\"prerelease\":false,\"assets\":["
+                "{\"name\":\"VoxRack-macOS.dmg\",\"browser_download_url\":\"https://github.com/zq940222/VoxRack/releases/download/v0.2.0/VoxRack-macOS.dmg\","
+                "\"size\":1e30,\"digest\":\"sha256:" + macSha + "\"}]}";
+            const auto hugeSizeRes = voxrack::UpdateManager::parseGitHubReleaseJson (
+                hugeSizeJson,
+                "0.1.0",
+                voxrack::UpdatePlatform::MacOS);
+            expect (hugeSizeRes.ok, hugeSizeRes.error);
+            expectEquals (hugeSizeRes.asset.sizeBytes, static_cast<juce::int64> (0));
+
+            const juce::String boundarySizeJson =
+                "{\"tag_name\":\"v0.2.0\",\"draft\":false,\"prerelease\":false,\"assets\":["
+                "{\"name\":\"VoxRack-macOS.dmg\",\"browser_download_url\":\"https://github.com/zq940222/VoxRack/releases/download/v0.2.0/VoxRack-macOS.dmg\","
+                "\"size\":9223372036854775808.0,\"digest\":\"sha256:" + macSha + "\"}]}";
+            const auto boundarySizeRes = voxrack::UpdateManager::parseGitHubReleaseJson (
+                boundarySizeJson,
+                "0.1.0",
+                voxrack::UpdatePlatform::MacOS);
+            expect (boundarySizeRes.ok, boundarySizeRes.error);
+            expectEquals (boundarySizeRes.asset.sizeBytes, static_cast<juce::int64> (0));
         }
     }
 
@@ -1205,6 +1242,74 @@ private:
             expect (! stagingDir.exists());
         }
 
+        // 6. Reserved top-level names (.voxrack-staged and *.bak, case-insensitive) are rejected cleanly
+        {
+            const juce::File reservedBox = tempDir.getChildFile ("reserved_names_box");
+            expect (reservedBox.createDirectory());
+            const juce::File stagingDir = reservedBox.getChildFile (".voxrack-staged");
+
+            const std::vector<std::vector<std::pair<juce::String, juce::MemoryBlock>>> badArchives {
+                {
+                    { "VoxRack.exe", makeBlock ("GUI") },
+                    { "voxrack-cli.exe", makeBlock ("CLI") },
+                    { ".voxrack-staged/foo", makeBlock ("COLLIDE") }
+                },
+                {
+                    { "VoxRack.exe", makeBlock ("GUI") },
+                    { "voxrack-cli.exe", makeBlock ("CLI") },
+                    { ".VOXRACK-STAGED/bar.txt", makeBlock ("COLLIDE") }
+                },
+                {
+                    { "VoxRack.exe", makeBlock ("GUI") },
+                    { "voxrack-cli.exe", makeBlock ("CLI") },
+                    { "VoxRack.exe.bak", makeBlock ("BAK_COLLIDE") }
+                },
+                {
+                    { "VoxRack.exe", makeBlock ("GUI") },
+                    { "voxrack-cli.exe", makeBlock ("CLI") },
+                    { "helper.BAK", makeBlock ("BAK_COLLIDE") }
+                },
+                {
+                    { "VoxRack-v0.2.0-win64/VoxRack.exe", makeBlock ("GUI") },
+                    { "VoxRack-v0.2.0-win64/voxrack-cli.exe", makeBlock ("CLI") },
+                    { "VoxRack-v0.2.0-win64/.voxrack-staged/foo", makeBlock ("NESTED_COLLIDE") }
+                },
+                {
+                    { "VoxRack-v0.2.0-win64/VoxRack.exe", makeBlock ("GUI") },
+                    { "VoxRack-v0.2.0-win64/voxrack-cli.exe", makeBlock ("CLI") },
+                    { "VoxRack-v0.2.0-win64/VoxRack.exe.bak", makeBlock ("NESTED_BAK_COLLIDE") }
+                },
+                {
+                    { ".voxrack-staged/VoxRack.exe", makeBlock ("GUI") },
+                    { ".voxrack-staged/voxrack-cli.exe", makeBlock ("CLI") }
+                }
+            };
+
+            for (size_t idx = 0; idx < badArchives.size(); ++idx)
+            {
+                const juce::File badZip = tempDir.getChildFile ("reserved_" + juce::String (static_cast<int> (idx)) + ".zip");
+                expect (writeZipFromEntries (badZip, badArchives[idx]));
+
+                juce::String err;
+                expect (! voxrack::UpdateInstaller::extractWindowsZipToStaging (badZip, stagingDir, err),
+                        "Expected rejection for reserved top-level ZIP archive #" + juce::String (static_cast<int> (idx)));
+                expect (err.isNotEmpty());
+                expect (! stagingDir.exists());
+            }
+
+            // Pre-cancelled cancelFlag aborts Windows ZIP staging cleanly
+            const juce::File validCancelZip = tempDir.getChildFile ("valid_cancel.zip");
+            expect (writeZipFromEntries (validCancelZip, {
+                { "VoxRack.exe", makeBlock ("GUI") },
+                { "voxrack-cli.exe", makeBlock ("CLI") }
+            }));
+            std::atomic<bool> preCancelled { true };
+            juce::String cancelErr;
+            expect (! voxrack::UpdateInstaller::extractWindowsZipToStaging (validCancelZip, stagingDir, cancelErr, &preCancelled));
+            expectEquals (cancelErr, juce::String ("Cancelled"));
+            expect (! stagingDir.exists());
+        }
+
         tempDir.deleteRecursively();
     }
 
@@ -1301,6 +1406,41 @@ private:
             expect (! appsDir.getChildFile ("VoxRack.app.bak").exists());
         }
 
+        // 4b. Pre-existing non-removable .bak directory must fail closed without moving APP inside BAK
+        if (::geteuid() != 0)
+        {
+            const juce::File lockedBakDir = tempDir.getChildFile ("LockedBakCase");
+            const juce::File lockedBakApp = lockedBakDir.getChildFile ("VoxRack.app");
+            const juce::File lockedBakStaged = lockedBakDir.getChildFile (".VoxRack.app.staged");
+            const juce::File preExistingBak = lockedBakDir.getChildFile ("VoxRack.app.bak");
+            const juce::File preExistingBakNested = preExistingBak.getChildFile ("nested");
+            const juce::File preExistingBakFile = preExistingBakNested.getChildFile ("locked.txt");
+
+            expect (lockedBakApp.getChildFile ("Contents/MacOS").createDirectory());
+            expect (lockedBakApp.getChildFile ("Contents/MacOS/VoxRack").replaceWithText ("v0.1.0"));
+            expect (lockedBakStaged.getChildFile ("Contents/MacOS").createDirectory());
+            expect (lockedBakStaged.getChildFile ("Contents/MacOS/VoxRack").replaceWithText ("v0.2.0"));
+            expect (preExistingBakNested.createDirectory());
+            expect (preExistingBakFile.replaceWithText ("immutable"));
+
+            ScopedDirModeGuard bakNestedGuard { preExistingBakNested, 0755 };
+            expectEquals (::chmod (preExistingBakNested.getFullPathName().toRawUTF8(), 0555), 0);
+
+            juce::ChildProcess sh;
+            expect (sh.start (juce::StringArray {
+                "/bin/sh", "-c", swapScript, "_",
+                "0", "0",
+                lockedBakApp.getFullPathName(),
+                lockedBakStaged.getFullPathName(),
+                "0"
+            }));
+            expect (sh.waitForProcessToFinish (10000));
+            expect (sh.getExitCode() != 0);
+            expectEquals (lockedBakApp.getChildFile ("Contents/MacOS/VoxRack").loadFileAsString(), juce::String ("v0.1.0"));
+            expect (! preExistingBak.getChildFile ("VoxRack.app").exists());
+            expect (lockedBakStaged.exists());
+        }
+
         // 5. launchDetachedSwap executes asynchronously without blocking caller
         {
             const juce::File detachedDir = tempDir.getChildFile ("Detached");
@@ -1362,6 +1502,109 @@ private:
             expectEquals (dmgStage.stagedPath.getFullPathName(), dmgApps.getChildFile (".VoxRack.app.staged").getFullPathName());
             expectEquals (dmgStage.stagedPath.getChildFile ("Contents/MacOS/VoxRack").loadFileAsString(), juce::String ("v0.2.0"));
             expectEquals (dmgStage.stagedPath.getChildFile ("Contents/MacOS/voxrack-cli").loadFileAsString(), juce::String ("cli-0.2.0"));
+
+            // 7. Cancelable staging subprocesses: runProcessWithTimeout & stageUpdateBeforeQuit cancel cleanly <= 100ms
+            {
+                std::atomic<bool> sleepCancel { false };
+                double cancelIssuedMs = 0.0;
+                std::thread cancelThread ([&sleepCancel, &cancelIssuedMs]
+                {
+                    juce::Thread::sleep (30);
+                    cancelIssuedMs = juce::Time::getMillisecondCounterHiRes();
+                    sleepCancel.store (true, std::memory_order_release);
+                });
+
+                juce::String procErr;
+                const bool procOk = voxrack::UpdateInstaller::runProcessWithTimeout (
+                    juce::StringArray { "/bin/sleep", "5" },
+                    5000,
+                    procErr,
+                    &sleepCancel);
+                const double procDoneMs = juce::Time::getMillisecondCounterHiRes();
+                cancelThread.join();
+
+                expect (! procOk);
+                expectEquals (procErr, juce::String ("Cancelled"));
+                expect (cancelIssuedMs > 0.0);
+                expect ((procDoneMs - cancelIssuedMs) <= 100.0,
+                        "Expected child kill within <=100ms, took " + juce::String (procDoneMs - cancelIssuedMs, 1) + "ms");
+            }
+
+            // Pre-cancelled stageMacOsBundleFromVolume and stageUpdateBeforeQuit clean up and fail fast
+            {
+                const juce::File preCancelApps = tempDir.getChildFile ("PreCancelApps");
+                const juce::File preCancelGui = preCancelApps.getChildFile ("VoxRack.app/Contents/MacOS/VoxRack");
+                const juce::File preCancelStaged = preCancelApps.getChildFile (".VoxRack.app.staged");
+                expect (preCancelGui.getParentDirectory().createDirectory());
+                expect (preCancelGui.replaceWithText ("v0.1.0"));
+
+                std::atomic<bool> preCancelled { true };
+                juce::String volCancelErr;
+                expect (! voxrack::UpdateInstaller::stageMacOsBundleFromVolume (mntRoot, preCancelStaged, volCancelErr, &preCancelled));
+                expectEquals (volCancelErr, juce::String ("Cancelled"));
+                expect (! preCancelStaged.exists());
+
+                const auto preStage = voxrack::UpdateInstaller::stageUpdateBeforeQuit (
+                    dmgFile, preCancelGui, voxrack::UpdatePlatform::MacOS, &preCancelled);
+                expect (preStage.outcome == voxrack::StageOutcome::Failed);
+                expectEquals (preStage.message, juce::String ("Cancelled"));
+                expect (! preCancelStaged.exists());
+            }
+
+            // Mid-flight cancellation during DMG staging leaves no .staged dir and detaches DMG cleanly
+            {
+                const juce::File bigSrc = tempDir.getChildFile ("big_dmg_src");
+                const juce::File bigGui = bigSrc.getChildFile ("VoxRack.app/Contents/MacOS/VoxRack");
+                const juce::File bigPayload = bigSrc.getChildFile ("VoxRack.app/Contents/Resources/payload.bin");
+                expect (bigGui.getParentDirectory().createDirectory());
+                expect (bigPayload.getParentDirectory().createDirectory());
+                expect (bigGui.replaceWithText ("v0.2.0"));
+
+                juce::MemoryBlock payload (8 * 1024 * 1024, false);
+                auto* payloadBytes = static_cast<juce::uint8*> (payload.getData());
+                for (size_t i = 0; i < payload.getSize(); ++i)
+                    payloadBytes[i] = static_cast<juce::uint8> ((i * 73u + 19u) & 0xFFu);
+                expect (bigPayload.replaceWithData (payload.getData(), payload.getSize()));
+
+                const juce::File bigDmg = tempDir.getChildFile ("VoxRack-cancel-mid.dmg");
+                juce::ChildProcess bigDmgCreator;
+                expect (bigDmgCreator.start (juce::StringArray {
+                    "/usr/bin/hdiutil", "create",
+                    "-volname", "VoxRackCancelMid",
+                    "-srcfolder", bigSrc.getFullPathName(),
+                    "-ov", "-format", "UDRO",
+                    bigDmg.getFullPathName()
+                }, 0));
+                expect (bigDmgCreator.waitForProcessToFinish (20000));
+                expectEquals (static_cast<int> (bigDmgCreator.getExitCode()), 0);
+
+                const juce::File midApps = tempDir.getChildFile ("MidCancelApps");
+                const juce::File midGui = midApps.getChildFile ("VoxRack.app/Contents/MacOS/VoxRack");
+                expect (midGui.getParentDirectory().createDirectory());
+                expect (midGui.replaceWithText ("v0.1.0"));
+
+                std::atomic<bool> midCancel { false };
+                voxrack::StageResult midRes;
+                std::thread stageThread ([&]
+                {
+                    midRes = voxrack::UpdateInstaller::stageUpdateBeforeQuit (
+                        bigDmg, midGui, voxrack::UpdatePlatform::MacOS, &midCancel);
+                });
+
+                juce::Thread::sleep (25);
+                midCancel.store (true, std::memory_order_release);
+                stageThread.join();
+
+                expect (midRes.outcome == voxrack::StageOutcome::Failed, midRes.message);
+                expect (! midApps.getChildFile (".VoxRack.app.staged").exists());
+
+                juce::ChildProcess hdiutilInfo;
+                expect (hdiutilInfo.start (juce::StringArray { "/usr/bin/hdiutil", "info" }));
+                expect (hdiutilInfo.waitForProcessToFinish (10000));
+                const juce::String infoText = hdiutilInfo.readAllProcessOutput();
+                expect (! infoText.contains ("VoxRack-cancel-mid.dmg"),
+                        "Cancelled DMG staging must not leak mounted image");
+            }
         }
 
         tempDir.deleteRecursively();
@@ -2216,6 +2459,97 @@ private:
                 roServer.stop();
             }
 #endif
+
+            // Relative or malformed executablePath in runtime.json safely falls back to selfExe without asserting
+            {
+                const juce::File fallbackDir = tempDir.getChildFile ("RelPathFallback");
+                const juce::File fallbackStorage = tempDir.getChildFile ("storage_rel_fallback");
+                expect (fallbackDir.createDirectory());
+                expect (fallbackStorage.createDirectory());
+
+                const juce::File fallbackCli = fallbackDir.getChildFile ("voxrack-cli.exe");
+                expect (fallbackCli.replaceWithText ("cli-0.1.0"));
+
+                voxrack::VoxRackEngine relEngine;
+                relEngine.prepareForTesting (48000.0, 512);
+                voxrack::SceneManager relScenes;
+                voxrack::AgentTuningSession relTuning;
+                voxrack::LocalControlServer relServer (relEngine, relScenes, nullptr, relTuning);
+                relServer.setExecutablePathOverride ("VoxRack.exe");
+                expect (relServer.start (fallbackStorage, 0));
+
+                auto relTransport = std::make_shared<MockHttpTransport>();
+                ScriptedHopResponse apiRespRel;
+                apiRespRel.statusCode = 200;
+                apiRespRel.chunks = {
+                    makeReleaseJsonWithSizes ("sha256:" + zipSha, 1024, "sha256:" + zipSha,
+                                              static_cast<juce::int64> (zipBytes.getSize()), "v99.0.0")
+                };
+                relTransport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, std::move (apiRespRel));
+
+                ScriptedHopResponse dlRespRel;
+                dlRespRel.statusCode = 200;
+                dlRespRel.binaryChunks = { zipBytes };
+                relTransport->setResponse ("https://github.com/zq940222/VoxRack/releases/download/v99.0.0/VoxRack-Windows-x64.zip",
+                                           std::move (dlRespRel));
+
+                voxrack::SwapPlan relPlan;
+                int relSwapCalls = 0;
+                voxrack::CliUpdateHooks relHooks;
+                relHooks.transport = relTransport;
+                relHooks.platformOverride = voxrack::UpdatePlatform::WindowsX64;
+                relHooks.launchSwapOverride = [&relPlan, &relSwapCalls] (const voxrack::SwapPlan& plan, juce::String&)
+                {
+                    ++relSwapCalls;
+                    relPlan = plan;
+                    return true;
+                };
+
+                juce::String outRel, errRel;
+                const int rcRel = runCliHelper ({ "update", "--yes", "--no-restart" },
+                                                fallbackStorage, fallbackCli, {}, &relHooks, outRel, errRel);
+                expectEquals (rcRel, 0);
+                expect (errRel.isEmpty(), errRel);
+                expectEquals (relSwapCalls, 1);
+                expectEquals (relPlan.targetRoot.getFullPathName(), fallbackDir.getFullPathName());
+                expectEquals (relPlan.stagedPath.getFullPathName(), fallbackDir.getChildFile (".voxrack-staged").getFullPathName());
+
+                // Also verify macOS relative/malformed runtime.json path falls back cleanly to selfExe
+                relServer.setExecutablePathOverride ("relative/VoxRack.app/Contents/MacOS/VoxRack");
+                relTransport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, ScriptedHopResponse {
+                    200, {}, {
+                        makeReleaseJsonWithSizes ("sha256:" + zipSha, static_cast<juce::int64> (zipBytes.getSize()),
+                                                  "sha256:" + zipSha, static_cast<juce::int64> (zipBytes.getSize()), "v99.0.0")
+                    }, {}, -1, false, false, {}
+                });
+                relTransport->setResponse ("https://github.com/zq940222/VoxRack/releases/download/v99.0.0/VoxRack-macOS.dmg", ScriptedHopResponse {
+                    200, {}, {}, { zipBytes }, -1, false, false, {}
+                });
+
+                bool macRelRevealCalled = false;
+                bool macRelSwapCalled = false;
+                voxrack::CliUpdateHooks macRelHooks;
+                macRelHooks.transport = relTransport;
+                macRelHooks.platformOverride = voxrack::UpdatePlatform::MacOS;
+                macRelHooks.revealPackageOverride = [&macRelRevealCalled] (const juce::File&)
+                {
+                    macRelRevealCalled = true;
+                };
+                macRelHooks.launchSwapOverride = [&macRelSwapCalled] (const voxrack::SwapPlan&, juce::String&)
+                {
+                    macRelSwapCalled = true;
+                    return true;
+                };
+
+                juce::String outMacRel, errMacRel;
+                const int rcMacRel = runCliHelper ({ "update", "--yes" },
+                                                   fallbackStorage, fallbackCli, {}, &macRelHooks, outMacRel, errMacRel);
+                expectEquals (rcMacRel, 1);
+                expect (macRelRevealCalled);
+                expect (! macRelSwapCalled);
+
+                relServer.stop();
+            }
         }
 
 #if JUCE_MAC

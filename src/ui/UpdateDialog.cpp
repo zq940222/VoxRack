@@ -273,7 +273,11 @@ public:
         }
 
         const juce::File currentExe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
-        const StageResult stageRes = UpdateInstaller::stageUpdateBeforeQuit (destFile, currentExe);
+        const StageResult stageRes = UpdateInstaller::stageUpdateBeforeQuit (
+            destFile,
+            currentExe,
+            UpdateManager::currentPlatform(),
+            &cancelFlag_);
 
         if (cancelFlag_.load (std::memory_order_acquire) || threadShouldExit())
         {
@@ -319,7 +323,7 @@ UpdateContentComponent::UpdateContentComponent (
     VoxRackEngine& engine,
     const juce::File& storageDir,
     const UpdateCheckResult& checkResult,
-    std::function<void (const StageResult&)> onReadyToQuitAndSwap,
+    std::function<bool (const StageResult&, juce::String& errorOut)> onReadyToQuitAndSwap,
     std::function<void (const juce::String& skippedVer)> onVersionSkipped,
     std::function<void()> onDismissRequested)
     : engine_ (engine),
@@ -427,6 +431,7 @@ UpdateContentComponent::UpdateContentComponent (
 UpdateContentComponent::~UpdateContentComponent()
 {
     cancelActiveOperations();
+    cleanupPendingStagedDir();
 }
 
 void UpdateContentComponent::setCheckResult (const UpdateCheckResult& checkResult)
@@ -448,11 +453,10 @@ void UpdateContentComponent::setCheckResult (const UpdateCheckResult& checkResul
         ++workerGeneration_;
     }
 
+    cleanupPendingStagedDir();
     checkResult_ = checkResult;
     phase_ = InstallPhase::Idle;
-    hasPendingStagedResult_ = false;
     hasManualPackageFile_ = false;
-    pendingStagedResult_ = {};
     manualPackageFile_ = juce::File();
 
     applyCheckResultToUi();
@@ -467,10 +471,12 @@ void UpdateContentComponent::cancelActiveOperations()
     ++workerGeneration_;
     cancelFlag_.store (true, std::memory_order_release);
     cleanupWorker();
+    cleanupPendingStagedDir();
 
     if (phase_ == InstallPhase::Downloading
         || phase_ == InstallPhase::VerifyingSha256
-        || phase_ == InstallPhase::Staging)
+        || phase_ == InstallPhase::Staging
+        || phase_ == InstallPhase::ReadyToSwapPendingRecording)
     {
         phase_ = InstallPhase::Idle;
     }
@@ -484,6 +490,19 @@ void UpdateContentComponent::cleanupWorker()
         worker_->stopThread (5000);
         worker_.reset();
     }
+}
+
+void UpdateContentComponent::cleanupPendingStagedDir()
+{
+    if (hasPendingStagedResult_
+        && pendingStagedResult_.stagedPath != juce::File()
+        && pendingStagedResult_.stagedPath.exists())
+    {
+        pendingStagedResult_.stagedPath.deleteRecursively();
+    }
+
+    hasPendingStagedResult_ = false;
+    pendingStagedResult_ = {};
 }
 
 void UpdateContentComponent::timerCallback()
@@ -626,6 +645,16 @@ void UpdateContentComponent::updateActionButtons()
         return;
     }
 
+    if (phase_ == InstallPhase::Succeeded)
+    {
+        primaryButton_.setButtonText (u8 ("正在重启..."));
+        primaryButton_.setColour (juce::TextButton::buttonColourId, theme::kSuccessGreen);
+        primaryButton_.setColour (juce::TextButton::textColourOffId, theme::kControlBg);
+        primaryButton_.setEnabled (false);
+        skipVersionButton_.setEnabled (false);
+        return;
+    }
+
     if (phase_ == InstallPhase::Failed)
     {
         primaryButton_.setButtonText (u8 ("重试更新"));
@@ -680,13 +709,7 @@ void UpdateContentComponent::handlePrimaryAction()
     if (hasPendingStagedResult_)
     {
         const StageResult stagedCopy = pendingStagedResult_;
-        hasPendingStagedResult_ = false;
-        pendingStagedResult_ = {};
-        phase_ = InstallPhase::Succeeded;
-        updateActionButtons();
-
-        if (onReadyToQuitAndSwap_)
-            onReadyToQuitAndSwap_ (stagedCopy);
+        triggerSwapAndQuit (stagedCopy);
         return;
     }
 
@@ -717,6 +740,7 @@ void UpdateContentComponent::handleSkipVersion()
     auto dismissCb = onDismissRequested_;
 
     cancelActiveOperations();
+    cleanupPendingStagedDir();
 
     if (skipCb && skippedVer.isNotEmpty())
         skipCb (skippedVer);
@@ -729,6 +753,7 @@ void UpdateContentComponent::handleRemindLater()
 {
     auto dismissCb = onDismissRequested_;
     cancelActiveOperations();
+    cleanupPendingStagedDir();
     if (dismissCb)
         dismissCb();
 }
@@ -746,12 +771,11 @@ void UpdateContentComponent::startDownloadAndStage()
 
     cancelFlag_.store (true, std::memory_order_release);
     cleanupWorker();
+    cleanupPendingStagedDir();
     cancelFlag_.store (false, std::memory_order_release);
 
     const uint64_t gen = ++workerGeneration_;
-    hasPendingStagedResult_ = false;
     hasManualPackageFile_ = false;
-    pendingStagedResult_ = {};
     manualPackageFile_ = juce::File();
     phase_ = InstallPhase::Downloading;
 
@@ -848,10 +872,61 @@ void UpdateContentComponent::onWorkerUnverifiedDownloaded (uint64_t generation, 
     updateActionButtons();
 }
 
+void UpdateContentComponent::triggerSwapAndQuit (const StageResult& stageRes)
+{
+    // Mark handed off before calling onReadyToQuitAndSwap_ so cancelActiveOperations()
+    // triggered inside a successful quit path does not delete the active staged directory.
+    hasPendingStagedResult_ = false;
+    pendingStagedResult_ = {};
+
+    juce::String swapError;
+    bool swapStarted = false;
+
+    {
+        juce::Component::SafePointer<UpdateContentComponent> safeThis (this);
+        if (onReadyToQuitAndSwap_)
+            swapStarted = onReadyToQuitAndSwap_ (stageRes, swapError);
+        else
+            swapError = u8 ("未配置更新替换处理器。");
+
+        if (safeThis == nullptr)
+            return;
+    }
+
+    if (swapStarted)
+    {
+        phase_ = InstallPhase::Succeeded;
+        progressBar_->setProgressState (
+            1.0f, false, theme::kSuccessGreen, theme::kAccentEmerald, u8 ("正在替换并重启..."));
+        statusLabel_.setText (u8 ("✓ 校验并暂存成功，正在安全保存状态并重启 VoxRack..."),
+                              juce::dontSendNotification);
+        statusLabel_.setColour (juce::Label::textColourId, theme::kSuccessGreen);
+        updateActionButtons();
+        return;
+    }
+
+    if (stageRes.stagedPath != juce::File() && stageRes.stagedPath.exists())
+        stageRes.stagedPath.deleteRecursively();
+
+    phase_ = InstallPhase::Failed;
+    const juce::String errText = swapError.isNotEmpty()
+                                     ? swapError
+                                     : u8 ("无法启动后台更新替换脚本。");
+    progressBar_->setProgressState (
+        1.0f, false, theme::kRecordCrimson, theme::kRecordCrimson.darker (0.25f), u8 ("替换启动失败"));
+    statusLabel_.setText (u8 ("启动更新替换失败：") + errText, juce::dontSendNotification);
+    statusLabel_.setColour (juce::Label::textColourId, theme::kRecordCrimson);
+    updateActionButtons();
+}
+
 void UpdateContentComponent::onWorkerStageCompleted (uint64_t generation, const StageResult& stageRes)
 {
     if (generation != workerGeneration_)
+    {
+        if (stageRes.stagedPath != juce::File() && stageRes.stagedPath.exists())
+            stageRes.stagedPath.deleteRecursively();
         return;
+    }
 
     cleanupWorker();
 
@@ -895,16 +970,7 @@ void UpdateContentComponent::onWorkerStageCompleted (uint64_t generation, const 
             return;
         }
 
-        phase_ = InstallPhase::Succeeded;
-        progressBar_->setProgressState (
-            1.0f, false, theme::kSuccessGreen, theme::kAccentEmerald, u8 ("正在替换并重启..."));
-        statusLabel_.setText (u8 ("✓ 校验并暂存成功，正在安全保存状态并重启 VoxRack..."),
-                              juce::dontSendNotification);
-        statusLabel_.setColour (juce::Label::textColourId, theme::kSuccessGreen);
-        updateActionButtons();
-
-        if (onReadyToQuitAndSwap_)
-            onReadyToQuitAndSwap_ (stageRes);
+        triggerSwapAndQuit (stageRes);
         return;
     }
 
@@ -1033,7 +1099,7 @@ UpdateDialogWindow::UpdateDialogWindow (
     VoxRackEngine& engine,
     const juce::File& storageDir,
     const UpdateCheckResult& checkResult,
-    std::function<void (const StageResult&)> onReadyToQuitAndSwap,
+    std::function<bool (const StageResult&, juce::String& errorOut)> onReadyToQuitAndSwap,
     std::function<void (const juce::String& skippedVer)> onVersionSkipped,
     std::function<void()> onCloseCallback)
     : juce::DialogWindow (u8 ("VoxRack · 软件更新"), theme::kBackground, true, true),

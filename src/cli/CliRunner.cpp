@@ -1138,18 +1138,28 @@ juce::File resolveUpdateInstallTarget (const juce::File& selfExe,
                                        const juce::String& guiExecutablePath,
                                        UpdatePlatform platform)
 {
-    if (selfExe == juce::File() && guiExecutablePath.isNotEmpty())
-        return juce::File (guiExecutablePath);
-
-    if (guiExecutablePath.isEmpty())
+    if (guiExecutablePath.isEmpty() || ! juce::File::isAbsolutePath (guiExecutablePath))
         return selfExe;
+
+   #if JUCE_WINDOWS
+    const juce::String normalizedWin = guiExecutablePath.replaceCharacter ('/', '\\');
+    if (normalizedWin.startsWithChar ('\\') && ! normalizedWin.startsWith ("\\\\"))
+        return selfExe;
+   #else
+    if (! guiExecutablePath.startsWithChar ('/') && guiExecutablePath.containsChar ('\\'))
+        return selfExe;
+   #endif
+
+    const juce::File guiFile (guiExecutablePath);
+
+    if (selfExe == juce::File())
+        return guiFile;
 
     if (platform == UpdatePlatform::MacOS)
     {
         const auto selfInspect = UpdateInstaller::inspectInstallTarget (selfExe, platform);
         if (! selfInspect.targetRoot.getFileName().endsWithIgnoreCase (".app"))
         {
-            const juce::File guiFile (guiExecutablePath);
             const auto guiInspect = UpdateInstaller::inspectInstallTarget (guiFile, platform);
             if (guiInspect.targetRoot.getFileName().endsWithIgnoreCase (".app"))
                 return guiFile;
@@ -1159,7 +1169,6 @@ juce::File resolveUpdateInstallTarget (const juce::File& selfExe,
     {
         if (! selfExe.getSiblingFile ("VoxRack.exe").existsAsFile())
         {
-            const juce::File guiFile (guiExecutablePath);
             if (guiFile.getFileName().equalsIgnoreCase ("VoxRack.exe")
                 && (guiFile.existsAsFile() || guiFile.getParentDirectory().isDirectory()))
             {
