@@ -21,10 +21,13 @@ namespace {
 
 constexpr juce::int64 kMaxExtractedFileBytes = 512LL * 1024LL * 1024LL;
 constexpr juce::int64 kMaxTotalExtractedBytes = 1024LL * 1024LL * 1024LL;
+
+#if JUCE_MAC
 constexpr int kHdiutilAttachTimeoutMs = 30000;
 constexpr int kHdiutilDetachTimeoutMs = 15000;
 constexpr int kDittoTimeoutMs = 30000;
 constexpr int kXattrTimeoutMs = 15000;
+#endif
 
 template <typename Fn>
 class ScopedExit

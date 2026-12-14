@@ -950,6 +950,7 @@ private:
             expect (fromGui.isWritable, fromGui.readOnlyReason);
         }
 
+#if ! JUCE_WINDOWS
         // 2. /Volumes/ and AppTranslocation paths must return isWritable == false and FallbackManualReveal
         {
             const juce::File dummyDmg = tempDir.getChildFile ("VoxRack-macOS.dmg");
@@ -975,6 +976,7 @@ private:
             expect (transStage.outcome == voxrack::StageOutcome::FallbackManualReveal);
             expect (transStage.stagedPath == juce::File());
         }
+#endif
 
         // 3. Windows target resolution
         {
@@ -1323,17 +1325,22 @@ private:
     {
         beginTest ("Windows PowerShell swap script single-quote escaping, .bak rollback, and UTF-16LE Base64");
 
+        const juce::File oConnorRoot = juce::File::getSpecialLocation (juce::File::tempDirectory)
+            .getChildFile ("O'Connor")
+            .getChildFile ("VoxRack");
+
         voxrack::SwapPlan plan;
         plan.platform = voxrack::UpdatePlatform::WindowsX64;
         plan.waitGuiPid = 1234;
         plan.waitCliPid = 5678;
-        plan.targetRoot = juce::File ("/tmp/O'Connor/VoxRack");
-        plan.stagedPath = juce::File ("/tmp/O'Connor/VoxRack/.voxrack-staged");
+        plan.targetRoot = oConnorRoot;
+        plan.stagedPath = oConnorRoot.getChildFile (".voxrack-staged");
         plan.relaunchGui = true;
 
         const juce::String psScript = voxrack::UpdateInstaller::buildWindowsSwapPowerShellScript (plan);
         expect (psScript.isNotEmpty());
         expect (psScript.contains ("O''Connor"));
+        expect (psScript.contains ("'" + oConnorRoot.getFullPathName().replace ("'", "''") + "'"));
         expect (! psScript.contains ("'O'Connor"));
         expect (psScript.contains ("VoxRack.exe"));
         expect (psScript.contains ("voxrack-cli.exe"));
