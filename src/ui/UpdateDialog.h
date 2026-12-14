@@ -8,6 +8,7 @@
 #include "update/UpdateManager.h"
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <memory>
 
@@ -49,7 +50,7 @@ private:
 
     void timerCallback() override;
     void applyCheckResultToUi();
-    void updateRecordingGuardUi();
+    void updateRecordingGuardUi (bool forceUpdate = false);
     void updateActionButtons();
 
     void handlePrimaryAction();
@@ -60,10 +61,10 @@ private:
     void startDownloadAndStage();
     void cleanupWorker();
 
-    void onWorkerProgress (juce::int64 downloadedBytes, juce::int64 totalBytes, InstallPhase phase);
-    void onWorkerUnverifiedDownloaded (const juce::File& destFile);
-    void onWorkerStageCompleted (const StageResult& stageRes);
-    void onWorkerFailed (const juce::String& errorMessage, bool wasCancelled);
+    void onWorkerProgress (uint64_t generation, juce::int64 downloadedBytes, juce::int64 totalBytes, InstallPhase phase);
+    void onWorkerUnverifiedDownloaded (uint64_t generation, const juce::File& destFile);
+    void onWorkerStageCompleted (uint64_t generation, const StageResult& stageRes);
+    void onWorkerFailed (uint64_t generation, const juce::String& errorMessage, bool wasCancelled);
 
     VoxRackEngine& engine_;
     juce::File storageDir_;
@@ -104,9 +105,11 @@ private:
     InstallPhase phase_ = InstallPhase::Idle;
     bool isRecordingActive_ = false;
     bool hasPendingStagedResult_ = false;
+    bool hasManualPackageFile_ = false;
     StageResult pendingStagedResult_ {};
     juce::File manualPackageFile_;
 
+    uint64_t workerGeneration_ = 0;
     std::atomic<bool> cancelFlag_ { false };
     std::unique_ptr<WorkerThread> worker_;
 

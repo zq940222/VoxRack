@@ -156,11 +156,13 @@ class UpdateContentComponent::WorkerThread final : public juce::Thread
 {
 public:
     WorkerThread (std::shared_ptr<juce::Component::SafePointer<UpdateContentComponent>> uiTarget,
+                  uint64_t generation,
                   juce::File storageDir,
                   UpdateCheckResult checkResult,
                   std::atomic<bool>& cancelFlag)
         : juce::Thread ("VoxRackUpdateWorker"),
           uiTarget_ (std::move (uiTarget)),
+          generation_ (generation),
           storageDir_ (std::move (storageDir)),
           checkResult_ (std::move (checkResult)),
           cancelFlag_ (cancelFlag)
@@ -225,10 +227,11 @@ public:
                 }
 
                 auto target = uiTarget_;
-                juce::MessageManager::callAsync ([target, downloaded, total, reportedPhase]
+                const uint64_t gen = generation_;
+                juce::MessageManager::callAsync ([target, gen, downloaded, total, reportedPhase]
                 {
                     if (target != nullptr && *target != nullptr)
-                        (*target)->onWorkerProgress (downloaded, total, reportedPhase);
+                        (*target)->onWorkerProgress (gen, downloaded, total, reportedPhase);
                 });
             },
             downloadErr,
@@ -249,21 +252,23 @@ public:
         if (! checkResult_.hasVerifiedDigest)
         {
             auto target = uiTarget_;
-            juce::MessageManager::callAsync ([target, destFile]
+            const uint64_t gen = generation_;
+            juce::MessageManager::callAsync ([target, gen, destFile]
             {
                 if (target != nullptr && *target != nullptr)
-                    (*target)->onWorkerUnverifiedDownloaded (destFile);
+                    (*target)->onWorkerUnverifiedDownloaded (gen, destFile);
             });
             return;
         }
 
         {
             auto target = uiTarget_;
+            const uint64_t gen = generation_;
             const juce::int64 finalBytes = std::max<juce::int64> (destFile.getSize(), checkResult_.asset.sizeBytes);
-            juce::MessageManager::callAsync ([target, finalBytes]
+            juce::MessageManager::callAsync ([target, gen, finalBytes]
             {
                 if (target != nullptr && *target != nullptr)
-                    (*target)->onWorkerProgress (finalBytes, finalBytes, InstallPhase::Staging);
+                    (*target)->onWorkerProgress (gen, finalBytes, finalBytes, InstallPhase::Staging);
             });
         }
 
@@ -280,10 +285,11 @@ public:
         }
 
         auto target = uiTarget_;
-        juce::MessageManager::callAsync ([target, stageRes]
+        const uint64_t gen = generation_;
+        juce::MessageManager::callAsync ([target, gen, stageRes]
         {
             if (target != nullptr && *target != nullptr)
-                (*target)->onWorkerStageCompleted (stageRes);
+                (*target)->onWorkerStageCompleted (gen, stageRes);
         });
     }
 
@@ -291,14 +297,16 @@ private:
     void postFailed (const juce::String& errorMessage, bool wasCancelled)
     {
         auto target = uiTarget_;
-        juce::MessageManager::callAsync ([target, errorMessage, wasCancelled]
+        const uint64_t gen = generation_;
+        juce::MessageManager::callAsync ([target, gen, errorMessage, wasCancelled]
         {
             if (target != nullptr && *target != nullptr)
-                (*target)->onWorkerFailed (errorMessage, wasCancelled);
+                (*target)->onWorkerFailed (gen, errorMessage, wasCancelled);
         });
     }
 
     std::shared_ptr<juce::Component::SafePointer<UpdateContentComponent>> uiTarget_;
+    uint64_t generation_ = 0;
     juce::File storageDir_;
     UpdateCheckResult checkResult_;
     std::atomic<bool>& cancelFlag_;
@@ -410,7 +418,7 @@ UpdateContentComponent::UpdateContentComponent (
     addAndMakeVisible (primaryButton_);
 
     applyCheckResultToUi();
-    updateRecordingGuardUi();
+    updateRecordingGuardUi (true);
     startTimerHz (4);
 
     setSize (640, 510);
@@ -431,23 +439,32 @@ void UpdateContentComponent::setCheckResult (const UpdateCheckResult& checkResul
         if (checkResult.latestVersion == checkResult_.latestVersion)
             return;
 
+        ++workerGeneration_;
         cancelFlag_.store (true, std::memory_order_release);
         cleanupWorker();
+    }
+    else
+    {
+        ++workerGeneration_;
     }
 
     checkResult_ = checkResult;
     phase_ = InstallPhase::Idle;
     hasPendingStagedResult_ = false;
+    hasManualPackageFile_ = false;
     pendingStagedResult_ = {};
     manualPackageFile_ = juce::File();
 
     applyCheckResultToUi();
-    updateRecordingGuardUi();
+    updateRecordingGuardUi (true);
+    if (! isTimerRunning())
+        startTimerHz (4);
 }
 
 void UpdateContentComponent::cancelActiveOperations()
 {
     stopTimer();
+    ++workerGeneration_;
     cancelFlag_.store (true, std::memory_order_release);
     cleanupWorker();
 
@@ -471,7 +488,7 @@ void UpdateContentComponent::cleanupWorker()
 
 void UpdateContentComponent::timerCallback()
 {
-    updateRecordingGuardUi();
+    updateRecordingGuardUi (false);
 }
 
 void UpdateContentComponent::applyCheckResultToUi()
@@ -540,9 +557,12 @@ void UpdateContentComponent::applyCheckResultToUi()
     updateActionButtons();
 }
 
-void UpdateContentComponent::updateRecordingGuardUi()
+void UpdateContentComponent::updateRecordingGuardUi (bool forceUpdate)
 {
     const bool recordingNow = engine_.getRecorder().isRecording();
+    if (! forceUpdate && recordingNow == isRecordingActive_)
+        return;
+
     isRecordingActive_ = recordingNow;
 
     if (recordingNow)
@@ -573,7 +593,7 @@ void UpdateContentComponent::updateActionButtons()
         primaryButton_.setButtonText (u8 ("取消下载"));
         primaryButton_.setColour (juce::TextButton::buttonColourId, theme::kRecordCrimson);
         primaryButton_.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
-        primaryButton_.setEnabled (! isRecordingActive_);
+        primaryButton_.setEnabled (true);
         return;
     }
 
@@ -597,7 +617,7 @@ void UpdateContentComponent::updateActionButtons()
         return;
     }
 
-    if (phase_ == InstallPhase::ManualActionRequired && manualPackageFile_.existsAsFile())
+    if (phase_ == InstallPhase::ManualActionRequired && hasManualPackageFile_)
     {
         primaryButton_.setButtonText (u8 ("再次打开安装包目录"));
         primaryButton_.setColour (juce::TextButton::buttonColourId, theme::kWarningAmber);
@@ -645,7 +665,7 @@ void UpdateContentComponent::handlePrimaryAction()
     if (phase_ == InstallPhase::VerifyingSha256 || phase_ == InstallPhase::Staging)
         return;
 
-    if (phase_ == InstallPhase::ManualActionRequired && manualPackageFile_.existsAsFile())
+    if (phase_ == InstallPhase::ManualActionRequired && hasManualPackageFile_)
     {
         revealManualPackage (manualPackageFile_, checkResult_.hasVerifiedDigest);
         return;
@@ -653,7 +673,7 @@ void UpdateContentComponent::handlePrimaryAction()
 
     if (engine_.getRecorder().isRecording())
     {
-        updateRecordingGuardUi();
+        updateRecordingGuardUi (true);
         return;
     }
 
@@ -728,7 +748,9 @@ void UpdateContentComponent::startDownloadAndStage()
     cleanupWorker();
     cancelFlag_.store (false, std::memory_order_release);
 
+    const uint64_t gen = ++workerGeneration_;
     hasPendingStagedResult_ = false;
+    hasManualPackageFile_ = false;
     pendingStagedResult_ = {};
     manualPackageFile_ = juce::File();
     phase_ = InstallPhase::Downloading;
@@ -745,14 +767,18 @@ void UpdateContentComponent::startDownloadAndStage()
     updateActionButtons();
 
     auto uiTarget = std::make_shared<juce::Component::SafePointer<UpdateContentComponent>> (this);
-    worker_ = std::make_unique<WorkerThread> (std::move (uiTarget), storageDir_, checkResult_, cancelFlag_);
+    worker_ = std::make_unique<WorkerThread> (std::move (uiTarget), gen, storageDir_, checkResult_, cancelFlag_);
     worker_->startThread();
 }
 
-void UpdateContentComponent::onWorkerProgress (juce::int64 downloadedBytes,
+void UpdateContentComponent::onWorkerProgress (uint64_t generation,
+                                               juce::int64 downloadedBytes,
                                                juce::int64 totalBytes,
                                                InstallPhase phase)
 {
+    if (generation != workerGeneration_)
+        return;
+
     if (phase_ != InstallPhase::Downloading
         && phase_ != InstallPhase::VerifyingSha256
         && phase_ != InstallPhase::Staging)
@@ -798,12 +824,16 @@ void UpdateContentComponent::onWorkerProgress (juce::int64 downloadedBytes,
     updateActionButtons();
 }
 
-void UpdateContentComponent::onWorkerUnverifiedDownloaded (const juce::File& destFile)
+void UpdateContentComponent::onWorkerUnverifiedDownloaded (uint64_t generation, const juce::File& destFile)
 {
+    if (generation != workerGeneration_)
+        return;
+
     cleanupWorker();
 
     phase_ = InstallPhase::ManualActionRequired;
     manualPackageFile_ = destFile;
+    hasManualPackageFile_ = destFile.existsAsFile();
 
     progressBar_->setProgressState (
         1.0f, false, theme::kWarningAmber, theme::kWarningAmber.darker (0.25f), u8 ("等待手动安装"));
@@ -812,26 +842,31 @@ void UpdateContentComponent::onWorkerUnverifiedDownloaded (const juce::File& des
         juce::dontSendNotification);
     statusLabel_.setColour (juce::Label::textColourId, theme::kWarningAmber);
 
-    if (destFile.existsAsFile())
+    if (hasManualPackageFile_)
         revealManualPackage (destFile, false);
 
     updateActionButtons();
 }
 
-void UpdateContentComponent::onWorkerStageCompleted (const StageResult& stageRes)
+void UpdateContentComponent::onWorkerStageCompleted (uint64_t generation, const StageResult& stageRes)
 {
+    if (generation != workerGeneration_)
+        return;
+
     cleanupWorker();
 
     if (stageRes.outcome == StageOutcome::FallbackManualReveal)
     {
         phase_ = InstallPhase::ManualActionRequired;
         manualPackageFile_ = stageRes.downloadedPackage;
+        hasManualPackageFile_ = stageRes.downloadedPackage.existsAsFile();
 
         const juce::String reason = stageRes.target.readOnlyReason.isNotEmpty()
                                         ? stageRes.target.readOnlyReason
                                         : stageRes.message;
 
-        revealManualPackage (stageRes.downloadedPackage, true);
+        if (hasManualPackageFile_)
+            revealManualPackage (stageRes.downloadedPackage, true);
 
         progressBar_->setProgressState (
             1.0f, false, theme::kWarningAmber, theme::kWarningAmber.darker (0.25f), u8 ("需手动完成安装"));
@@ -856,7 +891,7 @@ void UpdateContentComponent::onWorkerStageCompleted (const StageResult& stageRes
                 u8 ("更新包已完成 SHA-256 校验并暂存，停止录音后即可立即替换重启。"),
                 juce::dontSendNotification);
             statusLabel_.setColour (juce::Label::textColourId, theme::kSuccessGreen);
-            updateRecordingGuardUi();
+            updateRecordingGuardUi (true);
             return;
         }
 
@@ -884,8 +919,11 @@ void UpdateContentComponent::onWorkerStageCompleted (const StageResult& stageRes
     updateActionButtons();
 }
 
-void UpdateContentComponent::onWorkerFailed (const juce::String& errorMessage, bool wasCancelled)
+void UpdateContentComponent::onWorkerFailed (uint64_t generation, const juce::String& errorMessage, bool wasCancelled)
 {
+    if (generation != workerGeneration_)
+        return;
+
     cleanupWorker();
 
     if (wasCancelled)
