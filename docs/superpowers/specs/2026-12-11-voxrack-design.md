@@ -1,7 +1,7 @@
 # VoxRack — 跨平台实时人声机架调音台与快捷录音工具设计文档
 
-- **暂定项目名**：`VoxRack`（个人命名建议，可在审批时修改）
-- **目标仓库路径**：`/Users/zenas/Developer/GitHub/VoxRack`（审批通过后创建并提交本设计文档至 `docs/superpowers/specs/2026-12-11-voxrack-design.md`）
+- **项目名**：`VoxRack`
+- **设计文档路径**：`docs/superpowers/specs/2026-12-11-voxrack-design.md`
 - **目标平台**：macOS（Apple Silicon / Intel）+ Windows（x64）
 - **核心技术栈**：C++20 + JUCE 8 + CMake
 
@@ -9,7 +9,7 @@
 
 ## 1. 背景与意图（Intent & Why）
 
-用户新购入了 Midiplus 麦克风，此前使用破解版 Fender Studio Pro（Studio One）进行人声调音与录制。用户希望打造一款**完全属于自己、合法可控、轻量专注**的替代软件，在自己的 Mac 和 Windows 两台电脑上通用，专门服务于**直播、唱歌、录音**三个高频场景，去掉重型 DAW 中用不到的编曲、MIDI、乐谱与复杂多轨剪辑功能。
+面向 USB / 专业声卡麦克风（如 Midiplus 等）用户，提供一款**开源可控、轻量专注**的实时人声机架调音台与快捷录音工具，替代传统重型 DAW 中臃肿的工程工作流。在 macOS 和 Windows 双平台通用，专门服务于**直播、唱歌、录音**三个高频场景，去掉重型 DAW 中用不到的编曲、MIDI、乐谱与复杂多轨剪辑功能。
 
 ---
 
@@ -43,7 +43,7 @@
 - **音频驱动**：
   - macOS：CoreAudio（天然支持聚合设备 / 多输出设备，可直接同时选 Midiplus 麦克风输入 + 耳机输出 + BlackHole 虚拟输出）。
   - Windows：默认内置 **WASAPI**（支持 Shared 与低延迟 Exclusive 模式，零第三方 SDK 依赖即可在 CI 上构建）；通过 CMake 可选参数 `-DVOXRACK_ASIO_SDK_DIR=<path>` 支持 **ASIO**（用户本地放入 Steinberg ASIO SDK 即可开启，不将闭源 SDK 提交进仓库）。
-- **许可证**：个人自用，使用 JUCE 8 GPLv3 开源许可，零授权费用。
+- **许可证**：基于 JUCE 8 开源许可，项目整体采用 **GNU AGPLv3**（`AGPL-3.0-or-later`）开源协议发布。
 - **本地与 CI 构建**：macOS 端使用 Xcode Clang + CMake 本地直接编译验证；Windows 端通过 GitHub Actions（`windows-latest` + MSVC）自动编译验证并上传 Artifact。
 - **macOS 权限与签名**：App Bundle 必须包含 `NSMicrophoneUsageDescription`，并启用 `com.apple.security.cs.disable-library-validation`（或 ad-hoc 签名配置）以允许加载第三方已签名的 AU/VST3 插件。
 
@@ -182,15 +182,14 @@
 ## 7. 决策归属说明（用户决定 vs. 我的默认建议）
 
 ### 用户明确决定的部分
-- 用途：替代破解版 Fender Studio Pro，个人自用，聚焦**直播、唱歌、录音调音**。
+- 用途：替代传统重型 DAW 的人声机架流程，聚焦**直播、唱歌、录音调音**。
 - 形态：**实时机架调音台 + 快捷录音**（非多轨时间轴）。
 - 效果器：**内置常用人声效果 + 支持第三方插件挂载**（VST3 / AU）。
 - 平台：**macOS + Windows 双版本**。
 - 技术路线：**方案 A（纯 C++20 + JUCE 8 原生引擎与原生界面）**。
-- 项目位置：`/Users/zenas/Developer/GitHub/` 下创建新项目。
 
-### 我先替你拍板的默认设计（审批时可随时调整）
-1. **项目命名**：暂定 `VoxRack`（路径 `/Users/zenas/Developer/GitHub/VoxRack`）。
+### 默认架构决策
+1. **项目命名**：`VoxRack`。
 2. **界面语言**：简体中文为主、音频专业参数保留通用英文缩写（如 `EQ`、`Threshold`、`Ratio`、`dBFS`）。
 3. **双输出与耳返路由**：采用 `Stream/Mix Bus` 与 `Monitor Bus` 双母线独立汇总，并同时支持「独立第二输出设备（无锁缓冲+时钟漂移补偿，Windows 搭配 VB-Cable、macOS 搭配 BlackHole 开箱即用）」和「单设备多通道模式」；关闭软件耳返时同时静音监听里的干声与混响，不影响直播输出与伴奏。
 4. **第三方插件插槽数与切换方式**：人声通道默认 4 个插槽（架构支持后续扩展到 8 个）；纯内置效果预设切换零中断，涉及第三方插件重建的预设切换采用异步加载 + 20ms 平滑淡入淡出（录音中锁定插件重建以防断档）。
