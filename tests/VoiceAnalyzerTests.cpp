@@ -6,6 +6,7 @@
 #include "dsp/VoiceAnalyzer.h"
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -403,10 +404,12 @@ private:
                 analyzer.pushDryStereoBlock (stereoBlock);
         });
 
-        int finalizedCount = 0;
         for (int iter = 0; iter < 40; ++iter)
         {
-            expect (analyzer.startCapture (0.1));
+            const bool started = analyzer.startCapture (0.1);
+            expect (started, "Capture could not start at iteration " + juce::String (iter));
+            if (! started)
+                break;
             if (iter % 5 == 0)
             {
                 analyzer.cancelCapture();
@@ -418,24 +421,22 @@ private:
             else
             {
                 voxrack::VoiceAnalysisReport rep;
-                for (int spin = 0; spin < 200; ++spin)
-                {
-                    if (analyzer.pollAndFinalizeIfComplete (rep))
-                    {
-                        expect (rep.valid);
-                        expectAllReportFloatsFinite (rep);
-                        ++finalizedCount;
-                        break;
-                    }
-                    std::this_thread::yield();
-                }
+                // A fixed number of yields need not schedule the producer on Windows.
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds (2);
+                while (! analyzer.hasPendingFinalize() && std::chrono::steady_clock::now() < deadline)
+                    std::this_thread::sleep_for (std::chrono::milliseconds (1));
+
+                const bool finalized = analyzer.pollAndFinalizeIfComplete (rep);
+                expect (finalized, "Capture did not finalize at iteration " + juce::String (iter));
+                if (! finalized)
+                    break;
+                expect (rep.valid);
+                expectAllReportFloatsFinite (rep);
             }
         }
 
         stopProducer.store (true, std::memory_order_relaxed);
         producer.join();
-
-        expectGreaterThan (finalizedCount, 10);
     }
 };
 
