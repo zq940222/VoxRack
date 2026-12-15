@@ -7,6 +7,7 @@ import {
   ExternalLink,
   HardDriveDownload,
   Monitor,
+  ShieldCheck,
   Terminal,
 } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
@@ -192,6 +193,7 @@ export function DownloadSection({
   );
   const sourceCopy = useCopyFeedback();
   const asioCopy = useCopyFeedback();
+  const xattrCopy = useCopyFeedback();
   const terminalPanelId = useId();
 
   // Check per-platform URLs independently against releasesPageUrl (Task 2 reviewer advice)
@@ -233,6 +235,13 @@ export function DownloadSection({
 
   const asioCopyLabel = getCopyStatusLabel(
     asioCopy.status,
+    lang,
+    t.download.source.copyButton,
+    t.download.source.copiedButton
+  );
+
+  const xattrCopyLabel = getCopyStatusLabel(
+    xattrCopy.status,
     lang,
     t.download.source.copyButton,
     t.download.source.copiedButton
@@ -292,6 +301,104 @@ export function DownloadSection({
             <ExternalLink className="h-3 w-3" aria-hidden="true" />
           </a>
           <span>{t.download.ciFallbackSuffix}</span>
+        </div>
+
+        {/* 10-Second First-Launch Gatekeeper & SmartScreen Guide */}
+        <div
+          data-testid="first-launch-guide"
+          className="mt-6 studio-panel rounded-2xl border-emerald-400/20 p-5 sm:p-6"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold studio-readout text-emerald-300">
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t.download.firstLaunch.badge}</span>
+            </span>
+          </div>
+          <h3 className="mt-2.5 text-lg sm:text-xl font-bold text-slate-100">
+            {t.download.firstLaunch.title}
+          </h3>
+          <p className="mt-1.5 text-xs sm:text-sm leading-relaxed text-slate-400">
+            {t.download.firstLaunch.subtitle}
+          </p>
+
+          <div className="mt-5 grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="rounded-xl border border-white/[0.07] bg-[#080b12] p-4">
+              <h4 className="text-sm font-bold text-sky-300">
+                {t.download.firstLaunch.macosTitle}
+              </h4>
+              <ol className="mt-2.5 space-y-2 text-xs leading-relaxed text-slate-300">
+                {t.download.firstLaunch.macosSteps.map((step) => (
+                  <li key={step}>{step}</li>
+                ))}
+              </ol>
+              <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-white/[0.08] bg-[#05070b] px-3 py-2">
+                <code className="studio-readout text-[11px] sm:text-xs text-sky-200 break-all">
+                  {t.download.firstLaunch.macosCommand}
+                </code>
+                <button
+                  type="button"
+                  data-testid="xattr-copy-btn"
+                  onClick={() => void xattrCopy.copy(t.download.firstLaunch.macosCommand)}
+                  aria-live="polite"
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-white/10 bg-[#121620] px-2 py-1 text-[11px] font-medium text-slate-300 hover:border-white/25 hover:text-white cursor-pointer"
+                >
+                  {xattrCopy.status === 'copied' ? (
+                    <Check className="h-3 w-3 text-emerald-300" aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  <span>{xattrCopyLabel}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-white/[0.07] bg-[#080b12] p-4 flex flex-col justify-between">
+              <div>
+                <h4 className="text-sm font-bold text-emerald-300">
+                  {t.download.firstLaunch.windowsTitle}
+                </h4>
+                <ol className="mt-2.5 space-y-2 text-xs leading-relaxed text-slate-300">
+                  {t.download.firstLaunch.windowsSteps.map((step) => (
+                    <li key={step}>{step}</li>
+                  ))}
+                </ol>
+              </div>
+              <p className="mt-4 rounded-lg border border-emerald-400/20 bg-emerald-500/[0.06] px-3 py-2 text-[11px] leading-relaxed text-emerald-200/90">
+                {t.download.firstLaunch.checksumNote}
+              </p>
+            </div>
+          </div>
+
+          {/* Real Desktop UI Screenshots */}
+          <div className="mt-6 border-t border-white/[0.06] pt-5">
+            <p className="studio-readout text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              {t.download.firstLaunch.galleryTitle}
+            </p>
+            <div className="mt-3 grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <figure className="lg:col-span-7 overflow-hidden rounded-xl border border-white/[0.08] bg-[#06080d]">
+                <img
+                  src="./screenshot-main.png"
+                  alt={t.download.firstLaunch.mainScreenshotAlt}
+                  loading="lazy"
+                  className="w-full h-auto block"
+                />
+                <figcaption className="border-t border-white/[0.06] px-3.5 py-2 text-[11px] text-slate-400">
+                  {t.download.firstLaunch.mainScreenshotCaption}
+                </figcaption>
+              </figure>
+              <figure className="lg:col-span-5 overflow-hidden rounded-xl border border-white/[0.08] bg-[#06080d]">
+                <img
+                  src="./screenshot-ai-tuning.png"
+                  alt={t.download.firstLaunch.aiScreenshotAlt}
+                  loading="lazy"
+                  className="w-full h-auto block"
+                />
+                <figcaption className="border-t border-white/[0.06] px-3.5 py-2 text-[11px] text-slate-400">
+                  {t.download.firstLaunch.aiScreenshotCaption}
+                </figcaption>
+              </figure>
+            </div>
+          </div>
         </div>
 
         {/* CMake Build-from-Source Terminal Card */}

@@ -1479,11 +1479,11 @@ void AiTuningContentComponent::applyAnalysisReport (const VoiceAnalysisReport& r
         return;
 
     metricsReadoutLabel_.setText (
-        juce::String::formatted (u8 ("底噪: %.1f dB  ·  人声: %.1f dB  ·  峰值: %.1f dB  ·  动态: %.1f dB"),
-                                 static_cast<double> (report.noiseFloorDb),
-                                 static_cast<double> (report.speechRmsDb),
-                                 static_cast<double> (report.peakDb),
-                                 static_cast<double> (report.crestFactorDb)),
+        u8 ("底噪: ") + juce::String (static_cast<double> (report.noiseFloorDb), 1)
+            + u8 (" dB  ·  人声: ") + juce::String (static_cast<double> (report.speechRmsDb), 1)
+            + u8 (" dB  ·  峰值: ") + juce::String (static_cast<double> (report.peakDb), 1)
+            + u8 (" dB  ·  动态: ") + juce::String (static_cast<double> (report.crestFactorDb), 1)
+            + u8 (" dB"),
         juce::dontSendNotification);
 
     if (report.detectedIssues.isEmpty())

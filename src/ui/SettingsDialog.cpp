@@ -179,8 +179,11 @@ private:
             deviceLatSamples = dev->getInputLatencyInSamples() + dev->getOutputLatencyInSamples();
 
         const double totalMs = (static_cast<double> (deviceLatSamples + pluginLat) / sr) * 1000.0;
-        const auto text = juce::String::formatted (u8 ("实时估算延迟: %.1f ms (%.1f kHz / %d smp, 插件 +%d smp)"),
-                                                   totalMs, sr / 1000.0, bs, pluginLat);
+        const auto text = u8 ("实时估算延迟: ") + juce::String (totalMs, 1)
+                          + u8 (" ms (") + juce::String (sr / 1000.0, 1)
+                          + u8 (" kHz / ") + juce::String (bs)
+                          + u8 (" smp, 插件 +") + juce::String (pluginLat)
+                          + u8 (" smp)");
         latencyLabel_.setText (text, juce::dontSendNotification);
     }
 

@@ -320,6 +320,22 @@ export interface TranslationDictionary {
     ciFallbackSuffix: string;
     macos: PlatformDownloadCardTranslation;
     windows: PlatformDownloadCardTranslation;
+    firstLaunch: {
+      badge: string;
+      title: string;
+      subtitle: string;
+      macosTitle: string;
+      macosSteps: [string, string, string];
+      macosCommand: string;
+      windowsTitle: string;
+      windowsSteps: [string, string];
+      checksumNote: string;
+      galleryTitle: string;
+      mainScreenshotAlt: string;
+      mainScreenshotCaption: string;
+      aiScreenshotAlt: string;
+      aiScreenshotCaption: string;
+    };
     source: {
       title: string;
       subtitle: string;
@@ -577,7 +593,7 @@ export const translations: Record<Lang, TranslationDictionary> = {
           highlights: [
             '原生对接 macOS CoreAudio 与 Windows WASAPI / ASIO',
             '单声道 USB 麦克风自动居中扩展为双声道立体声',
-            '65 项自动化 DSP、Agent/CLI 与多线程压力测试护航',
+            '86 项自动化 DSP、Agent/CLI、自更新与多线程压力测试护航',
           ],
         },
         {
@@ -973,7 +989,7 @@ voxrack-cli ab && voxrack-cli scene save "我的通透人声"`,
       recommendedBadge: '当前系统推荐',
       directDownloadBadge: '直链安装包',
       releasePageBadge: 'GitHub Releases',
-      ciFallbackPrefix: '每次代码提交均通过 GitHub Actions 自动编译并运行全套 65 项测试，你也可以直接前往 ',
+      ciFallbackPrefix: '每次代码提交均通过 GitHub Actions 自动编译并运行全套 86 项测试，你也可以直接前往 ',
       ciFallbackLink: 'GitHub Actions 构建流水线',
       ciFallbackSuffix: ' 下载最新 Artifacts 构建包。',
       macos: {
@@ -994,6 +1010,31 @@ voxrack-cli ab && voxrack-cli scene save "我的通透人声"`,
         ctaDirect: '下载 VoxRack-Windows-x64.zip',
         ctaFallback: '前往 GitHub Releases 下载 (Windows)',
       },
+      firstLaunch: {
+        badge: 'FIRST-LAUNCH GUIDE · 10 秒放行',
+        title: '首次打开提示“无法验证开发者 / 已保护你的电脑”怎么办？',
+        subtitle:
+          'VoxRack 完全免费开源，未购买商业年度签名证书，首次启动时系统安全机制会弹一次常规提醒。全部源码与云端构建日志均在 GitHub 公开可审计，且每次发版均提供 SHA256SUMS.txt 指纹校验与软件内自动安全升级。',
+        macosTitle: 'macOS 首次放行步骤',
+        macosSteps: [
+          '1. 打开 DMG 后将 VoxRack.app 拖入「应用程序 (Applications)」文件夹。',
+          '2. 首次启动若提示“无法验证开发者”，前往「系统设置 → 隐私与安全性」点击底部「仍要打开」。',
+          '3. 若仍提示已损坏，打开「终端」粘贴运行下方一行命令清除下载隔离属性即可永久正常启动：',
+        ],
+        macosCommand: 'xattr -cr /Applications/VoxRack.app',
+        windowsTitle: 'Windows 10 / 11 首次放行步骤',
+        windowsSteps: [
+          '1. 将 VoxRack-Windows-x64.zip 完整解压到非系统保护目录（如 D:\\VoxRack\\，方便后续使用应用内一键自动更新）。',
+          '2. 双击 VoxRack.exe，若弹出蓝色 SmartScreen 窗口，点击「更多信息 (More info)」→「仍要运行 (Run anyway)」即可。',
+        ],
+        checksumNote:
+          '安全校验：每个正式版 Release 均附带 SHA256SUMS.txt，且桌面端内置「设置 → 版本与更新」会在替换前强制校验 SHA-256 摘要，更新失败自动回滚。',
+        galleryTitle: '桌面端实机界面截图 (macOS / Windows 一致深色硬件风)',
+        mainScreenshotAlt: 'VoxRack 主调音台与 64 位 OLED 参量均衡实机截图',
+        mainScreenshotCaption: '实时人声调音台 · 4 槽 VST3/AU 机架 · 64 位 OLED 均衡曲线',
+        aiScreenshotAlt: 'VoxRack 零订阅 AI 调音工作台实机截图',
+        aiScreenshotCaption: '「✨ AI 调音」5 秒本地干声听诊 · 豆包/DeepSeek 一键闭环',
+      },
       source: {
         title: '使用 CMake 从源码构建',
         subtitle:
@@ -1009,7 +1050,7 @@ voxrack-cli ab && voxrack-cli scene save "我的通透人声"`,
         macosCommands: `cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack -j$(sysctl -n hw.ncpu)
 
-# 运行 65 项自动化单元测试
+# 运行 86 项自动化单元测试
 ./build/VoxRackTests_artefacts/Release/VoxRackTests
 
 # 启动应用（内含 Contents/MacOS/voxrack-cli）
@@ -1017,7 +1058,7 @@ open build/VoxRack_artefacts/Release/VoxRack.app`,
         windowsCommands: `cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --parallel
 
-# 运行 65 项自动化单元测试
+# 运行 86 项自动化单元测试
 .\\build\\VoxRackTests_artefacts\\Release\\VoxRackTests.exe`,
         asioTitle: '可选开启 Windows ASIO 驱动支持',
         asioDescription:
@@ -1685,7 +1726,7 @@ voxrack-cli ab && voxrack-cli scene save "My Lead Vocal"`,
       recommendedBadge: 'Recommended for Your OS',
       directDownloadBadge: 'Direct Binary',
       releasePageBadge: 'GitHub Releases',
-      ciFallbackPrefix: 'Every push compiles and passes all 65 unit tests on GitHub Actions — grab bleeding-edge artifacts anytime from ',
+      ciFallbackPrefix: 'Every push compiles and passes all 86 unit tests on GitHub Actions — grab bleeding-edge artifacts anytime from ',
       ciFallbackLink: 'GitHub Actions Workflows',
       ciFallbackSuffix: '.',
       macos: {
@@ -1706,6 +1747,31 @@ voxrack-cli ab && voxrack-cli scene save "My Lead Vocal"`,
         ctaDirect: 'Download VoxRack-Windows-x64.zip',
         ctaFallback: 'View Windows Releases on GitHub',
       },
+      firstLaunch: {
+        badge: 'FIRST-LAUNCH GUIDE · 10-SECOND SETUP',
+        title: 'Opening Unsigned Open-Source Builds (macOS Gatekeeper & Windows SmartScreen)',
+        subtitle:
+          'VoxRack is 100% free and open source without paid commercial code-signing certificates, so your OS may show a one-time warning on first launch. Every binary is compiled transparently on GitHub Actions with SHA256SUMS.txt digests and built-in verified self-updates.',
+        macosTitle: 'macOS First Launch',
+        macosSteps: [
+          '1. Drag VoxRack.app from the DMG into your /Applications folder.',
+          '2. If macOS warns about an unidentified developer, open System Settings → Privacy & Security and click "Open Anyway".',
+          '3. Or clear the browser quarantine attribute once in Terminal:',
+        ],
+        macosCommand: 'xattr -cr /Applications/VoxRack.app',
+        windowsTitle: 'Windows 10 / 11 First Launch',
+        windowsSteps: [
+          '1. Extract VoxRack-Windows-x64.zip into a user-writable folder (e.g. D:\\VoxRack\\) so built-in self-updates can swap binaries in place.',
+          '2. Double-click VoxRack.exe. On the blue SmartScreen prompt, click "More info" → "Run anyway".',
+        ],
+        checksumNote:
+          'Verified integrity: every GitHub Release publishes SHA256SUMS.txt, and VoxRack’s built-in updater verifies SHA-256 hashes before staging or swapping.',
+        galleryTitle: 'Real Desktop App Screenshots (macOS & Windows)',
+        mainScreenshotAlt: 'VoxRack desktop main mixer and 64-bit OLED parametric EQ screenshot',
+        mainScreenshotCaption: 'Live Vocal Mixer · 4-Slot VST3/AU Rack · 64-Bit OLED EQ',
+        aiScreenshotAlt: 'VoxRack zero-subscription AI Vocal Coach desktop dialog screenshot',
+        aiScreenshotCaption: 'AI Vocal Coach · 5s Local FFT Diagnosis & Zero-Sub Patching',
+      },
       source: {
         title: 'Build from Source with CMake',
         subtitle:
@@ -1721,7 +1787,7 @@ voxrack-cli ab && voxrack-cli scene save "My Lead Vocal"`,
         macosCommands: `cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack -j$(sysctl -n hw.ncpu)
 
-# Run all 65 unit & concurrency tests
+# Run all 86 unit & concurrency tests
 ./build/VoxRackTests_artefacts/Release/VoxRackTests
 
 # Launch VoxRack (bundles Contents/MacOS/voxrack-cli)
@@ -1729,7 +1795,7 @@ open build/VoxRack_artefacts/Release/VoxRack.app`,
         windowsCommands: `cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --parallel
 
-# Run all 65 unit & concurrency tests
+# Run all 86 unit & concurrency tests
 .\\build\\VoxRackTests_artefacts\\Release\\VoxRackTests.exe`,
         asioTitle: 'Optional Windows ASIO Backend',
         asioDescription:

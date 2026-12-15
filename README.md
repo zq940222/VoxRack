@@ -18,6 +18,24 @@
 
 ---
 
+## 实机界面预览 (Desktop Screenshots)
+
+<p align="center">
+  <img src="resources/screenshots/voxrack-desktop-main.png" alt="VoxRack 主调音台与 64 位 OLED 参量均衡界面" width="100%" />
+</p>
+<p align="center">
+  <em>深色硬件风格实时调音台：人声效果链、VST3/AU 4 槽机架、伴奏闪避、双母线监听/推流隔离与 64 位可拖拽 OLED 参量均衡</em>
+</p>
+
+<p align="center">
+  <img src="resources/screenshots/voxrack-ai-tuning.png" alt="VoxRack 零订阅 AI 私人调音师：5 秒干声 7 频段听诊与豆包一键闭环" width="88%" />
+</p>
+<p align="center">
+  <em>¥0 零订阅「✨ AI 调音」工作台：本地 5 秒干声 7 频段 FFT 听诊、豆包/DeepSeek 一键粘贴调音、A/B 盲听对比与一键撤回</em>
+</p>
+
+---
+
 ## 简介 (Overview)
 
 **VoxRack** 是一款基于 **C++20** 与 **JUCE 8** 构建的轻量级跨平台实时人声调音机架与混音软件，专为 **直播、K 歌/翻唱、播客与人声录音** 打造。
@@ -177,10 +195,25 @@ voxrack-cli scene save "我的专属直播人声"
 ## 下载与构建 (Download & Build)
 
 ### 直接下载构建包
-- **官方网站与正式版发布**：访问 [**VoxRack 官方网站**](https://zq940222.github.io/VoxRack/) 或 [**GitHub Releases**](https://github.com/zq940222/VoxRack/releases) 下载最新正式版安装包：
+- **官方网站与正式版发布**：访问 [**VoxRack 官方网站**](https://zq940222.github.io/VoxRack/) 或 [**GitHub Releases**](https://github.com/zq940222/VoxRack/releases) 下载最新正式版安装包（每次发版均附带 `SHA256SUMS.txt` 完整性校验清单，软件内置自动检测更新与一键安全升级）：
   - **macOS (13.0+ · Apple Silicon & Intel Universal)**：`VoxRack-macOS.dmg`
   - **Windows (10/11 x64)**：`VoxRack-Windows-x64.zip`
-- **开发分支最新构建 (CI Artifacts)**：每次提交均由 GitHub Actions 自动编译并运行全套 65 项单元测试，可在仓库 [**Actions**](https://github.com/zq940222/VoxRack/actions) 最新成功任务的 **Artifacts** 中下载 `VoxRack-macOS-dmg`（`.dmg` 安装镜像，内置 `VoxRack.app/Contents/MacOS/voxrack-cli`）与 `VoxRack-Windows-x64`（免安装 `.zip`，内置 `VoxRack.exe` 与 `voxrack-cli.exe`）。
+- **开发分支最新构建 (CI Artifacts)**：每次提交均由 GitHub Actions 自动编译并运行全套 86 项单元测试，可在仓库 [**Actions**](https://github.com/zq940222/VoxRack/actions) 最新成功任务的 **Artifacts** 中下载 `VoxRack-macOS-dmg`（`.dmg` 安装镜像，内置 `VoxRack.app/Contents/MacOS/voxrack-cli`）与 `VoxRack-Windows-x64`（免安装 `.zip`，内置 `VoxRack.exe` 与 `voxrack-cli.exe`）。
+
+### 首次打开提示“无法验证开发者 / 已保护你的电脑”怎么办？（10 秒放行）
+
+VoxRack 为完全免费开源软件，暂未购买昂贵的商业开发者年度签名证书，首次启动时系统安全机制会弹一次常规提示（非病毒，全部源码与构建过程均在 GitHub Actions 公开可审计，且每个 Release 均提供 `SHA256SUMS.txt` 校验）：
+
+- **macOS（出现“无法验证开发者”或“已损坏”）**：
+  1. 将 `.dmg` 中的 `VoxRack.app` 拖入「应用程序（Applications）」文件夹；
+  2. 打开「系统设置 → 隐私与安全性」，拉到底部点击 **「仍要打开」**；
+  3. 若系统仍提示已损坏，打开「终端」执行一行清除下载隔离属性命令即可永久放行：
+     ```bash
+     xattr -cr /Applications/VoxRack.app
+     ```
+- **Windows 10 / 11（出现蓝色 SmartScreen“Windows 已保护你的电脑”）**：
+  1. 解压 `VoxRack-Windows-x64.zip` 到任意**非系统保护目录**（例如 `D:\VoxRack\`，方便后续使用应用内一键自动更新）；
+  2. 双击 `VoxRack.exe`，在蓝色弹窗中点击左上角 **「更多信息 (More info)」** → 点击底部 **「仍要运行 (Run anyway)」** 即可。
 
 ### 从源码编译
 
@@ -196,7 +229,7 @@ voxrack-cli scene save "我的专属直播人声"
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack -j$(sysctl -n hw.ncpu)
 
-# 运行 65 项单元测试
+# 运行 86 项单元测试
 ./build/VoxRackTests_artefacts/Release/VoxRackTests
 
 # 启动应用（自动内嵌 Contents/MacOS/voxrack-cli）
@@ -208,7 +241,7 @@ open build/VoxRack_artefacts/Release/VoxRack.app
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --parallel
 
-# 运行 65 项单元测试
+# 运行 86 项单元测试
 .\build\VoxRackTests_artefacts\Release\VoxRackTests.exe
 ```
 
@@ -225,7 +258,9 @@ cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --
 VoxRack/
 ├── CMakeLists.txt              # CMake 构建（VoxRackCore / VoxRack / VoxRackCLI / VoxRackTests）
 ├── LICENSE                     # GNU AGPLv3 开源许可证
-├── resources/icons/            # macOS / Windows 应用图标资源
+├── resources/
+│   ├── icons/                  # macOS / Windows 应用图标资源
+│   └── screenshots/            # 实机桌面 UI 与 AI 调音台高清截图
 ├── skills/voxrack-vocal-coach/ # 本地 Coding Agent 调音师技能包模板 (SKILL.md)
 ├── src/
 │   ├── Main.cpp                # JUCE 应用入口与主窗口生命周期
@@ -235,8 +270,9 @@ VoxRack/
 │   ├── audio/                  # 双母线引擎、无锁时钟漂移桥接 FIFO、延迟对齐三轨录音、伴奏播放
 │   ├── hosting/                # VST3/AU 插件管理器、崩溃黑名单扫描与无锁插件机架
 │   ├── state/                  # 出厂/用户场景预设 JSON + Base64 插件状态序列化
-│   └── ui/                     # 深色硬件风调音台界面、OLED EQ 曲线检查器、✨ AI 调音工作台与设置面板
-├── tests/                      # 65 项自动化单元测试与并发压力测试
+│   ├── update/                 # SemVer 解析、GitHub Releases HTTPS 白名单校验、SHA-256 下载与跨平台回滚替换引擎
+│   └── ui/                     # 深色硬件风调音台界面、OLED EQ 曲线检查器、✨ AI 调音工作台、更新弹窗与设置面板
+├── tests/                      # 86 项自动化单元测试与并发压力测试
 └── website/                    # 官方产品网站 (React 19 + TypeScript + Vite + Tailwind CSS v4)
 ```
 
