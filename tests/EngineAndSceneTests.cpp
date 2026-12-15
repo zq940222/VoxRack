@@ -771,10 +771,10 @@ private:
 
         voxrack::VoxRackEngine engine;
         engine.prepareForTesting (sampleRate, blockSize);
+        // Stay within JUCE's initial 250 ms prefill. Changing loop mode after
+        // loading invalidates it, and offline rendering can outrun the reader.
         expect (engine.getBackingTrackPlayer().loadFile (bgmFile));
-        engine.getBackingTrackPlayer().setLooping (true);
         engine.getBackingTrackPlayer().play();
-        juce::Thread::sleep (50);
 
         voxrack::AutoDuckerParams ducker {};
         ducker.enabled = true;
@@ -800,7 +800,7 @@ private:
         double micPhase = 0.0;
 
         // 1. Active (unmuted) mic MUST duck BGM
-        for (int b = 0; b < 12; ++b)
+        for (int b = 0; b < 4; ++b) // 43 ms, over eight attack time constants
         {
             fillSine (micIn, sampleRate, 1000.0, micAmp, micPhase);
             engine.processBlockForTesting (micIn, monitorOut, streamOut);
@@ -810,13 +810,14 @@ private:
         const float duckedBgmPeakDb = juce::Decibels::gainToDecibels (
             monitorOut.getMagnitude (0, blockSize), -120.0f);
         expectLessThan (duckedGrDb, -6.0f);
+        expectGreaterThan (duckedBgmPeakDb, -26.0f);
         expectLessThan (duckedBgmPeakDb, -18.0f);
 
         // 2. Muted mic MUST NOT duck BGM (ducking recovers to ~0 dB despite loud mic input)
         mixer.micMute = true;
         engine.setMixerParams (mixer);
 
-        for (int b = 0; b < 30; ++b) // ~320 ms > 40 ms release
+        for (int b = 0; b < 18; ++b) // 192 ms, over four release time constants
         {
             fillSine (micIn, sampleRate, 1000.0, micAmp, micPhase);
             engine.processBlockForTesting (micIn, monitorOut, streamOut);
