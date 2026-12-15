@@ -1313,6 +1313,22 @@ private:
         tempDir.deleteRecursively();
     }
 
+   #if JUCE_MAC
+    bool createTestDmg (const juce::File& source, const juce::File& target,
+                        const juce::String& volume, const juce::String& format)
+    {
+        // Cold CI runners can take longer than 15s. Never mount an unfinished image.
+        juce::String error;
+        const bool created = voxrack::UpdateInstaller::runProcessWithTimeout (
+            { "/usr/bin/hdiutil", "create", "-volname", volume, "-srcfolder", source.getFullPathName(),
+              "-ov", "-format", format, target.getFullPathName() }, 60000, error);
+        expect (created, error);
+        if (created)
+            expect (target.existsAsFile(), target.getFullPathName());
+        return created && target.existsAsFile();
+    }
+   #endif
+
     void testMacOsStagingAndPosixSwapRollback()
     {
         beginTest ("macOS volume staging, POSIX swap, and .bak atomic rollback");
@@ -1479,17 +1495,11 @@ private:
         // 6. Real .dmg stageUpdateBeforeQuit mounts, stages via ditto+xattr, and detaches cleanly
         {
             const juce::File dmgFile = tempDir.getChildFile ("VoxRack-test.dmg");
-            juce::ChildProcess dmgCreator;
-            expect (dmgCreator.start (juce::StringArray {
-                "/usr/bin/hdiutil", "create",
-                "-volname", "VoxRackTest",
-                "-srcfolder", mntRoot.getFullPathName(),
-                "-ov", "-format", "UDZO",
-                dmgFile.getFullPathName()
-            }, 0));
-            expect (dmgCreator.waitForProcessToFinish (15000));
-            expectEquals (static_cast<int> (dmgCreator.getExitCode()), 0);
-            expect (dmgFile.existsAsFile());
+            if (! createTestDmg (mntRoot, dmgFile, "VoxRackTest", "UDZO"))
+            {
+                tempDir.deleteRecursively();
+                return;
+            }
 
             const juce::File dmgApps = tempDir.getChildFile ("DmgApps");
             const juce::File dmgAppGui = dmgApps.getChildFile ("VoxRack.app/Contents/MacOS/VoxRack");
@@ -1567,16 +1577,11 @@ private:
                 expect (bigPayload.replaceWithData (payload.getData(), payload.getSize()));
 
                 const juce::File bigDmg = tempDir.getChildFile ("VoxRack-cancel-mid.dmg");
-                juce::ChildProcess bigDmgCreator;
-                expect (bigDmgCreator.start (juce::StringArray {
-                    "/usr/bin/hdiutil", "create",
-                    "-volname", "VoxRackCancelMid",
-                    "-srcfolder", bigSrc.getFullPathName(),
-                    "-ov", "-format", "UDRO",
-                    bigDmg.getFullPathName()
-                }, 0));
-                expect (bigDmgCreator.waitForProcessToFinish (20000));
-                expectEquals (static_cast<int> (bigDmgCreator.getExitCode()), 0);
+                if (! createTestDmg (bigSrc, bigDmg, "VoxRackCancelMid", "UDRO"))
+                {
+                    tempDir.deleteRecursively();
+                    return;
+                }
 
                 const juce::File midApps = tempDir.getChildFile ("MidCancelApps");
                 const juce::File midGui = midApps.getChildFile ("VoxRack.app/Contents/MacOS/VoxRack");
@@ -2563,16 +2568,11 @@ private:
             expect (mntCli.replaceWithText ("cli-99.0.0"));
 
             const juce::File dmgFile = tempDir.getChildFile ("VoxRack-test-99.dmg");
-            juce::ChildProcess dmgCreator;
-            expect (dmgCreator.start (juce::StringArray {
-                "/usr/bin/hdiutil", "create",
-                "-volname", "VoxRackTest99",
-                "-srcfolder", mntRoot.getFullPathName(),
-                "-ov", "-format", "UDZO",
-                dmgFile.getFullPathName()
-            }, 0));
-            expect (dmgCreator.waitForProcessToFinish (15000));
-            expectEquals (static_cast<int> (dmgCreator.getExitCode()), 0);
+            if (! createTestDmg (mntRoot, dmgFile, "VoxRackTest99", "UDZO"))
+            {
+                tempDir.deleteRecursively();
+                return;
+            }
 
             juce::MemoryBlock dmgBytes;
             expect (dmgFile.loadFileAsData (dmgBytes));
