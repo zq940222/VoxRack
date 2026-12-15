@@ -110,7 +110,7 @@ void MainComponent::initializeAudioAndState()
     storageDir_.createDirectory();
 
     pluginManager_.loadState (storageDir_);
-    sceneManager_.loadUserPresets (storageDir_.getChildFile ("scenes.json"));
+    const auto scenesLoaded = sceneManager_.loadUserPresets (storageDir_.getChildFile ("scenes.json"));
     factoryPresets_ = SceneManager::createFactoryPresets();
 
     // Initialize primary audio device (fallback to 0 inputs if no microphone attached)
@@ -124,6 +124,9 @@ void MainComponent::initializeAudioAndState()
         topBar_.setStatusMessage (u8 ("音频设备初始化提示: ") + err, true);
     else
         topBar_.setStatusMessage (u8 ("就绪 · 音频引擎运行中"), false);
+
+    if (scenesLoaded.failed())
+        topBar_.setStatusMessage (scenesLoaded.getErrorMessage(), true);
 
     // Apply first factory preset (直播聊天) on startup
     if (! factoryPresets_.empty())
@@ -175,10 +178,6 @@ void MainComponent::initializeAudioAndState()
 void MainComponent::savePersistentState()
 {
     storageDir_.createDirectory();
-    {
-        const juce::ScopedLock sl (controlServer_.getControlMutex());
-        sceneManager_.saveUserPresets (storageDir_.getChildFile ("scenes.json"));
-    }
     pluginManager_.saveState (storageDir_);
 }
 
@@ -313,11 +312,16 @@ void MainComponent::handleSaveScene (const juce::String& suggestedName)
 
                              {
                                  const juce::ScopedLock sl (safeThis->controlServer_.getControlMutex());
-                                 safeThis->sceneManager_.addOrUpdateUserPreset (preset);
+                                 const auto saved = safeThis->sceneManager_.storePreset (
+                                     safeThis->storageDir_.getChildFile ("scenes.json"), preset);
+                                 if (saved.failed())
+                                 {
+                                     safeThis->topBar_.setStatusMessage (saved.getErrorMessage(), true);
+                                     return;
+                                 }
                                  safeThis->activePresetId_ = preset.id;
                              }
                              safeThis->controlServer_.setActiveSceneId (safeThis->activePresetId_);
-                             safeThis->savePersistentState();
                              safeThis->refreshSceneButtons();
                              safeThis->topBar_.setStatusMessage (u8 ("已保存场景: ") + name, false);
                          }),
@@ -326,27 +330,27 @@ void MainComponent::handleSaveScene (const juce::String& suggestedName)
 
 void MainComponent::handleDeleteUserScene (const juce::String& presetId)
 {
-    bool deleted = false;
     {
         const juce::ScopedLock sl (controlServer_.getControlMutex());
-        deleted = sceneManager_.deleteUserPreset (presetId);
-        if (deleted && activePresetId_ == presetId)
+        const auto result = sceneManager_.removeStoredPreset (storageDir_.getChildFile ("scenes.json"), presetId);
+        if (result.failed())
+        {
+            topBar_.setStatusMessage (result.getErrorMessage(), true);
+            return;
+        }
+        if (activePresetId_ == presetId)
             activePresetId_.clear();
     }
 
-    if (deleted)
-    {
-        controlServer_.setActiveSceneId (activePresetId_);
-        savePersistentState();
-        topBar_.setStatusMessage (u8 ("已删除用户场景"), false);
+    controlServer_.setActiveSceneId (activePresetId_);
+    topBar_.setStatusMessage (u8 ("已删除用户场景"), false);
 
-        juce::Component::SafePointer<MainComponent> safeThis (this);
-        juce::MessageManager::callAsync ([safeThis]
-        {
-            if (safeThis != nullptr)
-                safeThis->refreshSceneButtons();
-        });
-    }
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    juce::MessageManager::callAsync ([safeThis]
+    {
+        if (safeThis != nullptr)
+            safeThis->refreshSceneButtons();
+    });
 }
 
 void MainComponent::handleToggleRecord()
@@ -356,7 +360,12 @@ void MainComponent::handleToggleRecord()
     {
         recorder.stopRecording();
         topBar_.setRecordingState (false, 0.0);
-        topBar_.setStatusMessage (u8 ("录音已保存至: ") + recorder.getLastRecordingDirectory().getFileName(), false);
+        if (recorder.hasWriteError())
+            topBar_.setStatusMessage (u8 ("录音写入失败，文件可能不完整，请检查磁盘空间"), true);
+        else if (recorder.getDroppedSamples() > 0)
+            topBar_.setStatusMessage (u8 ("录音不完整，丢失采样数 ") + juce::String (recorder.getDroppedSamples()), true);
+        else
+            topBar_.setStatusMessage (u8 ("录音已保存至: ") + recorder.getLastRecordingDirectory().getFileName(), false);
         return;
     }
 
@@ -715,6 +724,10 @@ void MainComponent::timerCallback()
     inspector_.updateCompressorGr (levels.compGrDb);
 
     const auto& recorder = engine_.getRecorder();
+    if (recorder.isRecording() && recorder.hasWriteError())
+        handleToggleRecord();
+    else if (recorder.isRecording() && recorder.getDroppedSamples() > 0)
+        topBar_.setStatusMessage (u8 ("录音写入过慢，丢失采样数 ") + juce::String (recorder.getDroppedSamples()), true);
     topBar_.setRecordingState (recorder.isRecording(), recorder.getRecordedSeconds());
 }
 

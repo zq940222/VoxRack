@@ -14,17 +14,26 @@ void DriftCompensatedFifo::prepare (double nominalSampleRate, int capacitySample
 {
     nominalSampleRate_ = (nominalSampleRate > 0.0) ? nominalSampleRate : 48000.0;
     capacitySamples_ = std::max (capacitySamples, 64);
-    targetFillSamples_ = std::clamp (targetFillSamples, 16, capacitySamples_ / 2);
+    requestedFill_ = std::clamp (targetFillSamples, 16, capacitySamples_ / 2);
 
     fifo_.setTotalSize (capacitySamples_);
     bufferL_.assign (static_cast<size_t> (capacitySamples_), 0.0f);
     bufferR_.assign (static_cast<size_t> (capacitySamples_), 0.0f);
 
+    setOutputFormat (nominalSampleRate_, 0);
+    reset();
+}
+
+void DriftCompensatedFifo::setOutputFormat (double sampleRate, int blockSize) noexcept
+{
+    outputSampleRate_ = std::isfinite (sampleRate) && sampleRate > 0.0 ? sampleRate : nominalSampleRate_;
+    const double inputPerBlock = std::ceil (blockSize * nominalSampleRate_ / outputSampleRate_);
+    targetFillSamples_ = std::max (requestedFill_, static_cast<int> (std::min (2.0 * inputPerBlock,
+                                                                              capacitySamples_ * 0.5)));
+    primed_ = false;
     const double omega0 = nominalSampleRate_ / static_cast<double> (targetFillSamples_);
     kp_ = (2.0 * kDampingRatio * kNaturalFreqRadPerSec) / omega0;
     ki_ = (kNaturalFreqRadPerSec * kNaturalFreqRadPerSec) / omega0;
-
-    reset();
 }
 
 void DriftCompensatedFifo::reset()
@@ -152,7 +161,7 @@ void DriftCompensatedFifo::popStereoResampled (float* leftOut, float* rightOut, 
         return true;
     };
 
-    const double dt = static_cast<double> (numSamples) / nominalSampleRate_;
+    const double dt = static_cast<double> (numSamples) / outputSampleRate_;
     const double alphaSmooth = 1.0 - std::exp (-dt / kFillSmoothTauSec);
     smoothedFill_ += alphaSmooth * (static_cast<double> (avail) - smoothedFill_);
 
@@ -161,7 +170,8 @@ void DriftCompensatedFifo::popStereoResampled (float* leftOut, float* rightOut, 
 
     integrator_ = std::clamp (integrator_ + ki_ * fillError * dt, -kMaxStepOffset, kMaxStepOffset);
     const double stepOffset = std::clamp (kp_ * fillError + integrator_, -kMaxStepOffset, kMaxStepOffset);
-    readStep_ = 1.0 + stepOffset;
+    // Correct the negotiated rate first, then compensate small independent clock drift.
+    readStep_ = (nominalSampleRate_ / outputSampleRate_) * (1.0 + stepOffset);
 
     if (! historyValid_)
     {

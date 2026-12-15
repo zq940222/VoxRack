@@ -30,13 +30,12 @@ struct ScenePreset
 class SceneManager
 {
 public:
-    SceneManager() = default;
-    ~SceneManager() = default;
-
     static std::vector<ScenePreset> createFactoryPresets();
 
-    void loadUserPresets (const juce::File& file);
-    void saveUserPresets (const juce::File& file) const;
+    juce::Result loadUserPresets (const juce::File& file);
+    juce::Result saveUserPresets (const juce::File& file);
+    juce::Result storePreset (const juce::File& file, const ScenePreset& preset);
+    juce::Result removeStoredPreset (const juce::File& file, const juce::String& id);
 
     const std::vector<ScenePreset>& getUserPresets() const noexcept;
     void addOrUpdateUserPreset (const ScenePreset& preset);
@@ -53,6 +52,9 @@ private:
                                          const std::vector<PluginSlotSnapshot>& targetSnapshots) noexcept;
 
     std::vector<ScenePreset> userPresets_;
+    juce::String loadedContents_;
+    bool loadFailed_ = false;
+    bool dirty_ = false;
 };
 
 } // namespace voxrack

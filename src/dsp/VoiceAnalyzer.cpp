@@ -119,13 +119,14 @@ void VoiceAnalyzer::prepare (double sampleRate, int maxCaptureSeconds)
     captureSampleRate_.store (sampleRate_, std::memory_order_relaxed);
 }
 
-bool VoiceAnalyzer::startCapture (double durationSeconds)
+bool VoiceAnalyzer::startCapture (double durationSeconds, Owner owner)
 {
     if (! std::isfinite (durationSeconds) || durationSeconds <= 0.0)
         return false;
 
     const juce::ScopedLock lock (controlMutex_);
-    stopAndQuiesceLocked();
+    if (isCapturing() || hasPendingFinalize())
+        return false;
 
     if (maxCaptureSamples_ <= 0 || sampleRate_ <= 0.0)
         return false;
@@ -135,6 +136,7 @@ bool VoiceAnalyzer::startCapture (double durationSeconds)
                                    1,
                                    maxCaptureSamples_);
 
+    owner_ = owner;
     captureFifo_.reset();
     targetSamples_.store (target, std::memory_order_relaxed);
     capturedSamples_.store (0, std::memory_order_relaxed);
@@ -142,6 +144,19 @@ bool VoiceAnalyzer::startCapture (double durationSeconds)
     readyToFinalize_.store (false, std::memory_order_release);
     capturing_.store (true, std::memory_order_seq_cst);
     return true;
+}
+
+bool VoiceAnalyzer::ownsCapture (Owner owner) const noexcept
+{
+    const juce::ScopedLock lock (controlMutex_);
+    return owner == owner_ && (isCapturing() || hasPendingFinalize());
+}
+
+void VoiceAnalyzer::cancelCapture (Owner owner) noexcept
+{
+    const juce::ScopedLock lock (controlMutex_);
+    if (owner == owner_)
+        stopAndQuiesceLocked();
 }
 
 void VoiceAnalyzer::cancelCapture() noexcept
@@ -251,11 +266,11 @@ void VoiceAnalyzer::pushDryStereoBlock (const juce::AudioBuffer<float>& dryBuffe
     inFlightPushes_.fetch_sub (1, std::memory_order_release);
 }
 
-bool VoiceAnalyzer::pollAndFinalizeIfComplete (VoiceAnalysisReport& outReport)
+bool VoiceAnalyzer::pollAndFinalizeIfComplete (VoiceAnalysisReport& outReport, Owner owner)
 {
     const juce::ScopedLock lock (controlMutex_);
 
-    if (! readyToFinalize_.load (std::memory_order_acquire))
+    if (owner_ != owner || ! readyToFinalize_.load (std::memory_order_acquire))
         return false;
 
     capturing_.store (false, std::memory_order_seq_cst);

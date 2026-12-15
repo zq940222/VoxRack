@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <thread>
 #include <utility>
 
@@ -28,6 +29,27 @@ bool decodeBase64Strict (const juce::String& base64Text, juce::MemoryBlock& outB
 }
 
 } // namespace
+
+// Listen once per instance. The audio thread only reads the atomic sample count.
+struct PluginRack::LatencyTracker final : juce::AudioProcessorListener
+{
+    explicit LatencyTracker (juce::AudioProcessor& p) : processor (p)
+    {
+        processor.addListener (this);
+        samples.store (processor.getLatencySamples());
+    }
+
+    ~LatencyTracker() override { processor.removeListener (this); }
+    void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+    void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& details) override
+    {
+        if (details.latencyChanged)
+            samples.store (processor.getLatencySamples(), std::memory_order_release);
+    }
+
+    juce::AudioProcessor& processor;
+    std::atomic<int> samples { 0 };
+};
 
 class PluginRack::EditorWindow final : public juce::DocumentWindow
 {
@@ -86,6 +108,7 @@ PluginRack::~PluginRack()
     audioSuspended_.store (true, std::memory_order_seq_cst);
     activeChain_.store (nullptr, std::memory_order_seq_cst);
     drainAudioThread();
+    currentChainOwner_.reset(); // Detach listeners before destroying processors.
 
     for (int i = 0; i < numSlots_; ++i)
     {
@@ -100,9 +123,6 @@ PluginRack::~PluginRack()
         slot.identifier.clear();
         slot.bypassed = false;
     }
-
-    currentChainOwner_.reset();
-    totalLatencySamples_.store (0, std::memory_order_release);
 }
 
 bool PluginRack::isValidSlotIndex (int slotIndex) const noexcept
@@ -122,7 +142,6 @@ void PluginRack::publishChainLocked()
     nextChain->numSlots = numSlots_;
     nextChain->generation = ++generationCounter_;
 
-    int totalLatency = 0;
     for (int i = 0; i < numSlots_; ++i)
     {
         const auto idx = static_cast<size_t> (i);
@@ -130,11 +149,18 @@ void PluginRack::publishChainLocked()
         nextChain->slots[idx].instance = src.instance.get();
         nextChain->slots[idx].bypassed = src.bypassed;
 
-        if (src.instance != nullptr && ! src.bypassed)
-            totalLatency += juce::jmax (0, src.instance->getLatencySamples());
+        if (! src.instance)
+            continue;
+        auto& latency = nextChain->slots[idx].latency;
+        if (currentChainOwner_)
+        {
+            for (const auto& previous : currentChainOwner_->slots)
+                if (previous.instance == src.instance.get())
+                    latency = previous.latency;
+        }
+        if (! latency)
+            latency = std::make_shared<LatencyTracker> (*src.instance);
     }
-
-    totalLatencySamples_.store (totalLatency, std::memory_order_release);
 
     auto oldChain = std::move (currentChainOwner_);
     currentChainOwner_ = std::move (nextChain);
@@ -368,7 +394,14 @@ bool PluginRack::moveSlot (int fromIndex, int toIndex)
 
 int PluginRack::getTotalLatencySamples() const noexcept
 {
-    return totalLatencySamples_.load (std::memory_order_acquire);
+    inFlightProcess_.fetch_add (1, std::memory_order_seq_cst);
+    int64_t total = 0;
+    if (const auto* chain = activeChain_.load (std::memory_order_seq_cst))
+        for (const auto& slot : chain->slots)
+            if (slot.latency && ! slot.bypassed)
+                total += std::max (0, slot.latency->samples.load (std::memory_order_acquire));
+    inFlightProcess_.fetch_sub (1, std::memory_order_release);
+    return static_cast<int> (std::min<int64_t> (total, std::numeric_limits<int>::max()));
 }
 
 std::vector<PluginSlotSnapshot> PluginRack::captureSnapshots() const

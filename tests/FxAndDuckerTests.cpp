@@ -53,6 +53,7 @@ public:
 
     void runTest() override
     {
+        testBypassClearsHistory();
         testReverbImpulseTail();
         testDelayImpulseEcho();
         testWetAndDelayTimeSmoothing();
@@ -60,6 +61,50 @@ public:
     }
 
 private:
+    void testBypassClearsHistory()
+    {
+        beginTest ("Re-enabling delay after silence does not replay pre-bypass audio");
+        voxrack::VocalFxBus fx;
+        voxrack::DelayParams delay { true, 100.0f, 0.0f, 4000.0f, 1.0f };
+        fx.setDelayParams (delay);
+        fx.prepare (48000, 480);
+        juce::AudioBuffer<float> input (2, 480), output (2, 480);
+        input.clear();
+        input.setSample (0, 0, 0.5f);
+        fx.processSend (input, 0.0f, 1.0f, output);
+        input.clear();
+        delay.enabled = false;
+        fx.setDelayParams (delay);
+        for (int i = 0; i < 500; ++i)
+            fx.processSend (input, 0.0f, 1.0f, output);
+        delay.enabled = true;
+        fx.setDelayParams (delay);
+        for (int i = 0; i < 15; ++i)
+        {
+            fx.processSend (input, 0.0f, 1.0f, output);
+            expectEquals (output.getMagnitude (0, 480), 0.0f);
+        }
+
+        beginTest ("Re-enabling reverb clears the old pre-delay and reverb tail");
+        voxrack::ReverbParams reverb { true, 0.7f, 0.5f, 100.0f, 1.0f };
+        fx.setReverbParams (reverb);
+        input.setSample (0, 0, 1.0f);
+        fx.processSend (input, 1.0f, 0.0f, output);
+        input.clear();
+        reverb.enabled = false;
+        fx.setReverbParams (reverb);
+        fx.processSend (input, 1.0f, 0.0f, output);
+        reverb.enabled = true;
+        fx.setReverbParams (reverb);
+        float peak = 0.0f;
+        for (int i = 0; i < 40; ++i)
+        {
+            fx.processSend (input, 1.0f, 0.0f, output);
+            peak = std::max (peak, output.getMagnitude (0, 480));
+        }
+        expectEquals (peak, 0.0f);
+    }
+
     void testReverbImpulseTail()
     {
         beginTest ("VocalFxBus Reverb produces decaying stereo tail after 50 ms");

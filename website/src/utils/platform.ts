@@ -62,7 +62,7 @@ export function detectVisitorOs(userAgent?: string, platform?: string): VisitorO
 
 export function getDefaultDownloads(): ReleaseDownloads {
   return {
-    version: 'v0.1.0',
+    version: 'v0.1.1',
     repoUrl: REPO_URL,
     macosUrl: RELEASES_PAGE_URL,
     windowsUrl: RELEASES_PAGE_URL,

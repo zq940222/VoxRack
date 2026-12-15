@@ -162,6 +162,12 @@ voxrack-cli scene save "我的专属直播人声"
 
 ---
 
+### 调音、场景与录音注意事项
+
+- 桌面端只运行一个实例。再次启动会唤起已有窗口。场景保存或删除成功后，上一版保存在同目录的 `scenes.json.bak`。遇到场景文件损坏提示时，请先退出应用并保留原文件，再用有效备份恢复 `scenes.json`。
+- 调音后手动修改的参数会保留在 A/B 两侧。未知字段、空补丁和没有实际变化的补丁会返回错误。桌面端试音进行中或等待生成报告时，CLI 和 MCP 的新试音请求会收到冲突提示。
+- 录音写入过慢时，所有选中的分轨会一起跳过无法入队的音频块。计时只统计已入队的采样。可通过 `voxrack-cli status --json` 中的 `droppedSamples` 和 `recordingWriteError` 检查录音是否完整。
+
 ## 音频信号流 (Audio Signal Topology)
 
 ```text
@@ -198,7 +204,7 @@ voxrack-cli scene save "我的专属直播人声"
 - **官方网站与正式版发布**：访问 [**VoxRack 官方网站**](https://zq940222.github.io/VoxRack/) 或 [**GitHub Releases**](https://github.com/zq940222/VoxRack/releases) 下载最新正式版安装包（每次发版均附带 `SHA256SUMS.txt` 完整性校验清单，软件内置自动检测更新与一键安全升级）：
   - **macOS (13.0+ · Apple Silicon & Intel Universal)**：`VoxRack-macOS.dmg`
   - **Windows (10/11 x64)**：`VoxRack-Windows-x64.zip`
-- **开发分支最新构建 (CI Artifacts)**：每次提交均由 GitHub Actions 自动编译并运行全套 86 项单元测试，可在仓库 [**Actions**](https://github.com/zq940222/VoxRack/actions) 最新成功任务的 **Artifacts** 中下载 `VoxRack-macOS-dmg`（`.dmg` 安装镜像，内置 `VoxRack.app/Contents/MacOS/voxrack-cli`）与 `VoxRack-Windows-x64`（免安装 `.zip`，内置 `VoxRack.exe` 与 `voxrack-cli.exe`）。
+- **开发分支最新构建 (CI Artifacts)**：每次提交均由 GitHub Actions 自动编译并运行全套 101 项单元测试，可在仓库 [**Actions**](https://github.com/zq940222/VoxRack/actions) 最新成功任务的 **Artifacts** 中下载 `VoxRack-macOS-dmg`（`.dmg` 安装镜像，内置 `VoxRack.app/Contents/MacOS/voxrack-cli`）与 `VoxRack-Windows-x64`（免安装 `.zip`，内置 `VoxRack.exe` 与 `voxrack-cli.exe`）。
 
 ### 首次打开提示“无法验证开发者 / 已保护你的电脑”怎么办？（10 秒放行）
 
@@ -229,7 +235,7 @@ VoxRack 为完全免费开源软件，暂未购买昂贵的商业开发者年度
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack -j$(sysctl -n hw.ncpu)
 
-# 运行 86 项单元测试
+# 运行 101 项单元测试
 ./build/VoxRackTests_artefacts/Release/VoxRackTests
 
 # 启动应用（自动内嵌 Contents/MacOS/voxrack-cli）
@@ -241,7 +247,7 @@ open build/VoxRack_artefacts/Release/VoxRack.app
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --parallel
 
-# 运行 86 项单元测试
+# 运行 101 项单元测试
 .\build\VoxRackTests_artefacts\Release\VoxRackTests.exe
 ```
 
@@ -272,7 +278,7 @@ VoxRack/
 │   ├── state/                  # 出厂/用户场景预设 JSON + Base64 插件状态序列化
 │   ├── update/                 # SemVer 解析、GitHub Releases HTTPS 白名单校验、SHA-256 下载与跨平台回滚替换引擎
 │   └── ui/                     # 深色硬件风调音台界面、OLED EQ 曲线检查器、✨ AI 调音工作台、更新弹窗与设置面板
-├── tests/                      # 86 项自动化单元测试与并发压力测试
+├── tests/                      # 101 项自动化单元测试与并发压力测试
 └── website/                    # 官方产品网站 (React 19 + TypeScript + Vite + Tailwind CSS v4)
 ```
 

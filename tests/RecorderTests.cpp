@@ -81,12 +81,37 @@ public:
 
     void runTest() override
     {
+        testQueueOverflow();
         testCreatesDirectoryAndSelected24BitWavStems();
         testDryDelayLatencyAlignmentExactPeakIndex();
         testStopRecordingIsIdempotentWithValidHeaders();
     }
 
 private:
+    void testQueueOverflow()
+    {
+        beginTest ("An oversized block is rejected for all stems and excluded from elapsed time");
+        const auto dir = makeTempRoot ("overflow");
+        voxrack::MultiStemRecorder recorder;
+        recorder.prepare (kSampleRate, kBlockSize);
+        expect (recorder.startRecording (dir, { true, true, true }, 0));
+        juce::AudioBuffer<float> block (2, kBlockSize), oversized (2, 262144);
+        block.clear();
+        oversized.clear();
+        recorder.pushAudioBlock (block, block, block);
+        recorder.pushAudioBlock (oversized, oversized, oversized);
+        recorder.stopRecording();
+        expectEquals (static_cast<int> (recorder.getDroppedSamples()), 262144);
+        expect (! recorder.hasWriteError());
+        expectWithinAbsoluteError (recorder.getRecordedSeconds(), 256.0 / 48000.0, 1.0e-8);
+        for (const auto* stem : { "*_wet.wav", "*_dry.wav", "*_mix.wav" })
+        {
+            const auto info = readWavFile (findSingleMatchingFile (recorder.getLastRecordingDirectory(), stem));
+            expectEquals (static_cast<int> (info.lengthInSamples), kBlockSize);
+        }
+        dir.deleteRecursively();
+    }
+
     static juce::File makeTempRoot (const juce::String& suffix)
     {
         return juce::File::getSpecialLocation (juce::File::tempDirectory)

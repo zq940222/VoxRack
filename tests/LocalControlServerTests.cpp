@@ -166,6 +166,7 @@ public:
 
     void runTest() override
     {
+        testSceneFailureAndCaptureConflict();
         testPortCollisionFallbackRuntimeFilePermissionsAndCleanup();
         testBearerAuthOriginRejectionAndPayloadLimit();
         testClientRoundTripPatchAbUndoScenesAndLiveAnalyze();
@@ -357,6 +358,49 @@ private:
         const double stopElapsedMs = juce::Time::getMillisecondCounterHiRes() - stopStartMs;
         stalledClient.close();
         expect (stopElapsedMs < 1000.0, "stop() must complete promptly even when a client connection is stalled");
+    }
+
+    void testSceneFailureAndCaptureConflict()
+    {
+        ScopedTempDir tempDir ("voxrack_ipc_conflicts");
+        voxrack::VoxRackEngine engine;
+        voxrack::SceneManager scenes;
+        voxrack::AgentTuningSession session;
+        voxrack::LocalControlServer server (engine, scenes, nullptr, session);
+        server.setUseMessageThreadForSceneOps (false);
+        beginTest ("Scene save failure never reports success or activates an unsaved scene");
+        expect (server.start (tempDir.dir, 0));
+        voxrack::RuntimeEndpointInfo endpoint;
+        juce::String error;
+        expect (voxrack::LocalControlClient::discoverEndpoint (tempDir.dir, endpoint, error));
+        voxrack::LocalControlClient client (endpoint);
+        const auto file = tempDir.dir.getChildFile ("scenes.json");
+        file.createDirectory();
+        file.getChildFile ("occupied").replaceWithText ("blocked");
+        expectEquals (client.saveScene ("test").httpStatus, 500);
+        expect (scenes.getUserPresets().empty());
+        expect (server.getActiveSceneId().isEmpty());
+
+        beginTest ("CLI cannot replace a desktop capture or consume its pending report");
+        auto& analyzer = engine.getVoiceAnalyzer();
+        expect (analyzer.startCapture (0.5));
+        juce::AudioBuffer<float> input (2, 12000);
+        input.clear();
+        analyzer.pushDryStereoBlock (input);
+        expectEquals (client.analyzeLive (0.2, 4000).httpStatus, 409);
+        expectEquals (analyzer.getCaptureProgress(), 0.5f);
+        analyzer.pushDryStereoBlock (input);
+        expect (analyzer.hasPendingFinalize());
+        expect (client.getLatestAnalysis().ok);
+        expect (analyzer.hasPendingFinalize());
+        expect (! analyzer.startCapture (1.0));
+        voxrack::VoiceAnalysisReport report;
+        expect (analyzer.pollAndFinalizeIfComplete (report));
+        expectEquals (report.durationSeconds, 0.5);
+        beginTest ("Control API rejects a misspelled EQ key without creating history");
+        expectEquals (client.applyPatch (R"({"vocal":{"eq":{"hpfHzz":143}}})").httpStatus, 400);
+        expect (! session.hasHistory());
+        server.stop();
     }
 
     void testClientRoundTripPatchAbUndoScenesAndLiveAnalyze()

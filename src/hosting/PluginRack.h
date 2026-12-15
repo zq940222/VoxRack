@@ -85,8 +85,10 @@ private:
         uint64_t editorCloseGeneration = 0;
     };
 
+    struct LatencyTracker;
     struct ActiveSlot
     {
+        std::shared_ptr<LatencyTracker> latency;
         juce::AudioPluginInstance* instance = nullptr;
         bool bypassed = false;
     };
@@ -111,9 +113,8 @@ private:
     std::atomic<const ActiveChain*> activeChain_ { nullptr };
     uint64_t generationCounter_ = 0;
 
-    std::atomic<int> inFlightProcess_ { 0 };
+    mutable std::atomic<int> inFlightProcess_ { 0 };
     std::atomic<bool> audioSuspended_ { false };
-    std::atomic<int> totalLatencySamples_ { 0 };
     std::atomic<int> fadeTotalSamples_ { 960 };
 
     double sampleRate_ = 48000.0;

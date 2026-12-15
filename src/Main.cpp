@@ -37,7 +37,7 @@ public:
 
     const juce::String getApplicationName() override { return "VoxRack"; }
     const juce::String getApplicationVersion() override { return voxrack::getAppVersion(); }
-    bool moreThanOneInstanceAllowed() override { return true; }
+    bool moreThanOneInstanceAllowed() override { return false; }
 
     void initialise (const juce::String&) override
     {
@@ -54,7 +54,14 @@ public:
         quit();
     }
 
-    void anotherInstanceStarted (const juce::String&) override {}
+    void anotherInstanceStarted (const juce::String&) override
+    {
+        if (mainWindow_ != nullptr)
+        {
+            mainWindow_->setMinimised (false);
+            mainWindow_->toFront (true);
+        }
+    }
 
 private:
     std::unique_ptr<MainWindow> mainWindow_;

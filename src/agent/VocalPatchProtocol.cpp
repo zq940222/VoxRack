@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 namespace voxrack {
 
@@ -501,6 +502,43 @@ bool patchDuckerObject (const juce::DynamicObject* duckObj,
         && readClampedFloat (duckObj, "releaseMs", "ducker.releaseMs", 20.0f, 3000.0f, a.releaseMs, clampedFields, errorOut);
 }
 
+// Derive accepted paths from the same schema the engine exports to AI clients.
+bool validatePatchKeys (const juce::DynamicObject& patch, const juce::DynamicObject& schema,
+                        const juce::String& prefix, bool& hasValue, juce::String& error)
+{
+    for (const auto& [key, value] : patch.getProperties())
+    {
+        if (prefix.isEmpty() && key == juce::Identifier ("summary"))
+            continue;
+        const auto path = prefix + key.toString();
+        const auto* field = schema.getProperties().getVarPointer (key);
+        if (field == nullptr && prefix.isEmpty())
+        {
+            // The parser also accepts top-level mixer fields and vocal modules.
+            for (const auto* group : { "mixer", "vocal" })
+                if (const auto* module = schema.getProperty (group).getDynamicObject())
+                    if ((field = module->getProperties().getVarPointer (key)) != nullptr)
+                        break;
+        }
+        if (field == nullptr)
+        {
+            error = "Unknown tuning field '" + path + "'.";
+            return false;
+        }
+        if (const auto* nested = value.getDynamicObject())
+        {
+            if (const auto* expected = field->getDynamicObject())
+                if (! validatePatchKeys (*nested, *expected, path + ".", hasValue, error))
+                    return false;
+        }
+        else if (! value.isVoid() && ! value.isUndefined())
+        {
+            hasValue = true;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 // =============================================================================
@@ -677,6 +715,11 @@ bool VocalPatchProtocol::applyPartialPatch (const EngineStateSnapshot& base,
         return false;
     }
 
+    bool hasValue = false;
+    const auto schema = snapshotToVar (base);
+    if (! validatePatchKeys (*root, *schema.getDynamicObject(), {}, hasValue, errorOut))
+        return false;
+
     EngineStateSnapshot next = base;
 
     if (root->hasProperty ("summary"))
@@ -730,6 +773,11 @@ bool VocalPatchProtocol::applyPartialPatch (const EngineStateSnapshot& base,
     if (! patchDuckerObject (duckerObj, next.ducker, outClampedFields, errorOut))
         return false;
 
+    if (! hasValue)
+    {
+        errorOut = "The patch contains no tuning parameters.";
+        return false;
+    }
     outNext = next;
     return true;
 }
@@ -813,6 +861,77 @@ juce::String VocalPatchProtocol::buildTuningPrompt (const VoiceAnalysisReport* r
 // AgentTuningSession
 // =============================================================================
 
+void AgentTuningSession::preserveManualChanges (const EngineStateSnapshot& live)
+{
+    // A control edited since the last preview now belongs to the user on both sides.
+    auto preserve = [this] (auto value, auto& before, auto& after)
+    {
+        if (! std::equal_to<> {} (value, showingBefore_ ? before : after))
+            before = after = value;
+    };
+
+    auto& a = beforeSnapshot_;
+    auto& b = afterSnapshot_;
+    preserve (live.mixer.micGainDb, a.mixer.micGainDb, b.mixer.micGainDb);
+    preserve (live.mixer.micMonoToStereo, a.mixer.micMonoToStereo, b.mixer.micMonoToStereo);
+    preserve (live.mixer.micFaderDb, a.mixer.micFaderDb, b.mixer.micFaderDb);
+    preserve (live.mixer.micMute, a.mixer.micMute, b.mixer.micMute);
+    preserve (live.mixer.micSolo, a.mixer.micSolo, b.mixer.micSolo);
+    preserve (live.mixer.reverbSendDb, a.mixer.reverbSendDb, b.mixer.reverbSendDb);
+    preserve (live.mixer.delaySendDb, a.mixer.delaySendDb, b.mixer.delaySendDb);
+    preserve (live.mixer.bgmFaderDb, a.mixer.bgmFaderDb, b.mixer.bgmFaderDb);
+    preserve (live.mixer.bgmMute, a.mixer.bgmMute, b.mixer.bgmMute);
+    preserve (live.mixer.fxFaderDb, a.mixer.fxFaderDb, b.mixer.fxFaderDb);
+    preserve (live.mixer.fxMute, a.mixer.fxMute, b.mixer.fxMute);
+    preserve (live.mixer.monitorVolumeDb, a.mixer.monitorVolumeDb, b.mixer.monitorVolumeDb);
+    preserve (live.mixer.softwareMonitorEnabled, a.mixer.softwareMonitorEnabled, b.mixer.softwareMonitorEnabled);
+    preserve (live.mixer.streamVolumeDb, a.mixer.streamVolumeDb, b.mixer.streamVolumeDb);
+    preserve (live.mixer.streamLimiterEnabled, a.mixer.streamLimiterEnabled, b.mixer.streamLimiterEnabled);
+    preserve (live.mixer.streamLimiterCeilingDb, a.mixer.streamLimiterCeilingDb, b.mixer.streamLimiterCeilingDb);
+    preserve (live.vocal.gate.enabled, a.vocal.gate.enabled, b.vocal.gate.enabled);
+    preserve (live.vocal.gate.thresholdDb, a.vocal.gate.thresholdDb, b.vocal.gate.thresholdDb);
+    preserve (live.vocal.gate.attackMs, a.vocal.gate.attackMs, b.vocal.gate.attackMs);
+    preserve (live.vocal.gate.releaseMs, a.vocal.gate.releaseMs, b.vocal.gate.releaseMs);
+    preserve (live.vocal.gate.holdMs, a.vocal.gate.holdMs, b.vocal.gate.holdMs);
+    preserve (live.vocal.gate.rangeDb, a.vocal.gate.rangeDb, b.vocal.gate.rangeDb);
+    preserve (live.vocal.eq.enabled, a.vocal.eq.enabled, b.vocal.eq.enabled);
+    preserve (live.vocal.eq.hpfHz, a.vocal.eq.hpfHz, b.vocal.eq.hpfHz);
+    preserve (live.vocal.comp.enabled, a.vocal.comp.enabled, b.vocal.comp.enabled);
+    preserve (live.vocal.comp.thresholdDb, a.vocal.comp.thresholdDb, b.vocal.comp.thresholdDb);
+    preserve (live.vocal.comp.ratio, a.vocal.comp.ratio, b.vocal.comp.ratio);
+    preserve (live.vocal.comp.attackMs, a.vocal.comp.attackMs, b.vocal.comp.attackMs);
+    preserve (live.vocal.comp.releaseMs, a.vocal.comp.releaseMs, b.vocal.comp.releaseMs);
+    preserve (live.vocal.comp.makeupDb, a.vocal.comp.makeupDb, b.vocal.comp.makeupDb);
+    preserve (live.vocal.deEsser.enabled, a.vocal.deEsser.enabled, b.vocal.deEsser.enabled);
+    preserve (live.vocal.deEsser.freqHz, a.vocal.deEsser.freqHz, b.vocal.deEsser.freqHz);
+    preserve (live.vocal.deEsser.thresholdDb, a.vocal.deEsser.thresholdDb, b.vocal.deEsser.thresholdDb);
+    preserve (live.vocal.deEsser.maxReductionDb, a.vocal.deEsser.maxReductionDb, b.vocal.deEsser.maxReductionDb);
+    preserve (live.reverb.enabled, a.reverb.enabled, b.reverb.enabled);
+    preserve (live.reverb.roomSize, a.reverb.roomSize, b.reverb.roomSize);
+    preserve (live.reverb.damping, a.reverb.damping, b.reverb.damping);
+    preserve (live.reverb.preDelayMs, a.reverb.preDelayMs, b.reverb.preDelayMs);
+    preserve (live.reverb.wetLevel, a.reverb.wetLevel, b.reverb.wetLevel);
+    preserve (live.delay.enabled, a.delay.enabled, b.delay.enabled);
+    preserve (live.delay.timeMs, a.delay.timeMs, b.delay.timeMs);
+    preserve (live.delay.feedback, a.delay.feedback, b.delay.feedback);
+    preserve (live.delay.lowPassHz, a.delay.lowPassHz, b.delay.lowPassHz);
+    preserve (live.delay.wetLevel, a.delay.wetLevel, b.delay.wetLevel);
+    preserve (live.ducker.enabled, a.ducker.enabled, b.ducker.enabled);
+    preserve (live.ducker.thresholdDb, a.ducker.thresholdDb, b.ducker.thresholdDb);
+    preserve (live.ducker.depthDb, a.ducker.depthDb, b.ducker.depthDb);
+    preserve (live.ducker.releaseMs, a.ducker.releaseMs, b.ducker.releaseMs);
+    for (auto band : { &VocalEqParams::lowShelf, &VocalEqParams::mid1,
+                       &VocalEqParams::mid2, &VocalEqParams::highShelf })
+    {
+        const auto& current = live.vocal.eq.*band;
+        auto& before = a.vocal.eq.*band;
+        auto& after = b.vocal.eq.*band;
+        preserve (current.freqHz, before.freqHz, after.freqHz);
+        preserve (current.gainDb, before.gainDb, after.gainDb);
+        preserve (current.q, before.q, after.q);
+    }
+}
+
 bool AgentTuningSession::applyTextPatch (VoxRackEngine& engine,
                                          const juce::String& rawJsonOrMarkdown,
                                          PatchApplyOutcome& outcome)
@@ -830,7 +949,10 @@ bool AgentTuningSession::applyTextPatch (VoxRackEngine& engine,
 
     const juce::ScopedLock lock (mutex_);
 
+    const juce::ScopedLock params (engine.paramMutex_);
     const EngineStateSnapshot currentEngineSnap = VocalPatchProtocol::captureFromEngine (engine);
+    if (hasHistory_)
+        preserveManualChanges (currentEngineSnap);
     const EngineStateSnapshot& patchBase = (hasHistory_ && showingBefore_) ? afterSnapshot_ : currentEngineSnap;
 
     EngineStateSnapshot nextState {};
@@ -842,6 +964,13 @@ bool AgentTuningSession::applyTextPatch (VoxRackEngine& engine,
     {
         outcome.ok = false;
         outcome.error = applyError;
+        return false;
+    }
+
+    if (juce::JSONUtils::deepEqual (VocalPatchProtocol::snapshotToVar (patchBase),
+                                    VocalPatchProtocol::snapshotToVar (nextState)))
+    {
+        outcome.error = "The patch does not change any tuning parameters.";
         return false;
     }
 
@@ -888,6 +1017,8 @@ bool AgentTuningSession::toggleAb (VoxRackEngine& engine)
     if (! hasHistory_)
         return false;
 
+    const juce::ScopedLock params (engine.paramMutex_);
+    preserveManualChanges (VocalPatchProtocol::captureFromEngine (engine));
     showingBefore_ = ! showingBefore_;
     VocalPatchProtocol::applyToEngine (engine, showingBefore_ ? beforeSnapshot_ : afterSnapshot_);
     return true;
@@ -899,6 +1030,8 @@ bool AgentTuningSession::undoToBefore (VoxRackEngine& engine)
     if (! hasHistory_)
         return false;
 
+    const juce::ScopedLock params (engine.paramMutex_);
+    preserveManualChanges (VocalPatchProtocol::captureFromEngine (engine));
     VocalPatchProtocol::applyToEngine (engine, beforeSnapshot_);
     hasHistory_ = false;
     showingBefore_ = false;

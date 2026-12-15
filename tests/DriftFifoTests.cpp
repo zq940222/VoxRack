@@ -37,6 +37,7 @@ public:
 
     void runTest() override
     {
+        testDifferentDeviceRates();
         testNominalOneToOneSine();
         testSimulatedClockDrift (+0.002, "+0.2% faster consumer");
         testSimulatedClockDrift (-0.002, "-0.2% slower consumer");
@@ -45,6 +46,46 @@ public:
     }
 
 private:
+    void testDifferentDeviceRates()
+    {
+        for (int rate : { 44100, 96000 })
+        {
+            beginTest ("Secondary device conversion from 48 kHz to " + juce::String (rate));
+            voxrack::DriftCompensatedFifo fifo;
+            fifo.prepare (kSampleRate, kCapacity, kTargetFill);
+            fifo.setOutputFormat (rate, 256);
+            float input[256], output[256] {}, right[256];
+            float previous = 0.0f;
+            int risingEdges = 0;
+            int measuredSamples = 0;
+            int pops = 0;
+            for (int i = 1; i <= 2000; ++i)
+            {
+                for (int n = 0; n < 256; ++n)
+                    input[n] = static_cast<float> (std::sin (juce::MathConstants<double>::twoPi
+                                                           * 440.0 * (i * 256 + n) / kSampleRate));
+                fifo.pushStereo (input, input, 256);
+                while ((pops + 1) * 48000 <= i * rate)
+                {
+                    fifo.popStereoResampled (output, right, 256);
+                    if (++pops > 500)
+                    {
+                        for (auto sample : output)
+                        {
+                            if (previous <= 0.0f && sample > 0.0f)
+                                ++risingEdges;
+                            previous = sample;
+                        }
+                        measuredSamples += 256;
+                    }
+                }
+            }
+            expectEquals (fifo.getUnderrunCount(), uint64_t { 0 });
+            expectEquals (fifo.getOverrunCount(), uint64_t { 0 });
+            expectWithinAbsoluteError (static_cast<double> (risingEdges) * rate / measuredSamples, 440.0, 0.5);
+        }
+    }
+
     void testNominalOneToOneSine()
     {
         beginTest ("Nominal 1:1 push/pop of 440 Hz stereo sine preserves energy with 0 underruns/overruns");

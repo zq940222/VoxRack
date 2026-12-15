@@ -8,6 +8,20 @@ namespace voxrack {
 
 namespace {
 
+bool writeSceneFile (const juce::File& file, const juce::String& text)
+{
+    juce::TemporaryFile temp (file, juce::TemporaryFile::useHiddenFile);
+    {
+        juce::FileOutputStream stream (temp.getFile());
+        if (stream.failedToOpen() || ! stream.write (text.toRawUTF8(), text.getNumBytesAsUTF8()))
+            return false;
+        stream.flush();
+        if (stream.getStatus().failed())
+            return false;
+    }
+    return temp.overwriteTargetFileWithTemporary();
+}
+
 float readFloatProp (const juce::DynamicObject* obj, const juce::Identifier& key, float fallback)
 {
     if (obj == nullptr || ! obj->hasProperty (key))
@@ -300,8 +314,8 @@ bool varToPreset (const juce::var& v, ScenePreset& out)
     p.name = readStringProp (obj, "name");
     p.isFactory = readBoolProp (obj, "isFactory", false);
 
-    if (p.id.isEmpty())
-        p.id = juce::Uuid().toString();
+    if (p.id.isEmpty() || p.name.trim().isEmpty())
+        return false;
 
     p.mixer = varToMixer (obj->getProperty ("mixer"));
     p.vocal = varToVocal (obj->getProperty ("vocal"));
@@ -458,39 +472,58 @@ std::vector<ScenePreset> SceneManager::createFactoryPresets()
     return presets;
 }
 
-void SceneManager::loadUserPresets (const juce::File& file)
+juce::Result SceneManager::loadUserPresets (const juce::File& file)
 {
-    userPresets_.clear();
+    loadFailed_ = true;
+    const auto invalid = juce::Result::fail (juce::String::fromUTF8 ("无法读取场景文件，已保留原文件。请检查 scenes.json 或从备份恢复。"));
+    if (file == juce::File() || file.isDirectory())
+        return invalid;
 
-    if (! file.existsAsFile())
-        return;
-
-    const juce::var parsed = juce::JSON::parse (file);
-    const auto* rootObj = parsed.getDynamicObject();
-    if (rootObj == nullptr)
-        return;
-
-    const auto* presetsArr = rootObj->getProperty ("presets").getArray();
-    if (presetsArr == nullptr)
-        return;
-
-    for (const auto& item : *presetsArr)
+    std::vector<ScenePreset> loaded;
+    const auto contents = file.loadFileAsString();
+    if (file.exists())
     {
-        ScenePreset preset {};
-        if (varToPreset (item, preset))
+        const auto parsed = juce::JSON::parse (contents);
+        const auto* root = parsed.getDynamicObject();
+        if (root == nullptr || (root->hasProperty ("version") && static_cast<int> (root->getProperty ("version")) != 1))
+            return invalid;
+        const auto* presets = root->getProperty ("presets").getArray();
+        if (presets == nullptr)
+            return invalid;
+        for (const auto& item : *presets)
         {
+            ScenePreset preset;
+            if (! varToPreset (item, preset))
+                return invalid;
             preset.isFactory = false;
-            userPresets_.push_back (std::move (preset));
+            loaded.push_back (std::move (preset));
         }
     }
+
+    userPresets_ = std::move (loaded);
+    loadedContents_ = contents;
+    loadFailed_ = false;
+    dirty_ = false;
+    return juce::Result::ok();
 }
 
-void SceneManager::saveUserPresets (const juce::File& file) const
+juce::Result SceneManager::saveUserPresets (const juce::File& file)
 {
-    if (file == juce::File())
-        return;
+    if (loadFailed_)
+        return juce::Result::fail (juce::String::fromUTF8 ("场景文件读取失败，请先恢复 scenes.json 并重启。"));
+    if (! dirty_)
+        return juce::Result::ok();
 
-    file.getParentDirectory().createDirectory();
+    const auto failed = juce::Result::fail (juce::String::fromUTF8 ("场景保存失败，请检查磁盘权限与空间。"));
+    if (file == juce::File() || file.isDirectory() || file.getParentDirectory().createDirectory().failed())
+        return failed;
+
+    juce::InterProcessLock lock ("VoxRack-scenes-" + juce::String::toHexString (file.getFullPathName().hashCode64()));
+    if (! lock.enter (250))
+        return juce::Result::fail (juce::String::fromUTF8 ("场景文件正在使用，请稍后重试。"));
+    if (file.exists() != loadedContents_.isNotEmpty()
+        || (file.exists() && file.loadFileAsString() != loadedContents_))
+        return juce::Result::fail (juce::String::fromUTF8 ("场景文件已被其他实例修改，请重启后重试。"));
 
     auto* rootObj = new juce::DynamicObject();
     rootObj->setProperty ("version", 1);
@@ -502,7 +535,36 @@ void SceneManager::saveUserPresets (const juce::File& file) const
     rootObj->setProperty ("presets", juce::var (presetsArr));
 
     const juce::String jsonText = juce::JSON::toString (juce::var (rootObj), false);
-    file.replaceWithText (jsonText, false, false, "\n");
+    if (loadedContents_.isNotEmpty()
+        && ! writeSceneFile (file.getSiblingFile (file.getFileName() + ".bak"), loadedContents_))
+        return failed;
+    if (! writeSceneFile (file, jsonText))
+        return failed;
+
+    loadedContents_ = jsonText;
+    dirty_ = false;
+    return juce::Result::ok();
+}
+
+juce::Result SceneManager::storePreset (const juce::File& file, const ScenePreset& preset)
+{
+    auto next = *this;
+    next.addOrUpdateUserPreset (preset);
+    auto result = next.saveUserPresets (file);
+    if (result.wasOk())
+        *this = std::move (next);
+    return result;
+}
+
+juce::Result SceneManager::removeStoredPreset (const juce::File& file, const juce::String& id)
+{
+    auto next = *this;
+    if (! next.deleteUserPreset (id))
+        return juce::Result::fail (juce::String::fromUTF8 ("找不到该场景。"));
+    auto result = next.saveUserPresets (file);
+    if (result.wasOk())
+        *this = std::move (next);
+    return result;
 }
 
 const std::vector<ScenePreset>& SceneManager::getUserPresets() const noexcept
@@ -512,6 +574,7 @@ const std::vector<ScenePreset>& SceneManager::getUserPresets() const noexcept
 
 void SceneManager::addOrUpdateUserPreset (const ScenePreset& preset)
 {
+    dirty_ = true;
     ScenePreset copy = preset;
     copy.isFactory = false;
     if (copy.id.isEmpty())
@@ -538,6 +601,7 @@ bool SceneManager::renameUserPreset (const juce::String& id, const juce::String&
     {
         if (preset.id == id)
         {
+            dirty_ = true;
             preset.name = newName;
             return true;
         }
@@ -553,6 +617,7 @@ bool SceneManager::deleteUserPreset (const juce::String& id)
     if (it == userPresets_.end())
         return false;
 
+    dirty_ = true;
     userPresets_.erase (it);
     return true;
 }

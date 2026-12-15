@@ -221,7 +221,7 @@ describe('Visitor OS Detection & Progressive Release Resolver (platform.ts)', ()
   it('falls back cleanly to getDefaultDownloads() on HTTP 404, HTTP 403, network rejection, or timeout', async () => {
     const expectedFallback = getDefaultDownloads();
     expect(expectedFallback).toMatchObject({
-      version: 'v0.1.0',
+      version: 'v0.1.1',
       macosUrl: 'https://github.com/zq940222/VoxRack/releases',
       windowsUrl: 'https://github.com/zq940222/VoxRack/releases',
       releasesPageUrl: 'https://github.com/zq940222/VoxRack/releases',

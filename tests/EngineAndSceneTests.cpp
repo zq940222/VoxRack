@@ -171,6 +171,9 @@ public:
 
     void runTest() override
     {
+        testDynamicLatency();
+        testPresetProtection();
+        testSteadyMicGain();
         testMonoToStereoMic();
         testDualBusMonitorVsStreamIsolation();
         testSampleRateChangeWhileRecording();
@@ -183,6 +186,117 @@ public:
     }
 
 private:
+    void testDynamicLatency()
+    {
+        beginTest ("Plugin latency changes reach PDC without republishing the chain");
+        voxrack::VoxRackEngine engine;
+        engine.prepareForTesting (48000, 256);
+        auto& rack = engine.getPluginRack();
+        auto plugin = std::make_unique<LatencyStubPlugin> (64);
+        auto* instance = plugin.get();
+        rack.setSlotInstance (0, std::move (plugin), "Stub", "stub");
+        juce::AudioBuffer<float> block (2, 256);
+        block.clear();
+        const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getChildFile (juce::Uuid().toString());
+        auto& recorder = engine.getRecorder();
+        expect (recorder.startRecording (dir, { true, false, false }, 64));
+        instance->setLatencySamples (1024);
+        juce::AudioBuffer<float> monitor (2, 256), stream (2, 256);
+        block.setSample (0, 0, 0.5f);
+        for (int n = 0; n < 5; ++n)
+        {
+            engine.processBlockForTesting (block, monitor, stream);
+            block.clear();
+        }
+        recorder.stopRecording();
+        const auto dry = recorder.getLastRecordingDirectory().getChildFile ("voxrack_dry.wav");
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        {
+            std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (dry));
+            expect (reader != nullptr);
+            if (reader)
+            {
+                expect (reader->read (&block, 0, 256, 1024, true, true));
+                expectWithinAbsoluteError (block.getSample (0, 0), 0.5f, 0.0001f);
+            }
+        }
+        dir.deleteRecursively();
+        expectEquals (rack.getTotalLatencySamples(), 1024);
+        rack.setSlotBypassed (0, true);
+        instance->setLatencySamples (512);
+        rack.process (block);
+        expectEquals (rack.getTotalLatencySamples(), 0);
+    }
+
+    void testPresetProtection()
+    {
+        beginTest ("Invalid preset files survive load and shutdown");
+        const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getChildFile (juce::Uuid().toString());
+        dir.createDirectory();
+        const auto file = dir.getChildFile ("scenes.json");
+        for (const auto* broken : { R"({"presets":[)", R"({"presets":[{}]})" })
+        {
+            expect (file.replaceWithText (broken));
+            voxrack::SceneManager manager;
+            expect (manager.loadUserPresets (file).failed());
+            expect (manager.saveUserPresets (file).failed());
+            expectEquals (file.loadFileAsString(), juce::String (broken));
+        }
+        file.deleteFile();
+
+        beginTest ("A stale instance cannot overwrite another instance's presets");
+        voxrack::SceneManager first, second, reader;
+        first.loadUserPresets (file);
+        second.loadUserPresets (file);
+        voxrack::ScenePreset preset;
+        preset.id = "a";
+        preset.name = "A";
+        first.addOrUpdateUserPreset (preset);
+        first.saveUserPresets (file);
+        second.saveUserPresets (file);
+        reader.loadUserPresets (file);
+        expectEquals (static_cast<int> (reader.getUserPresets().size()), 1);
+        preset.id = "b";
+        second.addOrUpdateUserPreset (preset);
+        expect (second.saveUserPresets (file).failed());
+        reader.loadUserPresets (file);
+        expect (! reader.getUserPresets().empty() && reader.getUserPresets().front().id == "a");
+
+        beginTest ("A successful edit backs up the previous scene file");
+        const auto previous = file.loadFileAsString();
+        expect (first.storePreset (file, preset).wasOk());
+        expectEquals (dir.getChildFile ("scenes.json.bak").loadFileAsString(), previous);
+        expect (first.removeStoredPreset (file, "a").wasOk());
+        expect (reader.loadUserPresets (file).wasOk());
+        expectEquals (static_cast<int> (reader.getUserPresets().size()), 1);
+        expect (! reader.getUserPresets().empty() && reader.getUserPresets().front().id == "b");
+        dir.deleteRecursively();
+    }
+
+    void testSteadyMicGain()
+    {
+        beginTest ("Mic gain remains applied after the smoothing ramp ends");
+        voxrack::VoxRackEngine engine;
+        engine.prepareForTesting (48000.0, 256);
+        juce::AudioBuffer<float> input (1, 256), monitor (2, 256), stream (2, 256);
+        std::fill_n (input.getWritePointer (0), 256, 0.125f);
+        auto mixer = engine.getMixerParams();
+        mixer.streamLimiterEnabled = false;
+        for (const auto gain : { 6.0f, -12.0f })
+        {
+            mixer.micGainDb = gain;
+            engine.setMixerParams (mixer);
+            for (int block = 0; block < 8; ++block)
+                engine.processBlockForTesting (input, monitor, stream);
+            for (int ch = 0; ch < 2; ++ch)
+                expectWithinAbsoluteError (stream.getSample (ch, 255),
+                                           gain > 0 ? 0.249408f : 0.031399f, 0.00001f);
+        }
+    }
+
     void testMonoToStereoMic()
     {
         beginTest ("Mono-to-Stereo Mic produces equal non-zero L and R on streamOut");

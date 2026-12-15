@@ -69,6 +69,8 @@ public:
     bool undoToBefore (VoxRackEngine& engine);
 
 private:
+    void preserveManualChanges (const EngineStateSnapshot& live);
+
     mutable juce::CriticalSection mutex_; // Non-RT control plane only
     bool hasHistory_ = false;
     bool showingBefore_ = false;

@@ -113,6 +113,7 @@ public:
     void audioDeviceStopped() override;
 
 private:
+    friend class AgentTuningSession; // Serialize control-plane read/modify/write with UI setters.
     class SecondaryOutputCallback final : public juce::AudioIODeviceCallback
     {
     public:

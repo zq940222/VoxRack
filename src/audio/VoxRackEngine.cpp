@@ -68,6 +68,7 @@ void VoxRackEngine::SecondaryOutputCallback::audioDeviceAboutToStart (juce::Audi
     const int blockSize = (device != nullptr && device->getCurrentBufferSizeSamples() > 0)
                               ? device->getCurrentBufferSizeSamples()
                               : 1024;
+    owner_.streamBridgeFifo_.setOutputFormat (device != nullptr ? device->getCurrentSampleRate() : 0.0, blockSize);
     monoDiscardScratch_.setSize (1, std::max (blockSize, 1024), false, true, false);
 }
 
@@ -658,12 +659,12 @@ void VoxRackEngine::processChunk (const float* const* micInputChannelData,
     micView.clear();
     if (numMicInputChannels >= 1 && micInputChannelData != nullptr && micInputChannelData[0] != nullptr)
     {
-        juce::FloatVectorOperations::copy (micPtrs[0], micInputChannelData[0], chunkSamples);
+        micView.copyFrom (0, 0, micInputChannelData[0], chunkSamples);
 
         if (activeMixer_.micMonoToStereo)
-            juce::FloatVectorOperations::copy (micPtrs[1], micInputChannelData[0], chunkSamples);
+            micView.copyFrom (1, 0, micInputChannelData[0], chunkSamples);
         else if (numMicInputChannels >= 2 && micInputChannelData[1] != nullptr)
-            juce::FloatVectorOperations::copy (micPtrs[1], micInputChannelData[1], chunkSamples);
+            micView.copyFrom (1, 0, micInputChannelData[1], chunkSamples);
     }
 
     micGainSmoother_.applyGain (micView, chunkSamples);
@@ -734,7 +735,7 @@ void VoxRackEngine::processChunk (const float* const* micInputChannelData,
     monitorLimiter_.process (monitorView);
 
     // 9. Multi-Stem Recorder tap (Dry, Wet Vocal, Full Stream Mix)
-    recorder_.pushAudioBlock (dryTapView, vocalWetView, streamView);
+    recorder_.pushAudioBlock (dryTapView, vocalWetView, streamView, static_cast<int> (pdcLatencySamples));
 
     // 10. Lock-free metering updates
     const float micPeak = micView.getMagnitude (0, chunkSamples) * micFaderSmoother_.getCurrentValue();

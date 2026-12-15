@@ -218,8 +218,22 @@ void VocalFxBus::processSendImpl (const juce::AudioBuffer<float>& vocalInput,
 
     fxOutput.clear();
 
+    const bool reverbWasEnabled = activeReverb_.enabled;
+    const bool delayWasEnabled = activeDelay_.enabled;
     pullLatestReverbParams();
     pullLatestDelayParams();
+
+    // Each effect owns its tail. Bypassing one must leave the other running.
+    if (reverbWasEnabled && ! activeReverb_.enabled)
+    {
+        preDelayLine_.reset();
+        reverb_.reset();
+    }
+    if (delayWasEnabled && ! activeDelay_.enabled)
+    {
+        delayLine_.reset();
+        delayLpState_.fill (0.0);
+    }
 
     const int outChannels = fxOutput.getNumChannels();
     const int inChannels = vocalInput.getNumChannels();

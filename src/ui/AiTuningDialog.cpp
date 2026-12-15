@@ -1232,7 +1232,7 @@ void AiTuningContentComponent::cancelActiveOperations()
     if (capturing_)
     {
         if (dialogInitiatedCapture_)
-            engine_.getVoiceAnalyzer().cancelCapture();
+            engine_.getVoiceAnalyzer().cancelCapture (VoiceAnalyzer::Owner::desktop);
 
         capturing_ = false;
         dialogInitiatedCapture_ = false;
@@ -1322,7 +1322,7 @@ void AiTuningContentComponent::timerCallback()
                 startCaptureButton_.setButtonText (u8 ("🎙 开始 5 秒试音"));
                 applyAnalysisReport (report);
             }
-            else if (! analyzer.isCapturing() && ! analyzer.hasPendingFinalize())
+            else if (! analyzer.ownsCapture (VoiceAnalyzer::Owner::desktop))
             {
                 capturing_ = false;
                 dialogInitiatedCapture_ = false;
@@ -1347,7 +1347,7 @@ void AiTuningContentComponent::timerCallback()
                     || ((nowMs - captureStartMs_) > 8500.0)
                     || (prog > 0.001f && (nowMs - lastProgressAdvanceMs_) > 3000.0))
                 {
-                    analyzer.cancelCapture();
+                    analyzer.cancelCapture (VoiceAnalyzer::Owner::desktop);
                     capturing_ = false;
                     dialogInitiatedCapture_ = false;
                     startCaptureButton_.setEnabled (true);
@@ -1424,7 +1424,7 @@ void AiTuningContentComponent::handleStartOrCancelCapture()
         if (! dialogInitiatedCapture_)
             return;
 
-        analyzer.cancelCapture();
+        analyzer.cancelCapture (VoiceAnalyzer::Owner::desktop);
         capturing_ = false;
         dialogInitiatedCapture_ = false;
         startCaptureButton_.setEnabled (true);

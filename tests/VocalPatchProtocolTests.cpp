@@ -19,6 +19,8 @@ public:
 
     void runTest() override
     {
+        testUnknownPatch();
+        testManualOverrides();
         testExtractJsonFromDoubaoMarkdownAndProse();
         testExtractJsonRejectsNonObjectAndMalformedInputs();
         testSafetyClampingRecordsClampedFieldsAndPreservesUntouchedState();
@@ -28,6 +30,55 @@ public:
     }
 
 private:
+    void testUnknownPatch()
+    {
+        beginTest ("Unknown, empty and metadata-only AI patches fail without creating history");
+        voxrack::VoxRackEngine engine;
+        voxrack::AgentTuningSession session;
+        voxrack::PatchApplyOutcome result;
+        for (const auto* patch : { "{}", R"({"summary":"ok"})", R"({"eq":{}})",
+                                  R"({"eq":{"hpfHz":null}})", R"({"micGainDb":0})",
+                                  R"({"vocal":{"eq":{"hpfHzz":143}}})",
+                                  R"({"micMute":true,"eq":{"mid1":{"gaindB":2}}})" })
+        {
+            expect (! session.applyTextPatch (engine, patch, result));
+            expect (result.error.isNotEmpty());
+            expect (! session.hasHistory());
+            expect (! engine.getMixerParams().micMute);
+        }
+        expect (result.error.contains ("gaindB"));
+    }
+
+    void testManualOverrides()
+    {
+        beginTest ("A/B, patching from Before and undo preserve manual mixer and EQ changes");
+        voxrack::VoxRackEngine engine;
+        voxrack::AgentTuningSession session;
+        voxrack::PatchApplyOutcome result;
+        expect (session.applyTextPatch (engine, R"({"eq":{"hpfHz":120}})", result));
+        auto mixer = engine.getMixerParams();
+        mixer.micMute = true;
+        mixer.softwareMonitorEnabled = false;
+        engine.setMixerParams (mixer);
+        auto vocal = engine.getVocalChainParams();
+        vocal.eq.mid1.gainDb = 3.0f;
+        engine.setVocalChainParams (vocal);
+        const auto check = [&]
+        {
+            expect (engine.getMixerParams().micMute);
+            expect (! engine.getMixerParams().softwareMonitorEnabled);
+            expectEquals (engine.getVocalChainParams().eq.mid1.gainDb, 3.0f);
+        };
+        expect (session.toggleAb (engine));
+        check();
+        expect (session.applyTextPatch (engine, R"({"comp":{"enabled":true}})", result));
+        check();
+        expectEquals (engine.getVocalChainParams().eq.hpfHz, 120.0f);
+        expect (session.undoToBefore (engine));
+        check();
+        expectEquals (engine.getVocalChainParams().eq.hpfHz, 80.0f);
+    }
+
     void testExtractJsonFromDoubaoMarkdownAndProse()
     {
         beginTest ("extractJsonObjectFromText parses Doubao Chinese Markdown, generic code fences, and balanced braces with string escapes");

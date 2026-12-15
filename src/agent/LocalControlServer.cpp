@@ -978,6 +978,8 @@ void LocalControlServer::handleGetStatus (juce::StreamingSocket& client)
     root->setProperty ("pluginLatencySamples", engine_.getPluginRack().getTotalLatencySamples());
     root->setProperty ("recording", isRecording);
     root->setProperty ("isRecording", isRecording);
+    root->setProperty ("droppedSamples", static_cast<juce::int64> (engine_.getRecorder().getDroppedSamples()));
+    root->setProperty ("recordingWriteError", engine_.getRecorder().hasWriteError());
     root->setProperty ("recordedSeconds", sanitizeFiniteDouble (engine_.getRecorder().getRecordedSeconds(), 0.0));
     root->setProperty ("capturingVoice", engine_.getVoiceAnalyzer().isCapturing());
     root->setProperty ("activeSceneId", getActiveSceneId());
@@ -1018,15 +1020,8 @@ void LocalControlServer::handleGetState (juce::StreamingSocket& client)
 
 void LocalControlServer::handleGetLatestAnalysis (juce::StreamingSocket& client)
 {
-    VoiceAnalysisReport finalized;
-    auto& analyzer = engine_.getVoiceAnalyzer();
-    if (analyzer.pollAndFinalizeIfComplete (finalized))
-    {
-        writeHttpResponse (client, 200, "OK", VoiceAnalyzer::reportToVar (finalized));
-        return;
-    }
-
-    const auto latest = analyzer.getLatestReport();
+    // A cache lookup must never finalize another caller's pending capture.
+    const auto latest = engine_.getVoiceAnalyzer().getLatestReport();
     writeHttpResponse (client, 200, "OK", VoiceAnalyzer::reportToVar (latest));
 }
 
@@ -1082,9 +1077,10 @@ void LocalControlServer::handlePostAnalyze (juce::StreamingSocket& client,
     } flightGuard { analyzeInFlight_ };
 
     auto& analyzer = engine_.getVoiceAnalyzer();
-    if (! analyzer.startCapture (seconds))
+    constexpr auto owner = VoiceAnalyzer::Owner::remote;
+    if (! analyzer.startCapture (seconds, owner))
     {
-        writeHttpError (client, 500, "Internal Server Error", "Failed to start dry-mic voice capture.");
+        writeHttpError (client, 409, "Conflict", "A voice capture is active or awaiting finalization.");
         return;
     }
 
@@ -1094,27 +1090,21 @@ void LocalControlServer::handlePostAnalyze (juce::StreamingSocket& client,
     while (! shouldAbortRequest (job))
     {
         VoiceAnalysisReport report;
-        if (analyzer.pollAndFinalizeIfComplete (report))
+        if (analyzer.pollAndFinalizeIfComplete (report, owner))
         {
             writeHttpResponse (client, 200, "OK", VoiceAnalyzer::reportToVar (report));
             return;
         }
 
-        if (! analyzer.isCapturing() && ! analyzer.hasPendingFinalize())
+        if (! analyzer.ownsCapture (owner))
         {
-            if (analyzer.pollAndFinalizeIfComplete (report))
-            {
-                writeHttpResponse (client, 200, "OK", VoiceAnalyzer::reportToVar (report));
-                return;
-            }
-
             writeHttpError (client, 409, "Conflict", "Voice capture was cancelled before completion.");
             return;
         }
 
         if ((juce::Time::getMillisecondCounterHiRes() - startMs) >= timeoutMs)
         {
-            analyzer.cancelCapture();
+            analyzer.cancelCapture (owner);
             writeHttpError (client,
                             504,
                             "Gateway Timeout",
@@ -1126,7 +1116,7 @@ void LocalControlServer::handlePostAnalyze (juce::StreamingSocket& client,
             break;
     }
 
-    analyzer.cancelCapture();
+    analyzer.cancelCapture (owner);
     writeHttpError (client, 503, "Service Unavailable", "VoxRack server is shutting down.");
 }
 
@@ -1490,6 +1480,7 @@ void LocalControlServer::handlePostSceneSave (juce::StreamingSocket& client,
     }
 
     ScenePreset savedPreset {};
+    auto saved = juce::Result::fail ("No scene storage directory.");
     const bool completed = executeSceneOp (job, [&]()
     {
         const juce::ScopedLock lock (controlMutex_);
@@ -1516,9 +1507,10 @@ void LocalControlServer::handlePostSceneSave (juce::StreamingSocket& client,
         if (preset.id.isEmpty())
             preset.id = "user_" + juce::Uuid().toString();
 
-        sceneManager_.addOrUpdateUserPreset (preset);
         if (currentStorageDir != juce::File())
-            sceneManager_.saveUserPresets (currentStorageDir.getChildFile ("scenes.json"));
+            saved = sceneManager_.storePreset (currentStorageDir.getChildFile ("scenes.json"), preset);
+        if (saved.failed())
+            return;
 
         activeSceneId_ = preset.id;
         savedPreset = std::move (preset);
@@ -1531,6 +1523,11 @@ void LocalControlServer::handlePostSceneSave (juce::StreamingSocket& client,
         return;
     }
 
+    if (saved.failed())
+    {
+        writeHttpError (client, 500, "Internal Server Error", saved.getErrorMessage());
+        return;
+    }
     notifyExternalStateMutated (gate);
 
     auto* resp = new juce::DynamicObject();

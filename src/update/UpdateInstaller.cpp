@@ -852,6 +852,9 @@ StageResult UpdateInstaller::stageUpdateBeforeQuit (const juce::File& verifiedPa
         }
     });
 
+    // Killing hdiutil during attach can leave its helper mounting the image
+    // after our cleanup has run. Let the bounded attach finish, then let
+    // stageMacOsBundleFromVolume observe cancellation under the detach guard.
     juce::String hdiutilErr;
     if (! runProcessWithTimeout (juce::StringArray { "/usr/bin/hdiutil",
                                                      "attach",
@@ -862,8 +865,7 @@ StageResult UpdateInstaller::stageUpdateBeforeQuit (const juce::File& verifiedPa
                                                      mountDir.getFullPathName(),
                                                      verifiedPackageFile.getFullPathName() },
                                  kHdiutilAttachTimeoutMs,
-                                 hdiutilErr,
-                                 cancelFlag))
+                                 hdiutilErr))
     {
         result.outcome = StageOutcome::Failed;
         result.message = hdiutilErr;

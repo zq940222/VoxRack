@@ -593,7 +593,7 @@ export const translations: Record<Lang, TranslationDictionary> = {
           highlights: [
             '原生对接 macOS CoreAudio 与 Windows WASAPI / ASIO',
             '单声道 USB 麦克风自动居中扩展为双声道立体声',
-            '86 项自动化 DSP、Agent/CLI、自更新与多线程压力测试护航',
+            '101 项自动化 DSP、Agent/CLI、自更新与多线程压力测试护航',
           ],
         },
         {
@@ -989,7 +989,7 @@ voxrack-cli ab && voxrack-cli scene save "我的通透人声"`,
       recommendedBadge: '当前系统推荐',
       directDownloadBadge: '直链安装包',
       releasePageBadge: 'GitHub Releases',
-      ciFallbackPrefix: '每次代码提交均通过 GitHub Actions 自动编译并运行全套 86 项测试，你也可以直接前往 ',
+      ciFallbackPrefix: '每次代码提交均通过 GitHub Actions 自动编译并运行全套 101 项测试，你也可以直接前往 ',
       ciFallbackLink: 'GitHub Actions 构建流水线',
       ciFallbackSuffix: ' 下载最新 Artifacts 构建包。',
       macos: {
@@ -1050,7 +1050,7 @@ voxrack-cli ab && voxrack-cli scene save "我的通透人声"`,
         macosCommands: `cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack -j$(sysctl -n hw.ncpu)
 
-# 运行 86 项自动化单元测试
+# 运行 101 项自动化单元测试
 ./build/VoxRackTests_artefacts/Release/VoxRackTests
 
 # 启动应用（内含 Contents/MacOS/voxrack-cli）
@@ -1058,7 +1058,7 @@ open build/VoxRack_artefacts/Release/VoxRack.app`,
         windowsCommands: `cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --parallel
 
-# 运行 86 项自动化单元测试
+# 运行 101 项自动化单元测试
 .\\build\\VoxRackTests_artefacts\\Release\\VoxRackTests.exe`,
         asioTitle: '可选开启 Windows ASIO 驱动支持',
         asioDescription:
@@ -1329,7 +1329,7 @@ cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --
           highlights: [
             'Native macOS CoreAudio and Windows WASAPI (plus compile-time ASIO)',
             'Automatic Mono-to-Stereo centering for single-capsule USB & XLR interfaces',
-            'Verified by 65 automated DSP, Agent/CLI, and concurrency stress tests',
+            'Covered by 101 automated tests for DSP, Agent/CLI, updates, and concurrency',
           ],
         },
         {
@@ -1726,7 +1726,7 @@ voxrack-cli ab && voxrack-cli scene save "My Lead Vocal"`,
       recommendedBadge: 'Recommended for Your OS',
       directDownloadBadge: 'Direct Binary',
       releasePageBadge: 'GitHub Releases',
-      ciFallbackPrefix: 'Every push compiles and passes all 86 unit tests on GitHub Actions — grab bleeding-edge artifacts anytime from ',
+      ciFallbackPrefix: 'Every push compiles and passes all 101 unit tests on GitHub Actions — grab bleeding-edge artifacts anytime from ',
       ciFallbackLink: 'GitHub Actions Workflows',
       ciFallbackSuffix: '.',
       macos: {
@@ -1787,7 +1787,7 @@ voxrack-cli ab && voxrack-cli scene save "My Lead Vocal"`,
         macosCommands: `cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack -j$(sysctl -n hw.ncpu)
 
-# Run all 86 unit & concurrency tests
+# Run all 101 unit & concurrency tests
 ./build/VoxRackTests_artefacts/Release/VoxRackTests
 
 # Launch VoxRack (bundles Contents/MacOS/voxrack-cli)
@@ -1795,7 +1795,7 @@ open build/VoxRack_artefacts/Release/VoxRack.app`,
         windowsCommands: `cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --parallel
 
-# Run all 86 unit & concurrency tests
+# Run all 101 unit & concurrency tests
 .\\build\\VoxRackTests_artefacts\\Release\\VoxRackTests.exe`,
         asioTitle: 'Optional Windows ASIO Backend',
         asioDescription:

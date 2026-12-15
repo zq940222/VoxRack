@@ -15,6 +15,8 @@ public:
     ~DriftCompensatedFifo() = default;
 
     void prepare (double nominalSampleRate, int capacitySamples = 16384, int targetFillSamples = 1024);
+    // Consumer only, before its first block and after device format changes.
+    void setOutputFormat (double sampleRate, int blockSize) noexcept;
     void reset();
 
     void pushStereo (const float* left, const float* right, int numSamples) noexcept;
@@ -35,6 +37,8 @@ private:
     std::vector<float> bufferR_;
 
     double nominalSampleRate_ = 48000.0;
+    double outputSampleRate_ = 48000.0;
+    int requestedFill_ = 1024;
     int capacitySamples_ = 0;
     int targetFillSamples_ = 1024;
 

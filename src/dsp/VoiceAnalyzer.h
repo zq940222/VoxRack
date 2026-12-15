@@ -41,7 +41,10 @@ public:
     ~VoiceAnalyzer();
 
     void prepare (double sampleRate, int maxCaptureSeconds = 15);
-    bool startCapture (double durationSeconds = 5.0);
+    enum class Owner { desktop, remote };
+    bool startCapture (double durationSeconds = 5.0, Owner owner = Owner::desktop);
+    bool ownsCapture (Owner owner) const noexcept;
+    void cancelCapture (Owner owner) noexcept;
     void cancelCapture() noexcept;
     bool isCapturing() const noexcept;
     bool hasPendingFinalize() const noexcept;
@@ -49,7 +52,7 @@ public:
 
     void pushDryStereoBlock (const juce::AudioBuffer<float>& dryBuffer) noexcept;
 
-    bool pollAndFinalizeIfComplete (VoiceAnalysisReport& outReport);
+    bool pollAndFinalizeIfComplete (VoiceAnalysisReport& outReport, Owner owner = Owner::desktop);
     VoiceAnalysisReport getLatestReport() const;
 
     static VoiceAnalysisReport analyzeMonoSamples (const float* samples,
@@ -68,6 +71,7 @@ private:
     mutable juce::CriticalSection controlMutex_; // Non-RT threads only (never acquired in pushDryStereoBlock)
     mutable juce::CriticalSection reportMutex_;  // Non-RT threads only
 
+    Owner owner_ = Owner::desktop; // Protected by controlMutex_, never used by the audio thread.
     juce::AbstractFifo captureFifo_ { 1024 };
     std::vector<float> fifoBuffer_;
     std::vector<float> analysisScratch_;
