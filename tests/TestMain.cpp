@@ -87,6 +87,11 @@ int main()
             ++totalTests;
             totalPasses += result->passes;
             totalFailures += result->failures;
+
+            // On Windows JUCE's default logger goes to the debugger, outside CI logs.
+            for (const auto& message : result->messages)
+                std::cerr << result->unitTestName << " / " << result->subcategoryName
+                          << " - " << message << '\n';
         }
     }
 
