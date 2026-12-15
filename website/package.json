@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "test": "vitest run",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:browser": "node scripts/browser.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.577.0",
@@ -24,6 +25,7 @@
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.7.0",
     "jsdom": "^26.1.0",
+    "playwright-core": "^1.62.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
     "vite": "^6.4.6",

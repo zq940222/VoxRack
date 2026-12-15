@@ -1,3 +1,4 @@
+import { currentPage, siteFile } from '../utils/routes';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { translations, type Lang } from './translations';
 
@@ -16,6 +17,8 @@ function readStoredLang(): Lang {
   if (typeof window === 'undefined') {
     return 'zh';
   }
+  const { locale } = currentPage();
+  if (locale) return locale;
   try {
     const stored = window.localStorage.getItem(STORAGE_KEY);
     if (stored === 'zh' || stored === 'en') {
@@ -24,7 +27,7 @@ function readStoredLang(): Lang {
   } catch {
     // Ignore SecurityError / QuotaExceededError in sandboxed or private contexts
   }
-  return 'zh';
+  return /^en\b/i.test(navigator.language) ? 'en' : 'zh';
 }
 
 function writeStoredLang(nextLang: Lang): void {
@@ -51,20 +54,23 @@ export function I18nProvider({ children }: { children: React.ReactNode }): React
   const [lang, setLangState] = useState<Lang>(() => readStoredLang());
 
   const setLang = useCallback((nextLang: Lang) => {
+    const page = currentPage();
+    if (page.locale && page.locale !== nextLang) {
+      window.location.assign(
+        siteFile(nextLang + '/' + (page.guide ? 'guide/' : '') + window.location.hash)
+      );
+      writeStoredLang(nextLang);
+      return;
+    }
     setLangState(nextLang);
     writeStoredLang(nextLang);
   }, []);
 
-  const toggleLang = useCallback(() => {
-    setLangState((prev) => {
-      const next: Lang = prev === 'zh' ? 'en' : 'zh';
-      writeStoredLang(next);
-      return next;
-    });
-  }, []);
+  const toggleLang = useCallback(() => setLang(lang === 'zh' ? 'en' : 'zh'), [lang, setLang]);
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
+      if (!currentPage().guide) document.title = translations[lang].meta.title;
       document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
     }
   }, [lang]);

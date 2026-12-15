@@ -65,13 +65,13 @@ const CARD_ICONS: Record<FeatureBentoCard['id'], React.ComponentType<{ className
 };
 
 export function BentoFeatures(): React.JSX.Element {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
 
   return (
     <section
       id="features"
       aria-labelledby="features-heading"
-      className="relative py-16 sm:py-24 scroll-mt-20 border-t border-white/[0.06]"
+      className="relative py-12 sm:py-16 scroll-mt-20 border-t border-white/[0.06]"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="max-w-3xl">
@@ -142,7 +142,9 @@ export function BentoFeatures(): React.JSX.Element {
                 </div>
 
                 {/* Recessed Hardware Spec List */}
-                <ul className="mt-5 space-y-2 rounded-xl border border-white/[0.06] bg-[#070a10] p-3.5">
+                <details className="mt-4">
+                  <summary className="cursor-pointer text-sm text-sky-300">{lang === 'zh' ? '技术细节' : 'Technical details'}</summary>
+                <ul className="mt-3 space-y-2 rounded-xl border border-white/[0.06] bg-[#070a10] p-3.5">
                   {card.highlights.map((item) => (
                     <li
                       key={item}
@@ -156,6 +158,7 @@ export function BentoFeatures(): React.JSX.Element {
                     </li>
                   ))}
                 </ul>
+                </details>
               </article>
             );
           })}

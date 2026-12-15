@@ -2,12 +2,6 @@ export type Lang = 'zh' | 'en';
 
 export type BentoAccent = 'cyan' | 'emerald' | 'violet' | 'amber' | 'crimson';
 
-export interface TelemetrySpecItem {
-  value: string;
-  label: string;
-  detail: string;
-}
-
 export interface PresetTranslation {
   name: string;
   tag: string;
@@ -94,7 +88,7 @@ export interface AiMcpToolTranslation {
 
 export interface AiTuningTranslation {
   eyebrow: string;
-  zeroSubBadge: string;
+
   title: string;
   subtitle: string;
   tabListAria: string;
@@ -164,22 +158,13 @@ export interface TranslationDictionary {
     langSwitchAria: string;
   };
   hero: {
-    eyebrow: string;
     titlePrefix: string;
     titleHighlight: string;
     titleSuffix: string;
     subtitle: string;
     downloadMac: string;
     downloadWindows: string;
-    downloadGeneric: string;
     exploreConsole: string;
-    viewGithub: string;
-    osRecommendedPrefix: string;
-    directAssetReady: string;
-    releasesFallbackHint: string;
-    ciArtifactsLink: string;
-    allPlatformsAnchor: string;
-    specs: [TelemetrySpecItem, TelemetrySpecItem, TelemetrySpecItem, TelemetrySpecItem];
   };
   console: {
     eyebrow: string;
@@ -309,32 +294,12 @@ export interface TranslationDictionary {
     };
   };
   download: {
-    eyebrow: string;
     title: string;
-    subtitle: string;
-    recommendedBadge: string;
-    directDownloadBadge: string;
-    releasePageBadge: string;
-    ciFallbackPrefix: string;
-    ciFallbackLink: string;
-    ciFallbackSuffix: string;
     macos: PlatformDownloadCardTranslation;
     windows: PlatformDownloadCardTranslation;
     firstLaunch: {
-      badge: string;
-      title: string;
-      subtitle: string;
-      macosTitle: string;
-      macosSteps: [string, string, string];
-      macosCommand: string;
-      windowsTitle: string;
-      windowsSteps: [string, string];
-      checksumNote: string;
-      galleryTitle: string;
       mainScreenshotAlt: string;
-      mainScreenshotCaption: string;
       aiScreenshotAlt: string;
-      aiScreenshotCaption: string;
     };
     source: {
       title: string;
@@ -386,7 +351,7 @@ export const translations: Record<Lang, TranslationDictionary> = {
     meta: {
       title: 'VoxRack — 跨平台实时人声机架调音台 | Real-Time Vocal Rack & Live Mixer',
       description:
-        '基于 C++20 与 JUCE 8 构建的低延迟实时人声机架调音台：内置 64 位 RBJ 参量均衡与动态效果链、VST3/AU 插件宿主、监听/直播双母线隔离路由与 PDC 对齐三轨录音。',
+        '免费开源的实时人声调音台，支持直播、翻唱、OBS 推流与三轨录音。适用于 macOS 和 Windows。',
     },
     nav: {
       brand: 'VoxRack',
@@ -404,44 +369,14 @@ export const translations: Record<Lang, TranslationDictionary> = {
       langSwitchAria: 'Switch language to English',
     },
     hero: {
-      eyebrow: 'C++20 · JUCE 8 · 64-BIT RBJ DSP · VST3 / AU HOST',
-      titlePrefix: '录音室级实时人声机架，',
-      titleHighlight: '为直播与翻唱而生',
+      titlePrefix: '让你的声音',
+      titleHighlight: '更有录音室质感',
       titleSuffix: '',
       subtitle:
-        '砍掉传统重型 DAW 的冗余音序负担，专注于无锁超低延迟监听、64 位双精度内置人声效果链、第三方 VST3/AU 崩溃隔离机架、监听/直播双母线时钟桥接，以及采样级 PDC 对齐三轨同步录音。',
-      downloadMac: '下载 macOS 安装包 (.dmg)',
-      downloadWindows: '下载 Windows 免安装版 (.zip)',
-      downloadGeneric: '获取最新发行版',
+        '把麦克风和伴奏接进 VoxRack。实时听到调音效果，给直播间送出清晰人声，录完还能分轨精修。',
+      downloadMac: '下载 macOS 版 (.dmg)',
+      downloadWindows: '下载 Windows 版 (.zip)',
       exploreConsole: '试玩交互式调音台',
-      viewGithub: 'GitHub 源码',
-      osRecommendedPrefix: '已为你匹配当前系统',
-      directAssetReady: 'GitHub Release 直链就绪',
-      releasesFallbackHint: '亦可前往 GitHub Actions 获取每次提交的最新自动构建产物',
-      ciArtifactsLink: '查看 CI 构建包 (Actions)',
-      allPlatformsAnchor: '查看全部平台与源码编译 →',
-      specs: [
-        {
-          value: 'Wait-Free',
-          label: '无锁音频引擎',
-          detail: 'CoreAudio / WASAPI / 可选 ASIO 零分配回调',
-        },
-        {
-          value: '64-Bit',
-          label: '双精度 RBJ 滤波',
-          detail: 'HPF + 4 段参量均衡与动态链',
-        },
-        {
-          value: 'Dual-Bus',
-          label: '监听/推流隔离',
-          detail: '内置 PI 自适应时钟漂移重采样桥接',
-        },
-        {
-          value: '3-Stem',
-          label: '24-Bit PDC 同录',
-          detail: '干声 / 湿声 / 混音自动采样级对齐',
-        },
-      ],
     },
     console: {
       eyebrow: 'INTERACTIVE HARDWARE PREVIEW',
@@ -528,8 +463,8 @@ export const translations: Record<Lang, TranslationDictionary> = {
       vstRack: {
         title: '4-Slot VST3 / AU 插件机架',
         formatBadge: 'VST3 · AU',
-        crashGuardBadge: 'DeadMansPedal 崩溃隔离',
-        crossfadeNote: '20 ms 无爆音交叉淡入淡出热切换',
+        crashGuardBadge: '插件扫描保护',
+        crossfadeNote: '20 ms 交叉淡入淡出热切换',
         slots: [
           {
             slot: 'INSERT 01',
@@ -568,7 +503,7 @@ export const translations: Record<Lang, TranslationDictionary> = {
         earReturnTitle: '软件耳返监听 (Monitor)',
         earReturnOn: '耳返已开启 · 耳机实时监听',
         earReturnMuted: '耳返已关闭 · 仅静音耳机人声',
-        earReturnHint: '声卡开启硬件直通监听时可一键关闭软件耳返，绝不影响伴奏与直播推流！',
+        earReturnHint: '声卡开启硬件直通监听时可一键关闭软件耳返，不影响伴奏与直播推流！',
         streamBusTitle: '直播推流母线 (Stream Out)',
         limiterBadge: '-1.0 dBFS 防爆限制器',
         recorderTitle: '24-Bit 三轨同录',
@@ -578,18 +513,18 @@ export const translations: Record<Lang, TranslationDictionary> = {
     },
     features: {
       eyebrow: 'STUDIO-GRADE ARCHITECTURE',
-      title: '专为实时人声打造的六大核心引擎模块',
+      title: '把人声、伴奏和录音放在一起',
       subtitle:
-        '每一个模块均围绕直播间与家庭录音室的真实痛点设计：不卡顿、不爆音、不惧劣质插件崩溃、无需折腾系统聚合声卡。',
+        '从麦克风输入到耳机监听和 OBS 推流，一套调音台处理整条人声链。',
       cards: [
         {
           id: 'engine',
           accent: 'cyan',
           badge: 'REAL-TIME ENGINE',
-          title: '无锁零分配低延迟音频引擎',
+          title: '低延迟耳返',
           subtitle: 'CoreAudio · WASAPI · 可选 ASIO',
           description:
-            '音频线程全程采用 Wait-Free SPSC 队列与无锁状态槽同步，严禁任何堆内存分配、互斥锁或磁盘阻塞 I/O，连续数小时高强度直播依然稳如硬件调音台。',
+            '用耳机监听处理后的人声。连接带硬件直通的声卡时，可以单独关闭软件耳返，避免听见两重声音。',
           highlights: [
             '原生对接 macOS CoreAudio 与 Windows WASAPI / ASIO',
             '单声道 USB 麦克风自动居中扩展为双声道立体声',
@@ -606,7 +541,7 @@ export const translations: Record<Lang, TranslationDictionary> = {
             '无需到处搜集第三方插件即可获得广播级人声质感：内置噪声门、双精度 RBJ 参量均衡、带实时 GR 表头的压缩器、动态去齿音、混响/延迟总线与双母线防爆限制器。',
           highlights: [
             'OLED 可拖拽频响曲线，64 位内部状态杜绝低频量化底噪',
-            '压缩器与补偿增益内置 20 ms 平滑过渡，拧旋钮绝无拉链杂音',
+            '压缩器和补偿增益采用 20 ms 平滑过渡，减少调节杂音',
             '双母线独立 -1.0 dBFS 砖墙限制器，飙高音或连麦互动不破音',
           ],
         },
@@ -614,14 +549,14 @@ export const translations: Record<Lang, TranslationDictionary> = {
           id: 'hosting',
           accent: 'violet',
           badge: 'VST3 & AU HOST',
-          title: '第三方 VST3 / AU 插件挂载与崩溃隔离',
-          subtitle: 'DeadMansPedal 黑名单保护 + 无锁热插拔',
+          title: 'VST3 / AU 插件机架',
+          subtitle: '4 个插槽 · 插件扫描保护',
           description:
-            '支持挂载 Auto-Tune、FabFilter、Waves、Valhalla 等行业标准效果器；内置崩溃哨兵机制，扫描遇到损坏插件自动拉黑跳过，绝不拖垮主程序启动。',
+            '把常用效果器放进人声链。扫描异常的插件会被记录，后续启动时可跳过。',
           highlights: [
             '双平台支持 VST3，macOS 原生额外支持 Audio Unit (AU)',
             '一键呼出原生插件 GUI 窗口、单槽位 Bypass 与自由拖拽排序',
-            '切换插件链自动执行 RCU 无锁快照交换与 20 ms 无爆音交叉淡化',
+            '切换插件链时用 20 ms 交叉淡化减少突变',
           ],
         },
         {
@@ -670,23 +605,23 @@ export const translations: Record<Lang, TranslationDictionary> = {
     },
     aiTuning: {
       eyebrow: 'BYOA · BRING YOUR OWN AGENT · 100% LOCAL DSP DIAGNOSIS',
-      zeroSubBadge: '¥0 / $0 零会员订阅 · 自带本地 AI 私人调音师',
-      title: '零订阅 BYOA 私人调音师：5 秒本地听诊，旋钮与 EQ 实时跳动',
+
+      title: '用 5 秒试音，找到适合你的音色',
       subtitle:
-        '拒绝按月扣费的“AI 会员订阅墙”，无需在软件内填写任何付费 API Key。VoxRack 在本地 C++ 引擎内完成 5 秒干声 7 频段 FFT 频谱与动态听诊，零录音上传，仅输出约 300 字节声学特征数字——无论是 Antigravity / Codex / Claude Code、免费的豆包网页版，还是任意 MCP 客户端，都能直接化身你的专属调音师。',
+        'VoxRack 在本地分析音频。你可以把分析数据交给常用的 AI 服务，再把调音建议带回桌面端试听。第三方服务可能收费。',
       tabListAria: '选择 AI 调音工作流',
       copyButton: '复制',
       copiedButton: '已复制',
       pillars: [
         {
-          value: '¥0 / $0',
-          label: '零订阅 · 免内置 API Key',
+          value: 'BYOA',
+          label: '使用已有的 AI 服务',
           detail: '直接复用本机已有 Coding Agent 或免费豆包对话 AI',
         },
         {
-          value: '~300 Bytes',
+          value: 'FFT',
           label: '零录音上传 · 本地 C++ 听诊',
-          detail: '本地 7 频段相对频谱 FFT + 底噪与动态分析，绝不上传人声',
+          detail: '本地 7 频段相对频谱 FFT + 底噪与动态分析，由你决定是否分享分析数据',
         },
         {
           value: 'A/B + Clamp',
@@ -742,7 +677,7 @@ voxrack-cli ab && voxrack-cli scene save "我的通透人声"`,
           badge: 'DESKTOP ✨ AI 调音 · ZERO TERMINAL CONFIG',
           headline: '不装命令行也能用：桌面端「✨ AI 调音」三步零门槛闭环',
           description:
-            '完全不需要接触终端或代码！点击 VoxRack 顶部栏的「✨ AI 调音」按钮，配合免费的豆包、DeepSeek、Kimi 或 ChatGPT 网页/手机端，15 秒即可获得量身定制的棚级人声链。',
+            '在桌面端打开「AI 调音」，将生成的提示词交给你选择的对话服务。发送前可以检查和编辑内容。',
           steps: [
             {
               stepNumber: '01',
@@ -756,7 +691,7 @@ voxrack-cli ab && voxrack-cli scene save "我的通透人声"`,
               badge: '📋 复制提示词',
               title: '点击「📋 1. 复制诊断提示词（粘贴给豆包）」',
               description:
-                '自动拼装约 300 字节干声声学特征数字、当前机架参数快照与严格的 JSON Patch 规范，直接粘贴发给豆包或任意免费对话 AI。',
+                '自动拼装干声声学特征数字、当前机架参数快照与严格的 JSON Patch 规范，直接粘贴发给豆包或任意免费对话 AI。',
             },
             {
               stepNumber: '03',
@@ -978,20 +913,11 @@ voxrack-cli ab && voxrack-cli scene save "我的通透人声"`,
         badge: 'PI ADAPTIVE DRIFT RESAMPLER',
         title: '内置跨设备自适应时钟漂移重采样器',
         description:
-          '物理声卡与虚拟声卡各自拥有独立时钟源，直接硬连极易在直播半小时后出现缓冲区欠载爆音。VoxRack 通过无锁 FIFO + 比例积分（PI）控制器实时微调重采样比率，持久保持极低延迟与零爆音同步。',
+          '耳机和虚拟声卡的时钟可能存在偏差。VoxRack 根据缓冲区状态微调重采样比例，减少长时间推流时的断音和爆音。',
       },
     },
     download: {
-      eyebrow: 'DOWNLOAD & BUILD FROM SOURCE',
-      title: '免费开源下载，跨平台即刻开唱',
-      subtitle:
-        '基于 GNU AGPLv3 协议完全开源，无订阅付费墙、无账号登录绑架、无后台遥测追踪。自动检测当前系统，优先提供最新 Release 安装包直链。',
-      recommendedBadge: '当前系统推荐',
-      directDownloadBadge: '直链安装包',
-      releasePageBadge: 'GitHub Releases',
-      ciFallbackPrefix: '每次代码提交均通过 GitHub Actions 自动编译并运行全套 101 项测试，你也可以直接前往 ',
-      ciFallbackLink: 'GitHub Actions 构建流水线',
-      ciFallbackSuffix: ' 下载最新 Artifacts 构建包。',
+      title: '下载桌面版',
       macos: {
         osName: 'macOS',
         subtitle: '原生 CoreAudio 低延迟引擎 + VST3 & Audio Unit (AU) 双格式宿主',
@@ -1011,29 +937,8 @@ voxrack-cli ab && voxrack-cli scene save "我的通透人声"`,
         ctaFallback: '前往 GitHub Releases 下载 (Windows)',
       },
       firstLaunch: {
-        badge: 'FIRST-LAUNCH GUIDE · 10 秒放行',
-        title: '首次打开提示“无法验证开发者 / 已保护你的电脑”怎么办？',
-        subtitle:
-          'VoxRack 完全免费开源，未购买商业年度签名证书，首次启动时系统安全机制会弹一次常规提醒。全部源码与云端构建日志均在 GitHub 公开可审计，且每次发版均提供 SHA256SUMS.txt 指纹校验与软件内自动安全升级。',
-        macosTitle: 'macOS 首次放行步骤',
-        macosSteps: [
-          '1. 打开 DMG 后将 VoxRack.app 拖入「应用程序 (Applications)」文件夹。',
-          '2. 首次启动若提示“无法验证开发者”，前往「系统设置 → 隐私与安全性」点击底部「仍要打开」。',
-          '3. 若仍提示已损坏，打开「终端」粘贴运行下方一行命令清除下载隔离属性即可永久正常启动：',
-        ],
-        macosCommand: 'xattr -cr /Applications/VoxRack.app',
-        windowsTitle: 'Windows 10 / 11 首次放行步骤',
-        windowsSteps: [
-          '1. 将 VoxRack-Windows-x64.zip 完整解压到非系统保护目录（如 D:\\VoxRack\\，方便后续使用应用内一键自动更新）。',
-          '2. 双击 VoxRack.exe，若弹出蓝色 SmartScreen 窗口，点击「更多信息 (More info)」→「仍要运行 (Run anyway)」即可。',
-        ],
-        checksumNote:
-          '安全校验：每个正式版 Release 均附带 SHA256SUMS.txt，且桌面端内置「设置 → 版本与更新」会在替换前强制校验 SHA-256 摘要，更新失败自动回滚。',
-        galleryTitle: '桌面端实机界面截图 (macOS / Windows 一致深色硬件风)',
         mainScreenshotAlt: 'VoxRack 主调音台与 64 位 OLED 参量均衡实机截图',
-        mainScreenshotCaption: '实时人声调音台 · 4 槽 VST3/AU 机架 · 64 位 OLED 均衡曲线',
-        aiScreenshotAlt: 'VoxRack 零订阅 AI 调音工作台实机截图',
-        aiScreenshotCaption: '「✨ AI 调音」5 秒本地干声听诊 · 豆包/DeepSeek 一键闭环',
+        aiScreenshotAlt: 'VoxRack AI 调音工作台实机截图',
       },
       source: {
         title: '使用 CMake 从源码构建',
@@ -1071,7 +976,7 @@ cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --
     faq: {
       eyebrow: 'FREQUENTLY ASKED QUESTIONS',
       title: '常见问题与技术解答',
-      subtitle: '关于硬件监听防回声、虚拟声卡桥接、插件防崩溃与后期多轨对齐的核心细节。',
+      subtitle: '关于硬件监听防回声、虚拟声卡桥接、插件扫描保护与后期多轨对齐的核心细节。',
       items: [
         {
           question: '我的声卡自带硬件直接监听（Direct Monitor），开启软件会听到双重人声回声吗？',
@@ -1086,7 +991,7 @@ cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --
         {
           question: '电脑里装了老旧或损坏的第三方 VST3 / AU 插件，会导致软件启动卡死或直播闪退吗？',
           answer:
-            'VoxRack 实现了 DeadMansPedal 崩溃哨兵黑名单机制：扫描插件时若某个插件引发异常崩溃，下次启动会自动将其记入隔离黑名单并跳过扫描；运行期切换或旁通插件槽位均采用无锁 RCU 快照交换与 20 ms 交叉淡化，保障音频流稳定不断连。',
+            '插件与 VoxRack 在同一进程运行，故障插件仍可能导致程序退出。扫描时发生崩溃，VoxRack 会在下次启动时记录并跳过相关插件。建议开播前先测试插件链。',
         },
         {
           question: '一键三轨录音生成的干声、湿声和混音文件，拖进后期 DAW 会因为插件延迟而错位吗？',
@@ -1140,44 +1045,14 @@ cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --
       langSwitchAria: '切换界面语言为中文',
     },
     hero: {
-      eyebrow: 'C++20 · JUCE 8 · 64-BIT RBJ DSP · VST3 / AU HOST',
-      titlePrefix: 'Studio-Grade Real-Time Vocal Rack ',
-      titleHighlight: 'Built for Live Streaming & Recording',
+      titlePrefix: 'Give your voice',
+      titleHighlight: 'a studio sound',
       titleSuffix: '',
       subtitle:
-        'Strip away heavy DAW sequencing bloat. VoxRack delivers wait-free low-latency vocal monitoring, a 64-bit built-in vocal DSP chain, crash-isolated VST3/AU plugin hosting, drift-compensated dual-bus OBS routing, and sample-accurate 3-stem WAV recording.',
+        'Mix your mic and backing track, hear the results live, and send a separate mix to OBS. Keep all three tracks for editing later.',
       downloadMac: 'Download for macOS (.dmg)',
       downloadWindows: 'Download for Windows (.zip)',
-      downloadGeneric: 'Download Latest Release',
       exploreConsole: 'Try Interactive Console',
-      viewGithub: 'View on GitHub',
-      osRecommendedPrefix: 'Detected & matched for your OS',
-      directAssetReady: 'Direct GitHub Release binary ready',
-      releasesFallbackHint: 'Every commit is also built & tested automatically via GitHub Actions',
-      ciArtifactsLink: 'Browse CI Build Artifacts',
-      allPlatformsAnchor: 'All platforms & CMake source build →',
-      specs: [
-        {
-          value: 'Wait-Free',
-          label: 'Lock-Free Audio Thread',
-          detail: 'Zero-allocation CoreAudio, WASAPI & optional ASIO',
-        },
-        {
-          value: '64-Bit',
-          label: 'Double-Precision RBJ',
-          detail: 'Butterworth HPF + 4-band parametric EQ & dynamics',
-        },
-        {
-          value: 'Dual-Bus',
-          label: 'Monitor / Stream Split',
-          detail: 'PI adaptive clock-drift resampler across devices',
-        },
-        {
-          value: '3-Stem',
-          label: '24-Bit PDC Recorder',
-          detail: 'Sample-aligned Dry, Wet & Full Mix WAV stems',
-        },
-      ],
     },
     console: {
       eyebrow: 'INTERACTIVE HARDWARE PREVIEW',
@@ -1314,18 +1189,18 @@ cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --
     },
     features: {
       eyebrow: 'STUDIO-GRADE ARCHITECTURE',
-      title: 'Six Core Systems Engineered for Live Vocalists',
+      title: 'One mixer, from mic to recording',
       subtitle:
-        'Every subsystem is purpose-built for zero-glitch live streaming, karaoke covers, podcasting, and multi-stem vocal tracking—without DAW complexity.',
+        'One signal chain for recording, monitoring and sending your mix to OBS.',
       cards: [
         {
           id: 'engine',
           accent: 'cyan',
           badge: 'REAL-TIME ENGINE',
-          title: 'Wait-Free Zero-Allocation Audio Engine',
+          title: 'Low-latency monitoring',
           subtitle: 'CoreAudio · WASAPI · Optional ASIO',
           description:
-            'The real-time audio callback runs 100% wait-free with lock-free SPSC queues and triple-slot atomic parameter exchange—zero heap allocations, zero mutexes, and zero blocking disk I/O.',
+            'Monitor your processed voice in headphones. If your interface provides direct monitoring, switch off software monitoring to avoid hearing your voice twice.',
           highlights: [
             'Native macOS CoreAudio and Windows WASAPI (plus compile-time ASIO)',
             'Automatic Mono-to-Stereo centering for single-capsule USB & XLR interfaces',
@@ -1350,14 +1225,14 @@ cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --
           id: 'hosting',
           accent: 'violet',
           badge: 'VST3 & AU HOST',
-          title: 'Third-Party VST3 / AU Rack with Crash Isolation',
-          subtitle: 'DeadMansPedal Scanner + Click-Free Hot-Swaps',
+          title: 'VST3 and AU plugin rack',
+          subtitle: 'Four inserts · Plugin scan recovery',
           description:
-            'Load your favorite Auto-Tune, FabFilter, Waves, or Valhalla plugins across 4 insert slots. Faulty plugins encountered during scanning are isolated automatically so they never block startup.',
+            'Add your favorite effects. If a plugin interrupts scanning, VoxRack can skip it on the next launch.',
           highlights: [
             'Cross-platform VST3 hosting plus native Audio Unit (AU) on macOS',
             'Pop-out native plugin editors, per-slot bypass, and drag-reordering',
-            'Lock-free RCU chain swaps with 20 ms crossfades prevent audio clicks',
+            'Lock-free RCU chain swaps with 20 ms crossfades reduce clicks',
           ],
         },
         {
@@ -1406,21 +1281,21 @@ cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --
     },
     aiTuning: {
       eyebrow: 'BYOA · BRING YOUR OWN AGENT · 100% LOCAL DSP DIAGNOSIS',
-      zeroSubBadge: '¥0 / $0 Zero-Subscription BYOA · Bring Your Own AI Vocal Coach',
-      title: 'Zero-Subscription BYOA AI Vocal Coach: Local 5s Diagnosis & Live Knob Control',
+
+      title: 'Find your sound with a five-second voice check',
       subtitle:
-        'No monthly AI subscription paywalls and no embedded API keys required. VoxRack runs a 5-second dry-mic 7-band FFT spectrum and dynamics analysis 100% locally in C++—zero audio uploads, emitting only ~300 bytes of numeric acoustic telemetry so Antigravity, Codex, Claude Code, Doubao / ChatGPT, or any MCP client can dial in your voice in real time.',
+        'VoxRack analyzes audio locally. Share the measurements with an AI service you choose, then paste its suggestions back into the app. Third-party fees may apply.',
       tabListAria: 'Select AI Tuning Workflow',
       copyButton: 'Copy',
       copiedButton: 'Copied',
       pillars: [
         {
-          value: '¥0 / $0',
-          label: 'Zero Subscriptions · No API Key',
+          value: 'BYOA',
+          label: 'Use your preferred AI service',
           detail: 'Reuse your existing local coding agent or any free web/mobile chat AI',
         },
         {
-          value: '~300 Bytes',
+          value: 'FFT',
           label: 'Zero Audio Upload · Local C++ FFT',
           detail: '7-band relative spectrum + noise floor & dynamics computed 100% offline',
         },
@@ -1492,7 +1367,7 @@ voxrack-cli ab && voxrack-cli scene save "My Lead Vocal"`,
               badge: '📋 COPY PROMPT',
               title: 'Click "📋 Copy Diagnostic Prompt" & Send to Chat AI',
               description:
-                'Generates a self-contained acoustic prompt packing ~300 bytes of numeric dry-voice metrics, current rack parameters, and the exact JSON patch schema.',
+                'Generates a self-contained acoustic prompt packing numeric dry-voice metrics, current rack parameters, and the exact JSON patch schema.',
             },
             {
               stepNumber: '03',
@@ -1715,20 +1590,11 @@ voxrack-cli ab && voxrack-cli scene save "My Lead Vocal"`,
         badge: 'PI ADAPTIVE DRIFT RESAMPLER',
         title: 'Built-In Adaptive Clock-Drift Resampling Bridge',
         description:
-          'Hardware interfaces and virtual drivers run on independent clocks that inevitably drift apart over long streams. VoxRack’s lock-free FIFO and proportional-integral (PI) controller continuously micro-adjust resampling ratios for glitch-free multi-hour broadcasts.',
+          'VoxRack adjusts the resampling ratio as your devices drift apart to reduce dropouts and clicks on long streams.',
       },
     },
     download: {
-      eyebrow: 'DOWNLOAD & BUILD FROM SOURCE',
-      title: 'Free & Open-Source Desktop Downloads',
-      subtitle:
-        'Licensed under GNU AGPLv3 with zero subscriptions, zero sign-in walls, and zero telemetry. Automatically matched to your desktop OS with progressive GitHub Release binary resolution.',
-      recommendedBadge: 'Recommended for Your OS',
-      directDownloadBadge: 'Direct Binary',
-      releasePageBadge: 'GitHub Releases',
-      ciFallbackPrefix: 'Every push compiles and passes all 101 unit tests on GitHub Actions — grab bleeding-edge artifacts anytime from ',
-      ciFallbackLink: 'GitHub Actions Workflows',
-      ciFallbackSuffix: '.',
+      title: 'Download VoxRack',
       macos: {
         osName: 'macOS',
         subtitle: 'Native CoreAudio engine + dual VST3 & Audio Unit (AU) plugin hosting',
@@ -1748,29 +1614,8 @@ voxrack-cli ab && voxrack-cli scene save "My Lead Vocal"`,
         ctaFallback: 'View Windows Releases on GitHub',
       },
       firstLaunch: {
-        badge: 'FIRST-LAUNCH GUIDE · 10-SECOND SETUP',
-        title: 'Opening Unsigned Open-Source Builds (macOS Gatekeeper & Windows SmartScreen)',
-        subtitle:
-          'VoxRack is 100% free and open source without paid commercial code-signing certificates, so your OS may show a one-time warning on first launch. Every binary is compiled transparently on GitHub Actions with SHA256SUMS.txt digests and built-in verified self-updates.',
-        macosTitle: 'macOS First Launch',
-        macosSteps: [
-          '1. Drag VoxRack.app from the DMG into your /Applications folder.',
-          '2. If macOS warns about an unidentified developer, open System Settings → Privacy & Security and click "Open Anyway".',
-          '3. Or clear the browser quarantine attribute once in Terminal:',
-        ],
-        macosCommand: 'xattr -cr /Applications/VoxRack.app',
-        windowsTitle: 'Windows 10 / 11 First Launch',
-        windowsSteps: [
-          '1. Extract VoxRack-Windows-x64.zip into a user-writable folder (e.g. D:\\VoxRack\\) so built-in self-updates can swap binaries in place.',
-          '2. Double-click VoxRack.exe. On the blue SmartScreen prompt, click "More info" → "Run anyway".',
-        ],
-        checksumNote:
-          'Verified integrity: every GitHub Release publishes SHA256SUMS.txt, and VoxRack’s built-in updater verifies SHA-256 hashes before staging or swapping.',
-        galleryTitle: 'Real Desktop App Screenshots (macOS & Windows)',
         mainScreenshotAlt: 'VoxRack desktop main mixer and 64-bit OLED parametric EQ screenshot',
-        mainScreenshotCaption: 'Live Vocal Mixer · 4-Slot VST3/AU Rack · 64-Bit OLED EQ',
-        aiScreenshotAlt: 'VoxRack zero-subscription AI Vocal Coach desktop dialog screenshot',
-        aiScreenshotCaption: 'AI Vocal Coach · 5s Local FFT Diagnosis & Zero-Sub Patching',
+        aiScreenshotAlt: 'VoxRack desktop AI tuning dialog',
       },
       source: {
         title: 'Build from Source with CMake',
@@ -1808,7 +1653,7 @@ cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --
     faq: {
       eyebrow: 'FREQUENTLY ASKED QUESTIONS',
       title: 'Technical & Setup FAQ',
-      subtitle: 'Everything you need to know about hardware direct monitoring, dual-device clock sync, crash-safe plugins, and stem alignment.',
+      subtitle: 'Everything you need to know about hardware direct monitoring, dual-device clock sync, plugin scanning, and stem alignment.',
       items: [
         {
           question: 'How do I avoid double-monitoring echo if my audio interface has hardware direct monitoring?',
@@ -1823,7 +1668,7 @@ cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --
         {
           question: 'Can a buggy third-party VST3 or AU plugin freeze startup or crash my live stream?',
           answer:
-            'VoxRack uses a DeadMansPedal crash-sentinel file during plugin scanning: if an unstable plugin crashes during scan, it is automatically blacklisted and skipped on subsequent launches. Live rack edits and bypasses use lock-free RCU swaps with 20 ms crossfades.',
+            'Plugins run in the VoxRack process and a faulty plugin can still crash the app. After a scan crashes, VoxRack can skip the offending plugin on the next launch. Test your chain before going live.',
         },
         {
           question: 'Are the 3 recorded WAV stems (Dry, Wet, Mix) automatically aligned for DAW post-production?',

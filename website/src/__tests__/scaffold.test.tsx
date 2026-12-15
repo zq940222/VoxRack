@@ -21,7 +21,7 @@ describe('VoxRack website scaffold', () => {
     );
     expect(indexHtml).toContain('./icon.png');
     expect(indexHtml).toContain(
-      '<meta property="og:image" content="https://zq940222.github.io/VoxRack/logo-highres.png" />'
+      '<meta property="og:image" content="https://zq940222.github.io/VoxRack/share.jpg" />'
     );
     expect(indexHtml).not.toMatch(/\b(?:href|src)=["']\//i);
   });

@@ -218,15 +218,31 @@ describe('Visitor OS Detection & Progressive Release Resolver (platform.ts)', ()
     expect(REPO_URL).toBe('https://github.com/zq940222/VoxRack');
   });
 
+  it('keeps the correct binary and checksum together when other ZIPs are present', async () => {
+    const base = 'https://github.com/zq940222/VoxRack/releases/download/v0.5.0/';
+    const result = await fetchLatestReleaseDownloads(async () => Response.json({
+      tag_name: 'v0.5.0',
+      assets: [
+        { name: 'symbols.zip', browser_download_url: base + 'symbols.zip' },
+        { name: 'VoxRack-Windows-x64.zip', browser_download_url: base + 'VoxRack-Windows-x64.zip', size: 7340032 },
+        { name: 'SHA256SUMS.txt', browser_download_url: base + 'SHA256SUMS.txt' },
+      ],
+    }));
+    expect(result.windowsUrl).toBe(base + 'VoxRack-Windows-x64.zip');
+    expect(result.windowsBytes).toBe(7340032);
+    expect(result.checksumUrl).toBe(base + 'SHA256SUMS.txt');
+    expect(result.macosUrl).toBe(result.releasesPageUrl);
+  });
+
   it('falls back cleanly to getDefaultDownloads() on HTTP 404, HTTP 403, network rejection, or timeout', async () => {
     const expectedFallback = getDefaultDownloads();
     expect(expectedFallback).toMatchObject({
       version: 'v0.1.1',
-      macosUrl: 'https://github.com/zq940222/VoxRack/releases',
-      windowsUrl: 'https://github.com/zq940222/VoxRack/releases',
+      macosUrl: 'https://github.com/zq940222/VoxRack/releases/latest/download/VoxRack-macOS.dmg',
+      windowsUrl: 'https://github.com/zq940222/VoxRack/releases/latest/download/VoxRack-Windows-x64.zip',
       releasesPageUrl: 'https://github.com/zq940222/VoxRack/releases',
       actionsPageUrl: 'https://github.com/zq940222/VoxRack/actions/workflows/build.yml',
-      isDirectAsset: false,
+      isDirectAsset: true,
     });
 
     const fetch404 = vi.fn(async () => new Response('Not Found', { status: 404 })) as unknown as typeof fetch;
@@ -253,6 +269,17 @@ describe('Visitor OS Detection & Progressive Release Resolver (platform.ts)', ()
 });
 
 describe('Bilingual i18n Context & Translations (I18nContext.tsx / translations.ts)', () => {
+  it('respects explicit locale URLs before browser language and saved preferences', () => {
+    localStorage.setItem('voxrack-lang', 'zh');
+    window.history.replaceState(null, '', '/VoxRack/en/guide/');
+    try {
+      render(<I18nProvider><I18nProbe /></I18nProvider>);
+      expect(screen.getByTestId('lang')).toHaveTextContent('en');
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
   it('defaults to zh, toggles cleanly to en and back, and provides complete section copy', () => {
     window.localStorage.removeItem('voxrack-lang');
 

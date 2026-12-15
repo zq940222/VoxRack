@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+import { preview } from 'vite';
+
+const server = await preview({ base: '/VoxRack/', preview: { host: '127.0.0.1', port: 0 } });
+const browser = await chromium.launch({ channel: 'chrome' });
+const root = server.resolvedUrls.local[0];
+const issues = [];
+try {
+  const page = await browser.newPage({ locale: 'en-US', reducedMotion: 'reduce' });
+  page.setDefaultTimeout(5000);
+  page.on('pageerror', (e) => issues.push(e.message));
+  page.on('response', (response) => {
+    if (response.status() >= 400) issues.push(response.url());
+  });
+  await page.route('https://api.github.com/**', (route) => route.abort());
+  const clips = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/audio/')) clips.push(request.url());
+  });
+  for (const path of ['', 'zh/', 'en/', 'zh/guide/', 'en/guide/']) {
+    await page.goto(root + path);
+    await page.waitForSelector(path.includes('guide') ? '#signal-flow' : '#listen');
+    const locale = path.startsWith('zh') ? 'zh-CN' : 'en';
+    assert.equal(await page.locator('html').getAttribute('lang'), locale);
+    if (path)
+      assert.equal(
+        await page.locator('link[rel=canonical]').getAttribute('href'),
+        'https://zq940222.github.io/VoxRack/' + path
+      );
+    for (const width of [320, 390, 768, 1024, 1280, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      const excess = await page.evaluate(() => document.body.scrollWidth - innerWidth);
+      if (excess > 0) issues.push(`${path} ${width}: overflows by ${excess}px`);
+    }
+  }
+  // Observe the real output of the Web Audio graph, including its final limiter.
+  await page.addInitScript(() => {
+    const connect = AudioNode.prototype.connect;
+    AudioNode.prototype.connect = function (...args) {
+      if (args[0] === this.context.destination && this.context instanceof AudioContext) {
+        window.meter = this.context.createAnalyser();
+        connect.call(this, window.meter);
+      }
+      return connect.apply(this, args);
+    };
+  });
+  await page.goto(root + 'zh/');
+  assert.equal(clips.length, 0);
+  const player = page.locator('#listen');
+  const play = player.locator('.play');
+  await play.click();
+  await page.waitForSelector('button[aria-label="暂停"]');
+  await page.waitForFunction(
+    () => document.querySelector('.wave').style.getPropertyValue('--progress').length > 0
+  );
+  const expectSound = async () => {
+    await page.waitForFunction(() => {
+      const frames = new Float32Array(window.meter.fftSize);
+      window.meter.getFloatTimeDomainData(frames);
+      return frames.some((sample) => Math.abs(sample) > 0.005);
+    });
+  };
+  await expectSound();
+  await player.getByRole('button', { name: /原声/ }).click();
+  await expectSound();
+  assert.equal(await play.getAttribute('aria-label'), '暂停');
+  await play.click();
+  await player.locator('.rack-toggle').click();
+  await page.getByTestId('eq-node-mid1').press('ArrowUp');
+  await page.getByTestId('preset-btn-pop').click();
+  await player.locator('.scenes button').first().click();
+  assert.equal(await page.getByTestId('preset-btn-talk').getAttribute('aria-pressed'), 'true');
+  for (const width of [320, 390, 768, 1024, 1280]) {
+    await page.setViewportSize({ width, height: 850 });
+    assert.equal(await page.evaluate(() => document.body.scrollWidth), width);
+  }
+  await page.setViewportSize({ width: 390, height: 850 });
+  await page.getByRole('button', { name: '导航菜单' }).click();
+  await page.getByRole('link', { name: '立即下载', exact: true }).click();
+  await page.waitForURL('**/#download');
+  for (const sample of ['1', '2']) {
+    await player.locator('select').selectOption(sample);
+    await play.click();
+    await page.waitForSelector('button[aria-label="暂停"]');
+  }
+  assert.equal(clips.length, 3);
+  await player.locator('input[type=file]').setInputFiles('public/audio/voice-1.mp3');
+  await play.click();
+  await page.waitForSelector('button[aria-label="暂停"]');
+  assert.equal(clips.length, 3);
+  await player.locator('input[type=file]').setInputFiles({
+    name: 'broken.wav',
+    mimeType: 'audio/wav',
+    buffer: Buffer.from('invalid'),
+  });
+  await play.click();
+  await page.waitForSelector('[role=alert]');
+  await page.goto(root + 'en/guide/#build');
+  await page.waitForSelector('#build');
+  await page.waitForFunction(
+    () => document.querySelector('#build').getBoundingClientRect().top < innerHeight
+  );
+  assert.deepEqual(issues, []);
+  console.log('Responsive layout, locale pages, deep links and audio playback passed.');
+} finally {
+  await browser.close();
+  server.httpServer.close();
+}

@@ -1,8 +1,10 @@
+import { AiAgentSection } from '../components/AiAgentSection';
+import { Navbar } from '../components/Navbar';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
 import { BentoFeatures } from '../components/BentoFeatures';
-import { DownloadSection } from '../components/DownloadSection';
+import { BuildGuide, DownloadSection } from '../components/DownloadSection';
 import { FaqSection } from '../components/FaqSection';
 import { Footer } from '../components/Footer';
 import { SignalFlowSection } from '../components/SignalFlowSection';
@@ -70,8 +72,10 @@ describe('Landing Sections & Full Page Assembly (Task 4)', () => {
     expect(container.querySelector('#features')).toBeInTheDocument();
     expect(container.querySelector('#ai-tuning')).toBeInTheDocument();
     expect(container.querySelector('header a[href="#ai-tuning"]')).toBeInTheDocument();
-    expect(container.querySelector('#signal-flow')).toBeInTheDocument();
-    expect(container.querySelector('#streaming-guide')).toBeInTheDocument();
+    expect(container.querySelector('#top img')).toBeInTheDocument();
+    expect(container.querySelector('#listen')).toBeInTheDocument();
+    expect(container.querySelector('a[href$="SHA256SUMS.txt"]')).toBeInTheDocument();
+    expect(container.querySelector('a[href*="guide/"]')).toBeInTheDocument();
     expect(container.querySelector('#download')).toBeInTheDocument();
     expect(container.querySelector('#faq')).toBeInTheDocument();
     expect(container.querySelector('header')).toBeInTheDocument();
@@ -143,7 +147,7 @@ describe('Landing Sections & Full Page Assembly (Task 4)', () => {
     });
   });
 
-  it('switches headings and copy from Chinese to English and back across Hero, Features, Signal Flow, Streaming Guide, Download, and FAQ', async () => {
+  it('switches headings and copy from Chinese to English and back across the homepage', async () => {
     const { container } = render(<App />);
 
     await waitFor(() => {
@@ -154,13 +158,7 @@ describe('Landing Sections & Full Page Assembly (Task 4)', () => {
       translations.zh.hero.titleHighlight
     );
     expect(container.querySelector('#features')).toHaveTextContent(translations.zh.features.title);
-    expect(container.querySelector('#ai-tuning')).toHaveTextContent('¥0 / $0 零会员订阅');
-    expect(container.querySelector('#signal-flow')).toHaveTextContent(
-      translations.zh.signalFlow.title
-    );
-    expect(container.querySelector('#streaming-guide')).toHaveTextContent(
-      translations.zh.streamingGuide.title
-    );
+    expect(container.querySelector('#ai-tuning')).toHaveTextContent(translations.zh.aiTuning.title);
     expect(container.querySelector('#download')).toHaveTextContent(translations.zh.download.title);
     expect(container.querySelector('#faq')).toHaveTextContent(translations.zh.faq.title);
 
@@ -170,13 +168,7 @@ describe('Landing Sections & Full Page Assembly (Task 4)', () => {
       translations.en.hero.titleHighlight
     );
     expect(container.querySelector('#features')).toHaveTextContent(translations.en.features.title);
-    expect(container.querySelector('#ai-tuning')).toHaveTextContent('Zero-Subscription BYOA');
-    expect(container.querySelector('#signal-flow')).toHaveTextContent(
-      translations.en.signalFlow.title
-    );
-    expect(container.querySelector('#streaming-guide')).toHaveTextContent(
-      translations.en.streamingGuide.title
-    );
+    expect(container.querySelector('#ai-tuning')).toHaveTextContent(translations.en.aiTuning.title);
     expect(container.querySelector('#download')).toHaveTextContent(translations.en.download.title);
     expect(container.querySelector('#faq')).toHaveTextContent(translations.en.faq.title);
     expect(screen.getByTestId('hero-cta-macos')).toHaveTextContent(
@@ -189,11 +181,19 @@ describe('Landing Sections & Full Page Assembly (Task 4)', () => {
       translations.zh.hero.titleHighlight
     );
     expect(container.querySelector('#features')).toHaveTextContent(translations.zh.features.title);
-    expect(container.querySelector('#streaming-guide')).toHaveTextContent(
-      translations.zh.streamingGuide.title
-    );
     expect(container.querySelector('#download')).toHaveTextContent(translations.zh.download.title);
     expect(container.querySelector('#faq')).toHaveTextContent(translations.zh.faq.title);
+  });
+
+  it('keeps audio opt-in and allows comparing a preset before playback', () => {
+    const { container } = render(<App />);
+    const player = within(container.querySelector('#listen')! as HTMLElement);
+    expect(player.getByRole('button', { name: '播放' })).toBeEnabled();
+    fireEvent.click(player.getByRole('button', { name: /原声/ }));
+    expect(player.getByRole('button', { name: /原声/ })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(player.getByRole('button', { name: /调音后/ }));
+    expect(player.getByRole('button', { name: /调音后/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
   });
 
   it('updates SVG monitor vocal path to muted while keeping stream vocal active in SignalFlowSection', () => {
@@ -328,6 +328,7 @@ describe('Landing Sections & Full Page Assembly (Task 4)', () => {
     expect(winCta).toHaveAttribute('href', partialDownloads.releasesPageUrl);
     expect(winCta).toHaveTextContent(translations.zh.download.windows.ctaFallback);
 
+    render(<I18nProvider><BuildGuide visitorOs="macos" /></I18nProvider>);
     // CMake source tabs & safe clipboard copy
     const winSourceTab = screen.getByRole('tab', { name: translations.zh.download.source.windowsTab });
     fireEvent.click(winSourceTab);
@@ -359,25 +360,21 @@ describe('Landing Sections & Full Page Assembly (Task 4)', () => {
       value: { writeText: writeTextMock },
     });
 
-    const { container } = render(<App />);
+    const { container } = render(<I18nProvider><Navbar downloads={getDefaultDownloads()} /><AiAgentSection /></I18nProvider>);
 
-    await waitFor(() => {
-      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
-    });
 
     const aiSection = container.querySelector('#ai-tuning') as HTMLElement | null;
     expect(aiSection).not.toBeNull();
     const scoped = within(aiSection!);
 
-    // Highlights zero-subscription BYOA & local C++ 7-band FFT privacy
-    expect(aiSection!).toHaveTextContent('¥0 / $0 零会员订阅 · 自带本地 AI 私人调音师');
-    expect(aiSection!).toHaveTextContent('300');
+    expect(aiSection!).toHaveTextContent(translations.zh.aiTuning.title);
 
     const agentTab = scoped.getByRole('tab', { name: /Antigravity \/ Codex/i });
     const doubaoTab = scoped.getByRole('tab', { name: /豆包/i });
     const mcpTab = scoped.getByRole('tab', { name: /MCP/i });
 
-    // Tab 1 (default): Antigravity / Codex (SKILL.md + voxrack-cli)
+    expect(doubaoTab).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(agentTab);
     expect(agentTab).toHaveAttribute('aria-selected', 'true');
     expect(aiSection!).toHaveTextContent('voxrack-cli skill install');
     expect(aiSection!).toHaveTextContent('voxrack-cli analyze --seconds 5');
@@ -388,14 +385,14 @@ describe('Landing Sections & Full Page Assembly (Task 4)', () => {
     });
     expect(writeTextMock).toHaveBeenCalledWith('voxrack-cli skill install');
 
-    // Tab 2: 豆包 / Chat AI 1-click prompt & paste loop
+    // Desktop workflow
     fireEvent.click(doubaoTab);
     expect(doubaoTab).toHaveAttribute('aria-selected', 'true');
     expect(aiSection!).toHaveTextContent('✨ AI 调音');
     expect(aiSection!).toHaveTextContent('5 秒试音');
     expect(aiSection!).toHaveTextContent('A/B');
 
-    // Tab 3: MCP Clients (voxrack-cli mcp)
+    // MCP clients
     fireEvent.click(mcpTab);
     expect(mcpTab).toHaveAttribute('aria-selected', 'true');
     expect(aiSection!).toHaveTextContent('"mcpServers"');
@@ -412,7 +409,7 @@ describe('Landing Sections & Full Page Assembly (Task 4)', () => {
 
     // Switch language to English and verify tab labels & content translate cleanly
     fireEvent.click(screen.getByTestId('lang-btn-en'));
-    expect(aiSection!).toHaveTextContent('$0');
+    expect(aiSection!).toHaveTextContent(translations.en.aiTuning.title);
     expect(
       scoped.getByRole('tab', { name: /Doubao \/ Any Chat AI/i })
     ).toBeInTheDocument();

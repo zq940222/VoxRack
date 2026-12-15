@@ -1,65 +1,59 @@
-import React, { useEffect, useState } from 'react';
-import { AiAgentSection } from './components/AiAgentSection';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { AiIntro } from './components/AiIntro';
 import { BentoFeatures } from './components/BentoFeatures';
 import { DownloadSection } from './components/DownloadSection';
 import { FaqSection } from './components/FaqSection';
 import { Footer } from './components/Footer';
 import { HeroSection } from './components/HeroSection';
+import { ListeningRoom } from './components/ListeningRoom';
 import { Navbar } from './components/Navbar';
-import { SignalFlowSection } from './components/SignalFlowSection';
-import { StreamingGuide } from './components/StreamingGuide';
 import { I18nProvider } from './i18n/I18nContext';
 import {
   detectVisitorOs,
   fetchLatestReleaseDownloads,
   getDefaultDownloads,
-  type ReleaseDownloads,
-  type VisitorOs,
 } from './utils/platform';
+import { currentPage } from './utils/routes';
 
-function VoxRackLandingPage(): React.JSX.Element {
-  const [visitorOs] = useState<VisitorOs>(() => detectVisitorOs());
-  const [downloads, setDownloads] = useState<ReleaseDownloads>(() => getDefaultDownloads());
+const GuidePage = lazy(() => import('./components/GuidePage'));
+
+export function App() {
+  const [visitorOs] = useState(() => detectVisitorOs());
+  const [downloads, setDownloads] = useState(getDefaultDownloads);
+  const { guide } = currentPage();
 
   useEffect(() => {
     let cancelled = false;
-
-    fetchLatestReleaseDownloads()
-      .then((resolved) => {
-        if (!cancelled && resolved.isDirectAsset) {
-          setDownloads(resolved);
-        }
-      })
-      .catch(() => {
-        // fetchLatestReleaseDownloads already falls back safely on all errors
-      });
-
+    fetchLatestReleaseDownloads().then((data) => {
+      if (!cancelled && data.notesUrl !== getDefaultDownloads().notesUrl) setDownloads(data);
+    });
     return () => {
       cancelled = true;
     };
   }, []);
 
   return (
-    <div className="min-h-screen bg-studio-grid text-slate-100 flex flex-col">
-      <Navbar downloads={downloads} />
-      <main className="flex-1">
-        <HeroSection visitorOs={visitorOs} downloads={downloads} />
-        <BentoFeatures />
-        <AiAgentSection />
-        <SignalFlowSection />
-        <StreamingGuide visitorOs={visitorOs} />
-        <DownloadSection visitorOs={visitorOs} downloads={downloads} />
-        <FaqSection />
-      </main>
-      <Footer downloads={downloads} />
-    </div>
-  );
-}
-
-export function App(): React.JSX.Element {
-  return (
     <I18nProvider>
-      <VoxRackLandingPage />
+      <div className="min-h-screen bg-studio-grid text-slate-100">
+        <Navbar downloads={downloads} />
+        <main>
+          {guide ? (
+            <Suspense fallback={<p className="wrap py-10">VoxRack …</p>}>
+              <GuidePage visitorOs={visitorOs} />
+            </Suspense>
+          ) : (
+            <>
+              <HeroSection visitorOs={visitorOs} downloads={downloads} />
+              <ListeningRoom />
+              <AiIntro />
+              <BentoFeatures />
+              <DownloadSection visitorOs={visitorOs} downloads={downloads} />
+              <FaqSection />
+            </>
+          )}
+        </main>
+        <Footer downloads={downloads} />
+      </div>
     </I18nProvider>
   );
 }

@@ -230,16 +230,13 @@ describe('InteractiveConsole, Navbar & HeroSection', () => {
       <I18nProvider>
         <Navbar downloads={downloads} />
         <HeroSection visitorOs="other" downloads={downloads} />
+        <InteractiveConsole />
       </I18nProvider>
     );
 
     expect(screen.getByRole('link', { name: '核心特性' })).toHaveAttribute('href', '#features');
-    expect(screen.getByRole('link', { name: '信号拓扑' })).toHaveAttribute('href', '#signal-flow');
-    expect(screen.getByRole('link', { name: '推流指南' })).toHaveAttribute(
-      'href',
-      '#streaming-guide'
-    );
-    expect(screen.getByRole('link', { name: '下载与构建' })).toHaveAttribute('href', '#download');
+    expect(screen.getByRole('link', { name: '使用指南' })).toHaveAttribute('href', './zh/guide/');
+    expect(screen.getByRole('link', { name: '在线试听' })).toHaveAttribute('href', '#listen');
     expect(screen.getByRole('link', { name: '常见问题' })).toHaveAttribute('href', '#faq');
 
     fireEvent.click(screen.getByTestId('lang-btn-en'));

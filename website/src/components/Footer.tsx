@@ -1,3 +1,4 @@
+import { siteFile } from '../utils/routes';
 import React from 'react';
 import { ExternalLink, Github, Scale } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
@@ -27,7 +28,7 @@ export function Footer({ downloads }: FooterProps): React.JSX.Element {
             <div className="flex items-center gap-3">
               <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-sky-400/35 bg-[#121620] shadow-[0_0_18px_rgba(56,189,248,0.2)]">
                 <img
-                  src="./icon.png"
+                  src={siteFile('icon.png')}
                   alt={t.nav.brand}
                   width={36}
                   height={36}

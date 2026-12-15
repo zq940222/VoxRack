@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { currentPage, siteFile } from '../utils/routes';
 import { Download, Github, Menu, X } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import type { ReleaseDownloads } from '../utils/platform';
@@ -11,26 +12,34 @@ export function Navbar({ downloads }: NavbarProps): React.JSX.Element {
   const { lang, setLang, t } = useI18n();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const navLinks = [
-    { href: '#features', label: t.nav.features },
-    { href: '#ai-tuning', label: t.nav.aiTuning },
-    { href: '#signal-flow', label: t.nav.signalFlow },
+  const { guide } = currentPage();
+  const home = siteFile(lang + '/');
+  const navLinks = guide ? [
+    { href: home, label: lang === 'zh' ? '返回首页' : 'Home' },
     { href: '#streaming-guide', label: t.nav.streamingGuide },
-    { href: '#download', label: t.nav.download },
+    { href: '#signal-flow', label: t.nav.signalFlow },
+    { href: '#ai-tuning', label: t.nav.aiTuning },
+    { href: '#build', label: lang === 'zh' ? '源码编译' : 'Build' },
+  ] : [
+    { href: '#listen', label: lang === 'zh' ? '在线试听' : 'Listen' },
+    { href: '#ai-tuning', label: t.nav.aiTuning },
+    { href: '#features', label: t.nav.features },
+    { href: siteFile(lang + '/guide/'), label: lang === 'zh' ? '使用指南' : 'Guide' },
     { href: '#faq', label: t.nav.faq },
   ];
+  const download = (guide ? home : '') + '#download';
 
   return (
     <header className="sticky top-0 z-50 border-b border-white/[0.08] bg-[#090b10]/85 backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_12px_32px_-12px_rgba(0,0,0,0.85)]">
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
         {/* Brand Lockup */}
         <a
-          href="#top"
+          href={guide ? home : "#top"}
           className="group flex items-center gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded-lg"
         >
           <span className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-sky-400/35 bg-[#121620] shadow-[0_0_18px_rgba(56,189,248,0.22)] transition-shadow group-hover:shadow-[0_0_24px_rgba(56,189,248,0.4)]">
             <img
-              src="./icon.png"
+              src={siteFile('icon.png')}
               alt={t.nav.brand}
               width={36}
               height={36}
@@ -46,7 +55,7 @@ export function Navbar({ downloads }: NavbarProps): React.JSX.Element {
         </a>
 
         {/* Primary Anchor Navigation */}
-        <nav aria-label="Primary Navigation" className="hidden md:flex items-center gap-3.5 lg:gap-6">
+        <nav aria-label="Primary Navigation" className="hidden xl:flex items-center gap-3.5 lg:gap-6">
           {navLinks.map((link) => (
             <a
               key={link.href}
@@ -106,8 +115,8 @@ export function Navbar({ downloads }: NavbarProps): React.JSX.Element {
           </a>
 
           <a
-            href="#download"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300/50 bg-gradient-to-b from-sky-300 to-sky-400 px-3.5 py-1.5 text-xs font-semibold text-[#06090f] shadow-[inset_0_1px_0_rgba(255,255,255,0.6),0_0_20px_-4px_rgba(56,189,248,0.55)] transition-all hover:from-sky-200 hover:to-sky-300"
+            href={download}
+            className="hidden sm:inline-flex whitespace-nowrap items-center gap-1.5 rounded-lg border border-sky-300/50 bg-gradient-to-b from-sky-300 to-sky-400 px-3.5 py-1.5 text-xs font-semibold text-[#06090f] shadow-[inset_0_1px_0_rgba(255,255,255,0.6),0_0_20px_-4px_rgba(56,189,248,0.55)] transition-all hover:from-sky-200 hover:to-sky-300"
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{t.nav.downloadCta}</span>
@@ -118,10 +127,10 @@ export function Navbar({ downloads }: NavbarProps): React.JSX.Element {
 
           <button
             type="button"
-            aria-label="Toggle navigation menu"
+            aria-label={lang === 'zh' ? '导航菜单' : 'Toggle navigation menu'}
             aria-expanded={mobileMenuOpen}
             onClick={() => setMobileMenuOpen((prev) => !prev)}
-            className="inline-flex md:hidden items-center justify-center rounded-lg border border-white/10 bg-[#121620] p-1.5 text-slate-300 hover:text-white"
+            className="inline-flex xl:hidden h-9 w-9 items-center justify-center rounded-lg border border-white/10 bg-[#121620] p-1.5 text-slate-300 hover:text-white"
           >
             {mobileMenuOpen ? (
               <X className="h-4 w-4" aria-hidden="true" />
@@ -134,8 +143,8 @@ export function Navbar({ downloads }: NavbarProps): React.JSX.Element {
 
       {/* Mobile Collapsible Navigation Drawer */}
       {mobileMenuOpen && (
-        <div className="md:hidden border-t border-white/[0.08] bg-[#0b0e16]/95 px-4 py-3 space-y-2">
-          {navLinks.map((link) => (
+        <div className="xl:hidden max-h-[75vh] overflow-auto border-t border-white/[0.08] bg-[#0b0e16]/95 px-4 py-3 space-y-2">
+          {[...navLinks, { href: download, label: t.nav.downloadCta }].map((link) => (
             <a
               key={link.href}
               href={link.href}

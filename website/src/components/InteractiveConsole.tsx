@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { PreviewSettings } from '../utils/preview';
 import { RotateCcw, ShieldCheck, Volume2, VolumeX } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import {
@@ -353,30 +354,33 @@ function DspModuleTile({
   );
 }
 
-export function InteractiveConsole(): React.JSX.Element {
+export function InteractiveConsole({ preset = 'talk', onChange }: {
+  preset?: SceneId;
+  onChange?: (id: SceneId, settings: PreviewSettings) => void;
+}): React.JSX.Element {
   const { lang, t } = useI18n();
   const uid = useId();
   const emblemGradId = `voxrack-emblem-bg-${uid}`;
   const eqFillGradId = `eq-curve-fill-${uid}`;
 
-  const [activePresetId, setActivePresetId] = useState<SceneId>('talk');
-  const [hpfHz, setHpfHz] = useState<number>(CONSOLE_PRESETS.talk.hpfHz);
+  const [activePresetId, setActivePresetId] = useState<SceneId>(preset);
+  const [hpfHz, setHpfHz] = useState<number>(CONSOLE_PRESETS[preset].hpfHz);
   const [bands, setBands] = useState<[EqBand, EqBand, EqBand, EqBand]>(() =>
-    cloneBands(CONSOLE_PRESETS.talk.bands)
+    cloneBands(CONSOLE_PRESETS[preset].bands)
   );
   const [modules, setModules] = useState<ConsoleModulesState>(() => ({
-    gateEnabled: CONSOLE_PRESETS.talk.gateEnabled,
-    eqEnabled: CONSOLE_PRESETS.talk.eqEnabled,
-    compEnabled: CONSOLE_PRESETS.talk.compEnabled,
-    deEsserEnabled: CONSOLE_PRESETS.talk.deEsserEnabled,
-    reverbEnabled: CONSOLE_PRESETS.talk.reverbEnabled,
-    delayEnabled: CONSOLE_PRESETS.talk.delayEnabled,
-    duckingEnabled: CONSOLE_PRESETS.talk.duckingEnabled,
+    gateEnabled: CONSOLE_PRESETS[preset].gateEnabled,
+    eqEnabled: CONSOLE_PRESETS[preset].eqEnabled,
+    compEnabled: CONSOLE_PRESETS[preset].compEnabled,
+    deEsserEnabled: CONSOLE_PRESETS[preset].deEsserEnabled,
+    reverbEnabled: CONSOLE_PRESETS[preset].reverbEnabled,
+    delayEnabled: CONSOLE_PRESETS[preset].delayEnabled,
+    duckingEnabled: CONSOLE_PRESETS[preset].duckingEnabled,
   }));
   const [faders, setFaders] = useState<ConsoleFadersState>(() => ({
-    micFaderDb: CONSOLE_PRESETS.talk.micFaderDb,
-    bgmFaderDb: CONSOLE_PRESETS.talk.bgmFaderDb,
-    fxFaderDb: CONSOLE_PRESETS.talk.fxFaderDb,
+    micFaderDb: CONSOLE_PRESETS[preset].micFaderDb,
+    bgmFaderDb: CONSOLE_PRESETS[preset].bgmFaderDb,
+    fxFaderDb: CONSOLE_PRESETS[preset].fxFaderDb,
   }));
 
   const [monitorVocalEnabled, setMonitorVocalEnabled] = useState<boolean>(true);
@@ -394,12 +398,33 @@ export function InteractiveConsole(): React.JSX.Element {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const activeDragBandRef = useRef<EqBand['id'] | null>(null);
 
+  const rack = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const interval = window.setInterval(() => {
-      setMeterTick((prev) => (prev + 1) % 3600);
-    }, 110);
+    onChange?.(activePresetId, { ...modules, bands, hpfHz });
+  }, [activePresetId, modules, bands, hpfHz, onChange]);
+
+  useEffect(() => {
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    let visible = false;
+    let timer: number | undefined;
+    const refresh = () => {
+      clearInterval(timer);
+      if (visible && !document.hidden && !reduced?.matches)
+        timer = window.setInterval(() => setMeterTick(tick => (tick + 1) % 3600), 110);
+    };
+    if (!window.IntersectionObserver || !rack.current) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      refresh();
+    });
+    observer.observe(rack.current);
+    reduced?.addEventListener('change', refresh);
+    document.addEventListener('visibilitychange', refresh);
     return () => {
-      window.clearInterval(interval);
+      observer.disconnect();
+      clearInterval(timer);
+      reduced?.removeEventListener('change', refresh);
+      document.removeEventListener('visibilitychange', refresh);
     };
   }, []);
 
@@ -565,11 +590,11 @@ export function InteractiveConsole(): React.JSX.Element {
   }, 0);
 
   return (
-    <div className="relative mx-auto max-w-6xl">
+    <div ref={rack} className="relative mx-auto max-w-6xl">
       {/* Subtle Under-Rack Studio Shadow Glow */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -inset-x-6 -bottom-6 h-24 rounded-full bg-sky-500/10 blur-3xl"
+        className="pointer-events-none absolute inset-x-0 -bottom-6 h-24 rounded-full bg-sky-500/10 blur-3xl"
       />
 
       {/* Anodized Aluminum Studio Hardware Rack Chassis */}
@@ -641,11 +666,11 @@ export function InteractiveConsole(): React.JSX.Element {
                 </div>
               </div>
 
-              {/* Mobile REC Badge */}
-              <div className="flex lg:hidden items-center gap-2 rounded-lg border border-rose-500/35 bg-[#07090e] px-2.5 py-1">
-                <span className="h-2 w-2 rounded-full led-crimson animate-pulse" aria-hidden="true" />
-                <span className="studio-readout text-xs font-semibold text-rose-400">
-                  REC 00:18
+              {/* Mobile demo badge */}
+              <div className="flex lg:hidden items-center gap-2 rounded-lg border border-sky-500/35 bg-[#07090e] px-2.5 py-1">
+                <span className="h-2 w-2 rounded-full led-cyan" aria-hidden="true" />
+                <span className="studio-readout text-xs font-semibold text-sky-300">
+                  DEMO
                 </span>
               </div>
             </div>
@@ -687,12 +712,12 @@ export function InteractiveConsole(): React.JSX.Element {
               </button>
             </div>
 
-            {/* Right Hardware Cluster: REC 00:18 OLED Pod + Ear-Return Monitor Toggle */}
+            {/* Demo and monitor controls */}
             <div className="flex items-center justify-between lg:justify-end gap-2.5 pr-2">
-              <div className="hidden lg:flex items-center gap-2 rounded-lg border border-rose-500/40 bg-[#07090e] px-3 py-1.5 shadow-[inset_0_1px_4px_rgba(0,0,0,0.9),0_0_14px_-4px_rgba(244,63,94,0.45)]">
-                <span className="h-2 w-2 rounded-full led-crimson animate-pulse" aria-hidden="true" />
-                <span className="studio-readout text-xs font-bold tracking-tight text-rose-400">
-                  REC 00:18
+              <div className="hidden lg:flex items-center gap-2 rounded-lg border border-sky-500/40 bg-[#07090e] px-3 py-1.5 shadow-[inset_0_1px_4px_rgba(0,0,0,0.9),0_0_14px_-4px_rgba(244,63,94,0.45)]">
+                <span className="h-2 w-2 rounded-full led-cyan" aria-hidden="true" />
+                <span className="studio-readout text-xs font-bold tracking-tight text-sky-300">
+                  DEMO
                 </span>
                 <span className="text-[10px] studio-readout text-slate-500">3-STEM</span>
               </div>

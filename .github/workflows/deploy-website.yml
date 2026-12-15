@@ -44,6 +44,10 @@ jobs:
         working-directory: website
         run: npm run build
 
+      - name: Check localized layouts and Web Audio playback in Chrome
+        working-directory: website
+        run: npm run test:browser
+
       - name: Verify relative asset paths in dist/index.html
         run: |
           if grep -E '(src|href)="/' website/dist/index.html; then

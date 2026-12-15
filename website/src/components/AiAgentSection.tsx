@@ -52,7 +52,7 @@ function CopyCommandButton({
 
 export function AiAgentSection(): React.JSX.Element {
   const { lang, t } = useI18n();
-  const [activeTab, setActiveTab] = useState<AiWorkflowTab>('agent');
+  const [activeTab, setActiveTab] = useState<AiWorkflowTab>('doubao');
   const panelId = useId();
 
   const skillCopy = useCopyFeedback();
@@ -86,18 +86,18 @@ export function AiAgentSection(): React.JSX.Element {
     Icon: React.ComponentType<{ className?: string }>;
   }> = [
     {
-      id: 'agent',
-      label: t.aiTuning.tabs.agent.tabLabel,
-      activeClass:
-        'border-sky-300/55 bg-sky-400 text-[#06090f] shadow-[0_0_18px_rgba(56,189,248,0.45)]',
-      Icon: Terminal,
-    },
-    {
       id: 'doubao',
       label: t.aiTuning.tabs.doubao.tabLabel,
       activeClass:
         'border-emerald-300/55 bg-emerald-400 text-[#06090f] shadow-[0_0_18px_rgba(16,185,129,0.45)]',
       Icon: MessageSquareText,
+    },
+    {
+      id: 'agent',
+      label: t.aiTuning.tabs.agent.tabLabel,
+      activeClass:
+        'border-sky-300/55 bg-sky-400 text-[#06090f] shadow-[0_0_18px_rgba(56,189,248,0.45)]',
+      Icon: Terminal,
     },
     {
       id: 'mcp',
@@ -112,7 +112,7 @@ export function AiAgentSection(): React.JSX.Element {
     <section
       id="ai-tuning"
       aria-labelledby="ai-tuning-heading"
-      className="relative py-16 sm:py-24 scroll-mt-20 border-t border-white/[0.06]"
+      className="relative py-12 sm:py-16 scroll-mt-20 border-t border-white/[0.06]"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         {/* Header + Zero-Subscription BYOA Highlight Pill */}
@@ -120,10 +120,10 @@ export function AiAgentSection(): React.JSX.Element {
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="studio-readout inline-flex items-center gap-2 rounded-full border border-sky-400/40 bg-gradient-to-r from-sky-500/15 via-violet-500/15 to-emerald-500/15 px-3.5 py-1 text-xs font-bold text-sky-200 shadow-[0_0_24px_-6px_rgba(56,189,248,0.45)]">
               <span className="h-2 w-2 rounded-full led-cyan" aria-hidden="true" />
-              {t.aiTuning.zeroSubBadge}
+              {lang === 'zh' ? '本地人声分析' : 'Local voice analysis'}
             </span>
             <span className="studio-readout text-[11px] font-semibold uppercase tracking-[0.16em] text-violet-300/90">
-              {t.aiTuning.eyebrow}
+              VoxRack · AI
             </span>
           </div>
 
@@ -214,6 +214,15 @@ export function AiAgentSection(): React.JSX.Element {
               }`}
             />
 
+            {activeTab !== 'doubao' && (
+              <aside className="mb-5 space-y-2 text-sm text-slate-300">
+                <p>{lang === 'zh'
+                  ? '先打开 VoxRack。若系统找不到 voxrack-cli，请在命令中使用以下路径，或在 MCP 配置中填写实际的完整路径。'
+                  : 'Open VoxRack first. If voxrack-cli is not on PATH, use these paths in commands, or enter the full executable path in your MCP settings.'}</p>
+                <code className="block text-xs">macOS · /Applications/VoxRack.app/Contents/MacOS/voxrack-cli</code>
+                <code className="block text-xs">Windows · {lang === 'zh' ? '在解压目录中运行' : 'Run in the extracted folder'} .\voxrack-cli.exe</code>
+              </aside>
+            )}
             {activeTab === 'agent' && (
               <div>
                 <div className="max-w-3xl">

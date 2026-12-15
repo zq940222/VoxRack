@@ -1,3 +1,5 @@
+import { version as packageVersion } from '../../package.json';
+
 export const REPO_URL = 'https://github.com/zq940222/VoxRack';
 export const RELEASES_PAGE_URL = `${REPO_URL}/releases`;
 export const ACTIONS_PAGE_URL = `${REPO_URL}/actions/workflows/build.yml`;
@@ -14,15 +16,22 @@ export interface ReleaseDownloads {
   releasesPageUrl: string;
   actionsPageUrl: string;
   isDirectAsset: boolean;
+  macosBytes?: number;
+  windowsBytes?: number;
+  published?: string;
+  notesUrl?: string;
+  checksumUrl?: string;
 }
 
 interface GitHubReleaseAsset {
   name?: unknown;
+  size?: unknown;
   browser_download_url?: unknown;
 }
 
 interface GitHubLatestReleasePayload {
   tag_name?: unknown;
+  published_at?: unknown;
   assets?: unknown;
 }
 
@@ -45,6 +54,7 @@ export function detectVisitorOs(userAgent?: string, platform?: string): VisitorO
   }
 
   // Mobile/tablet OSes include "like Mac OS X" in WebKit UAs — exclude them first.
+  if (!hasExplicitArgs && /macintel/.test(combined) && navigator.maxTouchPoints > 1) return 'other';
   if (/\b(iphone|ipad|ipod|android|cros)\b/.test(combined)) {
     return 'other';
   }
@@ -60,31 +70,23 @@ export function detectVisitorOs(userAgent?: string, platform?: string): VisitorO
   return 'other';
 }
 
+const mac = 'VoxRack-macOS.dmg';
+const win = 'VoxRack-Windows-x64.zip';
+const sums = 'SHA256SUMS.txt';
+
 export function getDefaultDownloads(): ReleaseDownloads {
+  const latest = `${RELEASES_PAGE_URL}/latest`;
   return {
-    version: 'v0.1.1',
+    version: `v${packageVersion}`,
     repoUrl: REPO_URL,
-    macosUrl: RELEASES_PAGE_URL,
-    windowsUrl: RELEASES_PAGE_URL,
+    macosUrl: `${latest}/download/${mac}`,
+    windowsUrl: `${latest}/download/${win}`,
+    notesUrl: latest,
+    checksumUrl: `${latest}/download/${sums}`,
     releasesPageUrl: RELEASES_PAGE_URL,
     actionsPageUrl: ACTIONS_PAGE_URL,
-    isDirectAsset: false,
+    isDirectAsset: true,
   };
-}
-
-function isValidAsset(
-  candidate: unknown
-): candidate is { name: string; browser_download_url: string } {
-  if (typeof candidate !== 'object' || candidate === null) {
-    return false;
-  }
-  const asset = candidate as GitHubReleaseAsset;
-  return (
-    typeof asset.name === 'string' &&
-    asset.name.trim().length > 0 &&
-    typeof asset.browser_download_url === 'string' &&
-    asset.browser_download_url.startsWith('https://')
-  );
 }
 
 export async function fetchLatestReleaseDownloads(
@@ -124,31 +126,37 @@ export async function fetchLatestReleaseDownloads(
     }
 
     const payload = (await response.json()) as GitHubLatestReleasePayload;
-    const rawAssets = Array.isArray(payload?.assets) ? payload.assets : [];
-    const validAssets = rawAssets.filter(isValidAsset);
-
-    const macosAsset = validAssets.find((a) => a.name.toLowerCase().endsWith('.dmg'));
-    const windowsZipAsset = validAssets.find((a) => a.name.toLowerCase().endsWith('.zip'));
-    const windowsExeAsset = validAssets.find((a) => a.name.toLowerCase().endsWith('.exe'));
-    const windowsAsset = windowsZipAsset ?? windowsExeAsset;
-
-    if (!macosAsset && !windowsAsset) {
+    const version = payload?.tag_name;
+    if (
+      typeof version !== 'string' ||
+      !/^v?\d+\.\d+\.\d+$/.test(version) ||
+      !Array.isArray(payload.assets)
+    ) {
       return fallback;
     }
-
-    const version =
-      typeof payload?.tag_name === 'string' && payload.tag_name.trim().length > 0
-        ? payload.tag_name.trim()
-        : fallback.version;
-
+    const files = payload.assets as GitHubReleaseAsset[];
+    function asset(name: string) {
+      const url = `${RELEASES_PAGE_URL}/download/${version}/${name}`;
+      const file = files.find((item) => item?.name === name && item.browser_download_url === url);
+      if (!file) return undefined;
+      return { url, bytes: typeof file.size === 'number' && file.size > 0 ? file.size : undefined };
+    }
+    const dmg = asset(mac);
+    const zip = asset(win);
+    if (!dmg && !zip) return fallback;
     return {
+      ...fallback,
       version,
-      repoUrl: REPO_URL,
-      macosUrl: macosAsset ? macosAsset.browser_download_url : fallback.macosUrl,
-      windowsUrl: windowsAsset ? windowsAsset.browser_download_url : fallback.windowsUrl,
-      releasesPageUrl: RELEASES_PAGE_URL,
-      actionsPageUrl: ACTIONS_PAGE_URL,
-      isDirectAsset: true,
+      macosUrl: dmg?.url ?? RELEASES_PAGE_URL,
+      windowsUrl: zip?.url ?? RELEASES_PAGE_URL,
+      macosBytes: dmg?.bytes,
+      windowsBytes: zip?.bytes,
+      notesUrl: `${RELEASES_PAGE_URL}/tag/${version}`,
+      checksumUrl: asset(sums)?.url,
+      published:
+        typeof payload.published_at === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(payload.published_at)
+          ? payload.published_at.slice(0, 10)
+          : undefined,
     };
   } catch {
     return fallback;
