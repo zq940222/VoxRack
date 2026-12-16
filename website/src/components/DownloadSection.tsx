@@ -96,8 +96,13 @@ export function DownloadSection({ visitorOs, downloads: d }: DownloadSectionProp
       </div>
       <details className="mt-5 text-sm text-slate-300 leading-relaxed">
         <summary className="cursor-pointer py-2">
-          {zh ? '首次安装、签名提示与文件校验' : 'First launch, signing and integrity checks'}
+          {zh ? '安装、更新与文件校验' : 'Installation, updates and integrity checks'}
         </summary>
+        <p className="mt-3">
+          {zh
+            ? '从 v1.0.1 起，只有发现新版本时，顶栏才会显示「更新」。如需手动检查，请打开「设置 → 版本与更新 → 立即检查更新」。'
+            : 'Starting with v1.0.1, the Update button appears in the top bar only when a new version is available. You can check manually in Settings → Version & Updates.'}
+        </p>
         <p className="mt-3">
           {zh
             ? '当前安装包未使用商业开发者证书签名。请从项目发布页下载，核对文件摘要后再打开。若摘要不匹配，请停止安装。'
