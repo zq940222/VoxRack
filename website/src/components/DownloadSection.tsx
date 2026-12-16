@@ -24,8 +24,12 @@ export function DownloadSection({ visitorOs, downloads: d }: DownloadSectionProp
       )}
       <h2>{t.download.title}</h2>
       <p className="section-lead text-center">
-        {zh ? '安装包来自 GitHub Releases。预览展示的是开发中的界面，已发布版本的功能可能有所不同。'
-          : 'Downloads come from GitHub Releases. The previews show the development build and may differ from the published version.'}
+        {d.githubBackup
+          ? (zh ? '安装包由 Cloudflare 分发。如果下载缓慢，可使用同版本的 GitHub 备用链接。'
+                : 'Downloads are served by Cloudflare. GitHub links provide the same release.')
+          : zh ? '安装包来自 GitHub Releases。' : 'Downloads come from GitHub Releases.'}
+        {zh ? '预览展示的是开发中的界面，已发布版本的功能可能有所不同。'
+            : ' The previews show the development build and may differ from the published version.'}
       </p>
       <div className="grid md:grid-cols-2 gap-5 mt-7">
         {platforms.map((os) => {
@@ -61,6 +65,11 @@ export function DownloadSection({ visitorOs, downloads: d }: DownloadSectionProp
                 <Download size={16} />
                 {url === d.releasesPageUrl ? info.ctaFallback : info.ctaDirect}
               </a>
+              {d.githubBackup && (
+                <a className="block mt-3 text-center text-sm text-sky-300" href={d.githubBackup[os]}>
+                  {zh ? 'GitHub 备用下载' : 'Download from GitHub'}
+                </a>
+              )}
             </article>
           );
         })}

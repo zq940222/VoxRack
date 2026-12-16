@@ -21,6 +21,7 @@ export interface ReleaseDownloads {
   published?: string;
   notesUrl?: string;
   checksumUrl?: string;
+  githubBackup?: { macos: string; windows: string };
 }
 
 interface GitHubReleaseAsset {
@@ -99,6 +100,15 @@ export async function fetchLatestReleaseDownloads(
   }
 
   const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 4000;
+  if (import.meta.env.VITE_SITE_ORIGIN) {
+    const mirror = await readRelease(fetchImpl, safeTimeoutMs, true);
+    if (mirror.githubBackup) return mirror;
+  }
+  return readRelease(fetchImpl, safeTimeoutMs, false);
+}
+
+async function readRelease(fetchImpl: typeof fetch, safeTimeoutMs: number, mirror: boolean): Promise<ReleaseDownloads> {
+  const fallback = getDefaultDownloads();
   const controller = new AbortController();
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
 
@@ -111,10 +121,10 @@ export async function fetchLatestReleaseDownloads(
     });
 
     const response = await Promise.race([
-      fetchImpl(LATEST_RELEASE_API_URL, {
+      fetchImpl(mirror ? '/downloads/latest.json' : LATEST_RELEASE_API_URL, {
         method: 'GET',
         headers: {
-          Accept: 'application/vnd.github+json',
+          Accept: mirror ? 'application/json' : 'application/vnd.github+json',
         },
         signal: controller.signal,
       }),
@@ -144,15 +154,19 @@ export async function fetchLatestReleaseDownloads(
     const dmg = asset(mac);
     const zip = asset(win);
     if (!dmg && !zip) return fallback;
+    const checksum = asset(sums);
+    if (mirror && (!dmg || !zip || !checksum || !version.startsWith('v'))) return fallback;
+    const base = '/downloads/' + version + '/';
     return {
       ...fallback,
       version,
-      macosUrl: dmg?.url ?? RELEASES_PAGE_URL,
-      windowsUrl: zip?.url ?? RELEASES_PAGE_URL,
+      macosUrl: mirror ? base + mac : dmg?.url ?? RELEASES_PAGE_URL,
+      windowsUrl: mirror ? base + win : zip?.url ?? RELEASES_PAGE_URL,
+      githubBackup: mirror && dmg && zip ? { macos: dmg.url, windows: zip.url } : undefined,
       macosBytes: dmg?.bytes,
       windowsBytes: zip?.bytes,
       notesUrl: `${RELEASES_PAGE_URL}/tag/${version}`,
-      checksumUrl: asset(sums)?.url,
+      checksumUrl: mirror ? base + sums : checksum?.url,
       published:
         typeof payload.published_at === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(payload.published_at)
           ? payload.published_at.slice(0, 10)

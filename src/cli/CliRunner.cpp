@@ -1225,7 +1225,7 @@ int handleUpdate (const juce::StringArray& args,
                                     ? updateHooks->latestReleaseApiUrlOverride
                                     : juce::String (UpdateManager::kDefaultLatestReleaseApiUrl);
 
-    UpdateManager manager (transport, apiUrl);
+    auto manager = updateHooks ? UpdateManager (transport, apiUrl) : UpdateManager();
     std::atomic<bool> cancelFlag { false };
     const UpdateCheckResult checkRes = manager.checkForUpdatesSync (cancelFlag, platform);
 

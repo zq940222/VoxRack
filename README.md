@@ -6,14 +6,16 @@
   **跨平台实时人声机架调音台与多轨快捷录音工具**  
   *Cross-Platform Real-Time Vocal Rack, Live Mixer & Multi-Stem Quick Recorder*
 
-  [![Official Website](https://img.shields.io/badge/Website-zq940222.github.io%2FVoxRack-38BDF8?logo=googlechrome&logoColor=white)](https://zq940222.github.io/VoxRack/)
+  [![Official Website](https://img.shields.io/badge/Website-voxrack.pages.dev-38BDF8?logo=googlechrome&logoColor=white)](https://voxrack.pages.dev/)
   [![Build and Test](https://github.com/zq940222/VoxRack/actions/workflows/build.yml/badge.svg)](https://github.com/zq940222/VoxRack/actions/workflows/build.yml)
-  [![Deploy Website](https://github.com/zq940222/VoxRack/actions/workflows/deploy-website.yml/badge.svg)](https://github.com/zq940222/VoxRack/actions/workflows/deploy-website.yml)
+  [![Deploy Website](https://github.com/zq940222/VoxRack/actions/workflows/cloudflare.yml/badge.svg)](https://github.com/zq940222/VoxRack/actions/workflows/cloudflare.yml)
   [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
   [![Platform](https://img.shields.io/badge/Platform-macOS%2013%2B%20%7C%20Windows%2010%2F11-informational)](#)
   [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus)](#)
 
-  **官方网站 / Official Website：[https://zq940222.github.io/VoxRack/](https://zq940222.github.io/VoxRack/)**
+  **官方网站 / Official Website：[https://voxrack.pages.dev/](https://voxrack.pages.dev/)**
+
+  [备用官网 / GitHub Pages](https://zq940222.github.io/VoxRack/) · [发布说明 / Deployment](docs/cloudflare.md)
 </div>
 
 ---
@@ -433,7 +435,7 @@ voxrack-cli scene save "我的专属直播人声"
 ## 下载与构建 (Download & Build)
 
 ### 直接下载构建包
-- **官方网站与正式版发布**：访问 [**VoxRack 官方网站**](https://zq940222.github.io/VoxRack/) 或 [**GitHub Releases**](https://github.com/zq940222/VoxRack/releases) 下载最新正式版安装包（每次发版均附带 `SHA256SUMS.txt` 完整性校验清单，软件内置自动检测更新与一键安全升级）：
+- **官方网站与正式版发布**：访问 [**VoxRack 官方网站**](https://voxrack.pages.dev/) 或 [**GitHub Releases**](https://github.com/zq940222/VoxRack/releases) 下载最新正式版安装包（每次发版均附带 `SHA256SUMS.txt` 完整性校验清单，软件内置自动检测更新与一键安全升级）：
   - **macOS (13.0+ · Apple Silicon & Intel Universal)**：`VoxRack-macOS.dmg`
   - **Windows (10/11 x64)**：`VoxRack-Windows-x64.zip`
 - **开发分支最新构建 (CI Artifacts)**：每次提交均由 GitHub Actions 自动编译并运行全套单元测试，可在仓库 [**Actions**](https://github.com/zq940222/VoxRack/actions) 最新成功任务的 **Artifacts** 中下载 `VoxRack-macOS-dmg`（`.dmg` 安装镜像，内置 `VoxRack.app/Contents/MacOS/voxrack-cli`）与 `VoxRack-Windows-x64`（免安装 `.zip`，内置 `VoxRack.exe` 与 `voxrack-cli.exe`）。

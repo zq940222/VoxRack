@@ -1,16 +1,20 @@
 import type { Plugin } from 'vite';
 import { translations, type Lang } from './src/i18n/translations';
-import { siteUrl } from './src/utils/routes';
+import { siteUrl as githubUrl } from './src/utils/routes';
 
 // GitHub Pages serves directories verbatim, without a SPA rewrite rule.
 export function localizedPages(): Plugin {
+  const origin = process.env.VITE_SITE_ORIGIN;
+  if (origin && !/^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(origin))
+    throw new Error('Expected HTTPS site origin without a path or trailing slash');
+  const siteUrl = origin ? origin + '/' : githubUrl;
   return {
     name: 'voxrack-localized-pages',
     enforce: 'post',
     generateBundle(_, bundle) {
       const index = bundle['index.html'];
       if (index?.type !== 'asset') throw new Error('Missing homepage');
-      const html = String(index.source);
+      const html = String(index.source).replace(githubUrl + 'share.jpg', siteUrl + 'share.jpg');
       const urls: string[] = [];
       function page(lang: Lang, guide: boolean, root = false) {
         const suffix = guide ? 'guide/' : '';

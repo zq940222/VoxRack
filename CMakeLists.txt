@@ -102,6 +102,15 @@ add_library(VoxRackCore STATIC
     src/update/UpdateInstaller.cpp
 )
 
+set(VOXRACK_SITE_ORIGIN "https://voxrack.pages.dev" CACHE STRING "HTTPS origin serving VoxRack release mirrors")
+if(VOXRACK_SITE_ORIGIN)
+    if(NOT VOXRACK_SITE_ORIGIN MATCHES "^https://[a-z0-9-]+([.][a-z0-9-]+)+$")
+        message(FATAL_ERROR "VOXRACK_SITE_ORIGIN must be an HTTPS domain without a path or trailing slash")
+    endif()
+    set_source_files_properties(src/update/UpdateManager.cpp PROPERTIES
+        COMPILE_DEFINITIONS VOXRACK_SITE_ORIGIN="${VOXRACK_SITE_ORIGIN}")
+endif()
+
 if(MSVC)
     set_source_files_properties(src/audio/BackingTrackPlayer.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
 endif()

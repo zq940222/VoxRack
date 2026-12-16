@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { preview } from 'vite';
 
-const server = await preview({ base: '/VoxRack/', preview: { host: '127.0.0.1', port: 0 } });
+const origin = process.env.VITE_SITE_ORIGIN;
+const server = await preview({ base: origin ? '/' : '/VoxRack/', preview: { host: '127.0.0.1', port: 0 } });
 const browser = await chromium.launch({ channel: 'chrome' });
 const root = server.resolvedUrls.local[0];
 const issues = [];
@@ -26,7 +27,7 @@ try {
     if (path)
       assert.equal(
         await page.locator('link[rel=canonical]').getAttribute('href'),
-        'https://zq940222.github.io/VoxRack/' + path
+        (origin ? origin + '/' : 'https://zq940222.github.io/VoxRack/') + path
       );
     for (const width of [320, 390, 768, 1024, 1280, 1440]) {
       await page.setViewportSize({ width, height: 900 });
@@ -36,6 +37,14 @@ try {
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(root + 'zh/');
+  if (origin) {
+    const release = await (await page.request.get(root + 'downloads/latest.json')).json();
+    for (const [os, name] of [['macos','VoxRack-macOS.dmg'], ['windows','VoxRack-Windows-x64.zip']]) {
+      const href = '/downloads/' + release.tag_name + '/' + name;
+      await page.locator(`[data-testid="download-card-${os}-cta"][href="${href}"]`).waitFor();
+      assert.equal(await page.getByTestId('hero-cta-' + os).getAttribute('href'), href);
+    }
+  }
   const tabs = page.locator('.view-options [role=tab]');
   assert.equal(await tabs.count(), 7);
   for (const tab of await tabs.all()) {

@@ -83,8 +83,10 @@ public:
         "https://github.com/zq940222/VoxRack/releases";
     static constexpr int kMaxRedirects = 5;
 
-    explicit UpdateManager (std::shared_ptr<HttpTransport> transport = nullptr,
-                            juce::String latestReleaseApiUrl = kDefaultLatestReleaseApiUrl);
+    UpdateManager();
+    explicit UpdateManager (std::shared_ptr<HttpTransport> transport,
+                            juce::String latestReleaseApiUrl = kDefaultLatestReleaseApiUrl,
+                            juce::String mirrorOrigin = {});
 
     static UpdatePlatform currentPlatform() noexcept;
     static bool isTrustedGitHubHttpsUrl (const juce::String& url) noexcept;
@@ -122,6 +124,9 @@ private:
 
     std::shared_ptr<HttpTransport> transport_;
     juce::String latestReleaseApiUrl_;
+    juce::String mirrorOrigin_;
+    bool downloadOnce (const ReleaseAssetInfo&, const juce::String& url, const juce::File&,
+                       std::atomic<bool>&, const ProgressCallback&, juce::String&);
 };
 
 } // namespace voxrack

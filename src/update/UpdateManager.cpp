@@ -314,10 +314,20 @@ bool JuceWebHttpTransport::getSingleHop (const juce::String& url,
     return true;
 }
 
+#ifndef VOXRACK_SITE_ORIGIN
+ #define VOXRACK_SITE_ORIGIN ""
+#endif
+
+UpdateManager::UpdateManager()
+    : UpdateManager (nullptr, kDefaultLatestReleaseApiUrl, VOXRACK_SITE_ORIGIN)
+{
+}
+
 UpdateManager::UpdateManager (std::shared_ptr<HttpTransport> transport,
-                              juce::String latestReleaseApiUrl)
+                              juce::String latestReleaseApiUrl, juce::String mirrorOrigin)
     : transport_ (transport != nullptr ? std::move (transport) : std::make_shared<JuceWebHttpTransport>()),
-      latestReleaseApiUrl_ (std::move (latestReleaseApiUrl))
+      latestReleaseApiUrl_ (std::move (latestReleaseApiUrl)),
+      mirrorOrigin_ (std::move (mirrorOrigin))
 {
 }
 
@@ -724,6 +734,14 @@ UpdateCheckResult UpdateManager::checkForUpdatesSync (std::atomic<bool>& cancelF
 
     juce::String jsonText;
     juce::String error;
+    if (mirrorOrigin_.isNotEmpty() && fetchText (mirrorOrigin_ + "/downloads/latest.json", jsonText, error))
+    {
+        auto mirrored = parseGitHubReleaseJson (jsonText, currentVersion, platform);
+        if (mirrored.ok && mirrored.tagName.isNotEmpty()
+            && (! mirrored.updateAvailable || mirrored.hasVerifiedDigest))
+            return mirrored;
+    }
+
     if (! fetchText (latestReleaseApiUrl_, jsonText, error))
     {
         errorResult.error = error;
@@ -806,6 +824,32 @@ bool UpdateManager::downloadAndVerifyAssetSync (const ReleaseAssetInfo& asset,
         return false;
     }
 
+    // Preserve the original GitHub URL and digest for retries, even if a new
+    // UpdateManager instance handles the download after the update dialog opens.
+    const auto prefix = juce::String (kDefaultReleasesPageUrl) + "/download/";
+    if (hasDigest && mirrorOrigin_.isNotEmpty() && asset.downloadUrl.startsWith (prefix))
+    {
+        const auto path = asset.downloadUrl.substring (prefix.length());
+        const auto tag = path.upToFirstOccurrenceOf ("/", false, false);
+        if (tag.startsWithChar ('v') && tag.containsOnly ("v0123456789.")
+            && (asset.name == "VoxRack-macOS.dmg" || asset.name == "VoxRack-Windows-x64.zip")
+            && path == tag + "/" + asset.name)
+        {
+            if (downloadOnce (asset, mirrorOrigin_ + "/downloads/" + path, destinationFile, cancelFlag, onProgress, errorOut))
+                return true;
+            if (cancelFlag.load (std::memory_order_acquire))
+                return false;
+        }
+    }
+    return downloadOnce (asset, asset.downloadUrl, destinationFile, cancelFlag, onProgress, errorOut);
+}
+
+bool UpdateManager::downloadOnce (const ReleaseAssetInfo& asset, const juce::String& url,
+                                  const juce::File& destinationFile, std::atomic<bool>& cancelFlag,
+                                  const ProgressCallback& onProgress, juce::String& errorOut)
+{
+    errorOut.clear();
+    const bool hasDigest = isValidSha256Hex (asset.sha256Hex);
     const juce::File parentDir = destinationFile.getParentDirectory();
     if (parentDir != juce::File() && ! parentDir.exists() && ! parentDir.createDirectory())
     {
@@ -826,7 +870,7 @@ bool UpdateManager::downloadAndVerifyAssetSync (const ReleaseAssetInfo& asset,
     int statusCode = 0;
 
     const bool fetchOk = fetchWithVerifiedRedirects (
-        asset.downloadUrl,
+        url,
         cancelFlag,
         kMaxAssetBytes,
         statusCode,
@@ -947,7 +991,9 @@ bool UpdateManager::fetchWithVerifiedRedirects (const juce::String& initialUrl,
     outStatusCode = 0;
     errorOut.clear();
 
-    if (! isTrustedGitHubHttpsUrl (initialUrl))
+    const bool isMirror = mirrorOrigin_.startsWith ("https://")
+                       && initialUrl.startsWith (mirrorOrigin_ + "/downloads/");
+    if (! isMirror && ! isTrustedGitHubHttpsUrl (initialUrl))
     {
         errorOut = "Untrusted update URL: " + initialUrl;
         return false;

@@ -1,0 +1,11 @@
+/downloads/latest.json
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+
+/downloads/*/VoxRack-macOS.dmg
+  Content-Disposition: attachment; filename="VoxRack-macOS.dmg"
+  Content-Type: application/octet-stream
+
+/downloads/*/VoxRack-Windows-x64.zip
+  Content-Disposition: attachment; filename="VoxRack-Windows-x64.zip"
+  Content-Type: application/zip

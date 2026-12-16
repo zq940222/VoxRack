@@ -6,9 +6,11 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test": "vitest run",
+    "test": "vitest run && node --test scripts/check-mirror.mjs",
     "preview": "vite preview",
-    "test:browser": "node scripts/browser.mjs"
+    "test:browser": "node scripts/browser.mjs",
+    "prepare:pages": "bash scripts/prepare-pages.sh",
+    "deploy:pages": "wrangler pages deploy dist --project-name voxrack --branch main"
   },
   "dependencies": {
     "lucide-react": "^0.577.0",
@@ -29,6 +31,7 @@
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
     "vite": "^6.4.6",
-    "vitest": "^3.2.7"
+    "vitest": "^3.2.7",
+    "wrangler": "4.174.0"
   }
 }

@@ -518,6 +518,39 @@ private:
         const juce::String winSha = "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9";
         const juce::String sumsUrl = "https://github.com/zq940222/VoxRack/releases/download/v0.2.0/SHA256SUMS.txt";
 
+        beginTest ("Cloudflare manifest and verified package, with GitHub fallback");
+        {
+            auto transport = std::make_shared<MockHttpTransport>();
+            const juce::String origin = "https://mirror.example";
+            const auto manifest = origin + "/downloads/latest.json";
+            const auto mirror = origin + "/downloads/v0.2.0/VoxRack-macOS.dmg";
+            const juce::String github = "https://github.com/zq940222/VoxRack/releases/download/v0.2.0/VoxRack-macOS.dmg";
+            ScriptedHopResponse response;
+            response.chunks = { makeReleaseJsonWithDigests ("sha256:" + macSha, "sha256:" + winSha) };
+            transport->setResponse (manifest, response);
+            voxrack::UpdateManager manager (transport, voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, origin);
+            std::atomic<bool> cancel { false };
+            auto update = manager.checkForUpdatesSync (cancel, voxrack::UpdatePlatform::MacOS, "0.1.0");
+            expect (update.ok && update.hasVerifiedDigest);
+            expectEquals (transport->requestedUrls.size(), 1);
+            expectEquals (transport->requestedUrls[0], manifest);
+            update.asset.sizeBytes = 3;
+            ScriptedHopResponse package;
+            package.chunks = { "abc" };
+            transport->setResponse (mirror, package);
+            juce::TemporaryFile file;
+            juce::String error;
+            expect (manager.downloadAndVerifyAssetSync (update.asset, file.getFile(), cancel, {}, error), error);
+            expectEquals (file.getFile().loadFileAsString(), juce::String ("abc"));
+            expectEquals (transport->requestedUrls[transport->requestedUrls.size() - 1], mirror);
+            transport->setResponse (voxrack::UpdateManager::kDefaultLatestReleaseApiUrl, response);
+            expect (manager.checkForUpdatesSync (cancel, voxrack::UpdatePlatform::MacOS, "0.1.0").ok);
+            transport->setResponse (github, package);
+            expect (manager.downloadAndVerifyAssetSync (update.asset, file.getFile(), cancel, {}, error), error);
+            expectEquals (transport->requestedUrls[transport->requestedUrls.size() - 1], github);
+        }
+
+        beginTest ("GitHub release JSON digest fields");
         // Case A: assets[].digest present
         {
             auto transport = std::make_shared<MockHttpTransport>();

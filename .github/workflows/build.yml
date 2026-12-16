@@ -102,3 +102,11 @@ jobs:
           files: release-assets/*
           generate_release_notes: true
           fail_on_unmatched_files: true
+
+  cloudflare:
+    needs: release
+    if: github.repository == 'zq940222/VoxRack'
+    uses: ./.github/workflows/cloudflare.yml
+    secrets:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
