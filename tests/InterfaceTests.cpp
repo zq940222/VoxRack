@@ -7,7 +7,7 @@ struct InterfaceTests final : juce::UnitTest
     InterfaceTests() : UnitTest ("Workspace navigation") {}
     void runTest() override
     {
-        beginTest ("Home, safety and update controls stay reachable at every supported width");
+        beginTest ("Show the update control only for available upgrades at all supported widths");
         TopBarComponent bar;
         bar.setScenes (SceneManager::createFactoryPresets(), {}, {});
         auto* update = dynamic_cast<juce::TextButton*> (bar.findChildWithID ("update"));
@@ -18,7 +18,8 @@ struct InterfaceTests final : juce::UnitTest
         int clicks = 0;
         bar.onOpenUpdateClicked = [&] { ++clicks; };
         update->onClick();
-        expectEquals (clicks,1);
+        expectEquals (clicks,0);
+        expect (! update->isVisible());
         for (int width : {1024,1080,1139,1140,1210,1280,1440,1920})
         {
             bar.setSize (width, 640);
@@ -28,7 +29,9 @@ struct InterfaceTests final : juce::UnitTest
             {
                 bar.setAvailableUpdateVersion (version);
                 expect (bar.hasUpgrade() == version.isNotEmpty());
-                expect (update->isVisible() && update->getWidth() >= 72 && update->getHeight() >= 28);
+                expect (update->isVisible() == version.isNotEmpty());
+                expect (version.isEmpty() ? update->getBounds().isEmpty()
+                                          : update->getWidth() >= 72 && update->getHeight() >= 28);
                 expect (panic->isVisible() && ! panic->getBounds().isEmpty());
                 bool fits = true;
                 for (auto* child : bar.getChildren())
@@ -55,29 +58,23 @@ struct InterfaceTests final : juce::UnitTest
         expect (home->isVisible() && editor->isVisible());
         rail->onClick();
         expectEquals (bar.workspaceBounds().getX(), initial);
-        beginTest ("Update states respect show lock and return to the home workspace");
-        bar.setAvailableUpdateVersion ({});
-        int checks = 0;
-        bar.onOpenUpdateClicked = [&] { ++checks; };
-        update->onClick();
-        expectEquals (checks, 1);
-        bar.setUpdateStatus (TopBarComponent::checking);
-        update->onClick();
-        expectEquals (checks, 1);
-        expect (! update->isEnabled());
-        bar.setSafety (true, false);
-        bar.setUpdateStatus (TopBarComponent::upToDate);
-        expect (! update->isEnabled() && panic->isEnabled());
-        update->onClick();
-        expectEquals (checks, 1);
-        bar.setSafety (false, false);
-        expect (update->isEnabled());
-        bar.setUpdateStatus (TopBarComponent::retry);
-        expect (update->isEnabled() && ! bar.hasUpgrade());
-        update->onClick();
-        expectEquals (checks, 2);
+        beginTest ("Show lock disables upgrades and clearing an update reclaims its space");
         bar.setAvailableUpdateVersion ("v1.2.3");
         expect (update->getTooltip().contains ("v1.2.3"));
+        const int panicX = panic->getX();
+        bar.setSafety (true, false);
+        expect (! update->isEnabled() && panic->isEnabled());
+        update->onClick();
+        expectEquals (clicks, 0);
+        bar.setSafety (false, false);
+        update->onClick();
+        expectEquals (clicks, 1);
+        bar.setAvailableUpdateVersion ({});
+        expect (! update->isVisible() && ! bar.hasUpgrade());
+        expect (panic->getX() > panicX);
+        update->onClick();
+        expectEquals (clicks, 1);
+        beginTest ("Return to the home workspace");
         bar.setLiveState (TopBarComponent::studio, false, false);
         expect (! home->getToggleState());
         bar.onPanel = [&] (auto p) { bar.setLiveState (p, false, false); };

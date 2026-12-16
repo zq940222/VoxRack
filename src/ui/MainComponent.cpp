@@ -178,30 +178,8 @@ MainComponent::MainComponent()
     topBar_.onOpenAiTuningClicked = [this] { openAiTuningWindow(); };
     topBar_.onOpenUpdateClicked = [this]
     {
-        if (protectedShow()) return;
-        if (topBar_.hasUpgrade() && latestUpdateResult_.ok && latestUpdateResult_.updateAvailable)
-            return openUpdateDialog (latestUpdateResult_);
-        topBar_.setUpdateStatus (TopBarComponent::checking);
-        topBar_.setStatusMessage (u8 ("正在检查 VoxRack 更新…"));
-        startUpdateCheckAsync (true, [self = juce::Component::SafePointer<MainComponent> (this)] (const UpdateCheckResult& result)
-        {
-            if (! self) return;
-            if (! result.ok)
-            {
-                self->topBar_.setUpdateStatus (TopBarComponent::retry);
-                self->topBar_.setStatusMessage (u8 ("更新检查失败   ")+result.error,true);
-            }
-            else if (result.updateAvailable)
-            {
-                self->topBar_.setStatusMessage (u8 ("有新版本   ")+result.latestVersion);
-                if (! self->protectedShow()) self->openUpdateDialog (result);
-            }
-            else
-            {
-                self->topBar_.setUpdateStatus (TopBarComponent::upToDate);
-                self->topBar_.setStatusMessage (u8 ("已是最新版本   ")+result.currentVersion);
-            }
-        });
+        if (! protectedShow() && latestUpdateResult_.ok && latestUpdateResult_.updateAvailable)
+            openUpdateDialog (latestUpdateResult_);
     };
     topBar_.onOpenSettingsClicked = [this] { openSettingsWindow (0); };
 

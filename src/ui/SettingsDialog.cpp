@@ -467,7 +467,7 @@ public:
         };
         addAndMakeVisible (openReleasesButton_);
 
-        statusLabel_.setText (u8 ("点击“立即检查更新”从 GitHub Releases 获取最新版本信息。"),
+        statusLabel_.setText (u8 ("点击“立即检查更新”获取最新版本信息。"),
                               juce::dontSendNotification);
         statusLabel_.setFont (VoxRackLookAndFeel::makeFont (12.0f, false));
         statusLabel_.setColour (juce::Label::textColourId, theme::kTextSecondary);
@@ -476,7 +476,7 @@ public:
         addAndMakeVisible (statusLabel_);
 
         securityHintLabel_.setText (
-            u8 ("所有更新包均仅从官方 GitHub HTTPS 域名下载并校验 SHA-256 指纹；多轨录音期间将禁止自动替换重启。"),
+            u8 ("通过 HTTPS 从官方镜像或 GitHub 下载更新包并校验 SHA-256。多轨录音期间不会自动替换或重启。"),
             juce::dontSendNotification);
         securityHintLabel_.setFont (VoxRackLookAndFeel::makeFont (11.0f, false));
         securityHintLabel_.setColour (juce::Label::textColourId, theme::kTextMuted);
@@ -500,7 +500,7 @@ public:
         {
             latestResult_ = {};
             openUpdateButton_.setVisible (false);
-            statusLabel_.setText (u8 ("点击“立即检查更新”从 GitHub Releases 获取最新版本信息。"),
+            statusLabel_.setText (u8 ("点击“立即检查更新”获取最新版本信息。"),
                                   juce::dontSendNotification);
             statusLabel_.setColour (juce::Label::textColourId, theme::kTextSecondary);
             resized();
@@ -615,7 +615,7 @@ private:
         checkNowButton_.setEnabled (false);
         checkNowButton_.setButtonText (u8 ("正在检查..."));
         openUpdateButton_.setVisible (false);
-        statusLabel_.setText (u8 ("正在检查 GitHub Releases 最新版本..."), juce::dontSendNotification);
+        statusLabel_.setText (u8 ("正在检查最新版本..."), juce::dontSendNotification);
         statusLabel_.setColour (juce::Label::textColourId, theme::kAccentCyan);
         resized();
 

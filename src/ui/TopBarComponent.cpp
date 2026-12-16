@@ -163,31 +163,19 @@ void TopBarComponent::NavButton::paintButton (juce::Graphics& g, bool hover, boo
 void TopBarComponent::UpdatePillButton::paintButton (juce::Graphics& g, bool hover, bool down)
 {
     const auto r = getLocalBounds().toFloat().reduced (1.f);
-    const bool active = state == available && isEnabled();
+    const bool active = isEnabled();
     auto fill = active ? kAccentCyan : kPanelElevated;
     if (hover && isEnabled()) fill = fill.brighter (.12f);
     g.setColour (down ? fill.darker (.20f) : fill);
     g.fillRoundedRectangle (r,r.getHeight()*.5f);
     g.setColour (hasKeyboardFocus (true) ? kAccentCyan : active ? fill : kBorderLight);
     g.drawRoundedRectangle (r,r.getHeight()*.5f,1.f);
-    const auto c = active ? kControlBg : state == retry ? kWarningAmber : isEnabled() ? kTextPrimary : kTextMuted;
-    const auto x = state == idle || active ? 22.f : 17.f, y = r.getCentreY();
-    g.setColour (c);
+    const auto x = 22.f, y = r.getCentreY();
+    g.setColour (active ? kControlBg : kTextMuted);
     g.drawEllipse (x-7,y-7,14,14,1.45f);
     juce::Path p;
-    if (state == upToDate)
-    {
-        p.startNewSubPath (x-3,y); p.lineTo (x-1,y+2); p.lineTo (x+3,y-2);
-    }
-    else if (state == checking)
-    {
-        p.startNewSubPath (x,y-4); p.lineTo (x,y); p.lineTo (x+3,y+1);
-    }
-    else
-    {
-        p.startNewSubPath (x,y+3.5f); p.lineTo (x,y-3.2f);
-        p.startNewSubPath (x-3,y-.4f); p.lineTo (x,y-3.4f); p.lineTo (x+3,y-.4f);
-    }
+    p.startNewSubPath (x,y+3.5f); p.lineTo (x,y-3.2f);
+    p.startNewSubPath (x-3,y-.4f); p.lineTo (x,y-3.4f); p.lineTo (x+3,y-.4f);
     g.strokePath (p,juce::PathStrokeType (1.5f,juce::PathStrokeType::curved,juce::PathStrokeType::rounded));
     g.setFont (VoxRackLookAndFeel::makeFont (15.5f,true));
     g.drawFittedText (getButtonText(),getLocalBounds().withTrimmedLeft (static_cast<int> (x)+10).withTrimmedRight (9),
@@ -304,14 +292,14 @@ TopBarComponent::TopBarComponent()
     };
     addAndMakeVisible (openDirButton_);
 
-    setUpdateStatus (idle);
+    updatePillButton_.setButtonText (u8 ("更新"));
     updatePillButton_.setMouseCursor (juce::MouseCursor::PointingHandCursor);
     updatePillButton_.onClick = [this]
     {
-        if (updatePillButton_.isEnabled() && onOpenUpdateClicked)
+        if (hasUpgrade() && updatePillButton_.isEnabled() && onOpenUpdateClicked)
             onOpenUpdateClicked();
     };
-    addAndMakeVisible (updatePillButton_);
+    addChildComponent (updatePillButton_);
 
     aiTuningButton_.setMouseCursor (juce::MouseCursor::PointingHandCursor);
     aiTuningButton_.onClick = [this]
@@ -361,8 +349,7 @@ void TopBarComponent::setSafety (bool locked, bool silent)
     liveButton_.setButtonText (locked ? u8 ("演出锁定") : u8 ("现场控制"));
     settingsButton_.setEnabled (! locked);
     aiTuningButton_.setEnabled (! locked);
-    locked_ = locked;
-    updatePillButton_.setEnabled (! locked && updatePillButton_.state != checking);
+    updatePillButton_.setEnabled (! locked);
 }
 
 void TopBarComponent::setLiveState (Panel panel, bool preview, bool fast)
@@ -502,28 +489,17 @@ void TopBarComponent::setStatusMessage (const juce::String& message, bool isErro
                             isError ? theme::kRecordCrimson : theme::kTextSecondary);
 }
 
-void TopBarComponent::setUpdateStatus (UpdateStatus state)
-{
-    const char* labels[] { "更新", "检查中", "更新", "已是最新", "重试" };
-    const char* hints[] { "检查 VoxRack 更新", "正在检查更新", "查看新版本", "当前已是最新版本，点击重新检查", "上次检查失败，点击重试" };
-    auto& b = updatePillButton_;
-    b.state = state;
-    b.setButtonText (u8 (labels[state]));
-    b.setTooltip (u8 (hints[state]));
-    b.setTitle (u8 (hints[state]));
-    b.setEnabled (! locked_ && state != checking);
-    b.repaint();
-}
 void TopBarComponent::setAvailableUpdateVersion (const juce::String& version)
 {
     auto v = version.trim();
     if (v.startsWithIgnoreCase ("v")) v = v.substring (1).trim();
-    setUpdateStatus (v.isEmpty() ? idle : available);
-    if (v.isNotEmpty())
+    const auto hint = v.isEmpty() ? juce::String() : u8 ("查看更新   VoxRack v") + v;
+    updatePillButton_.setTooltip (hint);
+    updatePillButton_.setTitle (hint);
+    if (hasUpgrade() != v.isNotEmpty())
     {
-        const auto hint = u8 ("查看更新   VoxRack v")+v;
-        updatePillButton_.setTooltip (hint);
-        updatePillButton_.setTitle (hint);
+        updatePillButton_.setVisible (v.isNotEmpty());
+        resized();
     }
 }
 
@@ -655,7 +631,8 @@ void TopBarComponent::resized()
     top.removeFromLeft (4);
     saveSceneButton_.setBounds (top.removeFromLeft (32));
     auto put = [&] (juce::Component& c, int width) { c.setBounds (top.removeFromRight (width)); top.removeFromRight (compact ? 5 : 8); };
-    put (updatePillButton_,90);
+    if (hasUpgrade()) put (updatePillButton_,90);
+    else updatePillButton_.setBounds ({});
     put (settingsButton_,32);
     put (guideButton_,32);
     put (panicButton_,compact ? 77 : 92);

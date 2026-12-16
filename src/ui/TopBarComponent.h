@@ -51,9 +51,7 @@ public:
     RecordStemSelection getStemSelection() const noexcept;
 
     void setStatusMessage (const juce::String& message, bool isError = false);
-    enum UpdateStatus { idle, checking, available, upToDate, retry };
-    void setUpdateStatus (UpdateStatus);
-    bool hasUpgrade() const { return updatePillButton_.state == available; }
+    bool hasUpgrade() const { return updatePillButton_.isVisible(); }
     void setAvailableUpdateVersion (const juce::String& latestVersion);
 
     void paint (juce::Graphics& g) override;
@@ -93,7 +91,6 @@ private:
     };
     struct UpdatePillButton final : juce::TextButton
     {
-        UpdateStatus state = idle;
         void paintButton (juce::Graphics&, bool, bool) override;
     };
 
@@ -123,7 +120,6 @@ private:
     NavButton openDirButton_ { 21, "打开录音目录" }, aiTuningButton_ { 22, "AI 调音" }, settingsButton_ { 20, "设置" };
     UpdatePillButton updatePillButton_;
     juce::TextButton monitorToggleButton_;
-    bool locked_ = false;
     bool captureActive_ = false, returnActive_ = false;
     bool isRecording_ = false;
     bool monitorEnabled_ = true;
