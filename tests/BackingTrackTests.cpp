@@ -273,6 +273,7 @@ private:
         expectWithinAbsoluteError (peaks.at (120), 0.30f, 0.01f);
 
         beginTest ("Song list round-trips order, scenes, markers, loop, gain and lyrics settings");
+        juce::TemporaryFile lyricFile (".lrc"), missingTrack (".wav");
         Setlist set;
         Song song;
         song.path = track.getFile().getFullPathName();
@@ -282,10 +283,10 @@ private:
         song.gainDb = -5;
         song.reverbDb = -14;
         song.lyricOffset = 0.3;
-        song.lyricPath = "/tmp/test.lrc";
+        song.lyricPath = lyricFile.getFile().getFullPathName();
         song.after = Song::advance;
         set.songs.push_back (song);
-        song.path = "/missing.wav";
+        song.path = missingTrack.getFile().getFullPathName();
         set.songs.push_back (song);
         set.current = 0;
         set.move (0, 1);
@@ -295,11 +296,15 @@ private:
         Setlist restored;
         expect (restored.load (list.getFile()));
         expectEquals (restored.current, 1);
+        expectEquals (static_cast<int> (restored.songs.size()), 2);
+        if (restored.songs.size() != 2) return;
+        expectEquals (restored.songs.front().path, missingTrack.getFile().getFullPathName());
         const auto& loaded = restored.songs.at (1);
+        expectEquals (loaded.path, track.getFile().getFullPathName());
         expect (loaded.scene == "factory-live-chat" && loaded.options.semitones == -3 && loaded.options.ab);
         expect (juce::approximatelyEqual (loaded.options.a, 0.2) && juce::approximatelyEqual (loaded.options.b, 0.6) && juce::approximatelyEqual (loaded.options.speed, 0.9));
         expect (juce::approximatelyEqual (loaded.gainDb, -5.0) && juce::approximatelyEqual (loaded.reverbDb, -14.0) && loaded.after == Song::advance);
-        expect (juce::approximatelyEqual (loaded.lyricOffset, 0.3) && loaded.lyricPath == "/tmp/test.lrc");
+        expect (juce::approximatelyEqual (loaded.lyricOffset, 0.3) && loaded.lyricPath == lyricFile.getFile().getFullPathName());
         expect (loaded.markers.size() == 2 && loaded.markers.back().text == "chorus");
         expect (list.getFile().replaceWithText ("{}"));
         expect (! restored.load (list.getFile()) && restored.songs.size() == 2);
