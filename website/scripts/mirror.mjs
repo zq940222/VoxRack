@@ -51,6 +51,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const bucket = config.r2_buckets[0].bucket_name;
   publish(dir, mode === '--pages'
     ? (key, path) => copyToPages('dist', key, path)
-    : (key, path) => execFileSync('node_modules/.bin/wrangler',
-    ['r2', 'object', 'put', bucket + '/' + key, '--file', path, mode], { stdio: 'inherit' }));
+    : (key, path) => execFileSync('npm',
+        ['run', 'wrangler', '--', 'r2', 'object', 'put', bucket + '/' + key, '--file', path, mode],
+        { stdio: 'inherit' }));
 }

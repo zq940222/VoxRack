@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "test:browser": "node scripts/browser.mjs",
     "prepare:pages": "bash scripts/prepare-pages.sh",
-    "deploy:pages": "wrangler pages deploy dist --project-name voxrack --branch main"
+    "deploy:pages": "npm run wrangler -- pages deploy dist --project-name voxrack --branch main",
+    "wrangler": "npx --yes wrangler@4.174.0"
   },
   "dependencies": {
     "lucide-react": "^0.577.0",
@@ -31,7 +32,6 @@
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
     "vite": "^6.4.6",
-    "vitest": "^3.2.7",
-    "wrangler": "4.174.0"
+    "vitest": "^3.2.7"
   }
 }

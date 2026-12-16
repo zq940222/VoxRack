@@ -17,7 +17,7 @@
 
 ## 从本机部署
 
-需要 Node.js 22.12 以上、Chrome、已登录的 GitHub CLI 和 Wrangler。以下命令在仓库根目录执行。最后一步发布到正式站。
+需要 Node.js 22.19 以上、Chrome、已登录的 GitHub CLI 和 Wrangler。以下命令在仓库根目录执行。最后一步发布到正式站。
 
 ```sh
 cd website
@@ -33,4 +33,4 @@ npm run deploy:pages
 
 [Pages 单文件上限为 25 MiB](https://developers.cloudflare.com/pages/platform/limits/)。超过上限时构建会停止。当前线上无需 R2。若要切换，先在控制台启用 R2，创建私有桶 `voxrack-releases`，为上传步骤配置 R2 写权限，并同步调整自动部署流程，防止下次覆盖。
 
-在 website 目录中使用 prepare-pages.sh 获取的同一份 release.json、两个安装包和校验文件。将脚本中 `--pages` 改为 `--remote` 会先上传三个对象再更新清单。用 `--local` 可在本机模拟。使用 `r2/wrangler.json` 和 r2/functions 下的下载处理器，从 r2 目录运行 `../node_modules/.bin/wrangler pages dev ../dist` 验证下载，再用 `../node_modules/.bin/wrangler pages deploy ../dist --branch main` 部署。此模式的浏览器测试也需连接该 Pages 服务，Vite 预览无法访问私有桶。下载路径保持不变。
+在 website 目录中使用 prepare-pages.sh 获取的同一份 release.json、两个安装包和校验文件。将脚本中 `--pages` 改为 `--remote` 会先上传三个对象再更新清单。用 `--local` 可在本机模拟。使用 `r2/wrangler.json` 和 r2/functions 下的下载处理器，从 r2 目录运行 `npx --yes wrangler@4.174.0 pages dev ../dist` 验证下载，再用 `npx --yes wrangler@4.174.0 pages deploy ../dist --branch main` 部署。此模式的浏览器测试也需连接该 Pages 服务，Vite 预览无法访问私有桶。下载路径保持不变。
