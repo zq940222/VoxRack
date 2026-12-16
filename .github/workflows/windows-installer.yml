@@ -1,0 +1,57 @@
+name: Package Windows installer
+
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable release to package without rebuilding its binaries
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download portable build
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/download-artifact@v4
+        with:
+          name: VoxRack-Windows-x64
+          path: dist
+      - name: Verify published ZIP for manual packaging
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        shell: pwsh
+        run: |
+          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') { throw 'Expected a stable version tag' }
+          gh release download $env:TAG -D dist -p VoxRack-Windows-x64.zip -p SHA256SUMS.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
+          $hash = (Get-FileHash dist/VoxRack-Windows-x64.zip).Hash
+          if ((Get-Content dist/SHA256SUMS.txt) -notcontains "$hash  VoxRack-Windows-x64.zip") {
+            throw 'ZIP checksum mismatch'
+          }
+      - name: Compile per-user installer
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+        run: ./packaging/windows/build-installer.ps1
+      - name: Test English install, Chinese reinstall, shortcuts and uninstall
+        shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./packaging/windows/test-installer.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoxRack-Windows-Setup
+          path: dist/VoxRack-Setup.exe
+          if-no-files-found: error
