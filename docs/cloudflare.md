@@ -11,7 +11,7 @@
 
 修改 main 分支的 website 目录或 Cloudflare 工作流，以及推送 v 开头的标签并完成 GitHub Release 发布后，均会触发 Cloudflare 部署。也可在 [Deploy Cloudflare Pages](https://github.com/zq940222/VoxRack/actions/workflows/cloudflare.yml) 选择 main 手动运行。每次均从 main 构建官网，并以 GitHub 的 latest 正式版为准。手动更改 GitHub 最新版后请重新运行工作流。
 
-Windows 构建生成 `VoxRack-Windows-x64.zip`。安装器工作流从同一份 ZIP 生成 `VoxRack-Setup.exe`，依次测试英文安装、中文覆盖安装、快捷方式和卸载。打标签前确认标签与应用版本一致，例如 `v1.0.0` 对应 `1.0.0`。如需为旧版补包，可手动运行 [Package Windows installer](https://github.com/zq940222/VoxRack/actions/workflows/windows-installer.yml)，输入正式版标签。默认只生成构建产物。选择 main 并勾选 `publish` 时，工作流会核对旧版 DMG 和 ZIP 的摘要，补发 EXE 并更新校验清单，已有 EXE 时停止。补发后需重新触发官网部署。
+Windows 构建生成 `VoxRack-Windows-x64.zip`。安装器工作流从同一份 ZIP 生成 `VoxRack-Setup.exe`，依次测试英文安装、中文覆盖安装、快捷方式和卸载。打标签前确认标签与应用版本一致，例如 `v1.0.0` 对应 `1.0.0`。如需为旧版补包，可手动运行 [Package Windows installer from a release](https://github.com/zq940222/VoxRack/actions/workflows/windows-backfill.yml)，输入正式版标签。默认只生成构建产物。选择 main 并勾选 `publish` 时，工作流会核对旧版 DMG 和 ZIP 的摘要，补发 EXE 并更新校验清单，已有 EXE 时停止。补发后需重新触发官网部署。
 
 脚本校验 Windows EXE、便携 ZIP、macOS DMG 和 SHA256SUMS.txt 后，生成 /downloads/latest.json。浏览器测试通过后整体部署。失败时保留上一次部署，在 Actions 查看失败步骤后重试。可在 Cloudflare Pages 的 Deployments 中回滚官网和下载。回滚前请核对目标部署包含的版本。
 
