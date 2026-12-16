@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import config from '../r2/wrangler.json' with { type: 'json' };
 
-const files = ['VoxRack-macOS.dmg', 'VoxRack-Windows-x64.zip', 'SHA256SUMS.txt'];
+const files = ['VoxRack-macOS.dmg', 'VoxRack-Windows-x64.zip', 'VoxRack-Setup.exe', 'SHA256SUMS.txt'];
 
 export function publish(dir, upload) {
   const read = name => readFileSync(join(dir, name));
@@ -31,7 +31,7 @@ export function publish(dir, upload) {
   const latest = join(dir, 'latest.json');
   writeFileSync(latest, JSON.stringify(manifest));
   for (const file of files) upload(tag + '/' + file, join(dir, file));
-  // Keep the previous version live until all three uploads succeed.
+  // Keep the previous version live until all uploads succeed.
   upload('latest.json', latest);
   return manifest;
 }

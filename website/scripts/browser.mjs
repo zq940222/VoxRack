@@ -39,12 +39,26 @@ try {
   await page.goto(root + 'zh/');
   if (origin) {
     const release = await (await page.request.get(root + 'downloads/latest.json')).json();
-    for (const [os, name] of [['macos','VoxRack-macOS.dmg'], ['windows','VoxRack-Windows-x64.zip']]) {
+    await page.locator('[data-testid="windows-portable"][href="/downloads/' + release.tag_name + '/VoxRack-Windows-x64.zip"]').waitFor();
+    for (const [os, name] of [['macos','VoxRack-macOS.dmg'], ['windows','VoxRack-Setup.exe']]) {
       const href = '/downloads/' + release.tag_name + '/' + name;
       await page.locator(`[data-testid="download-card-${os}-cta"][href="${href}"]`).waitFor();
       assert.equal(await page.getByTestId('hero-cta-' + os).getAttribute('href'), href);
     }
   }
+  const windows = await browser.newPage({
+    locale: 'zh-CN',
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+  });
+  await windows.route('https://api.github.com/**', route => route.abort());
+  await windows.goto(root + 'zh/');
+  const windowsCta = windows.getByTestId('hero-cta-windows');
+  await windowsCta.waitFor({ timeout: 5000 });
+  assert.equal(await windowsCta.getAttribute('data-primary'), 'true');
+  assert.match(await windowsCta.innerText(), /\.exe/i);
+  assert.match(await windowsCta.getAttribute('href'), /\/VoxRack-Setup\.exe$/);
+  assert.match(await windows.getByTestId('windows-portable').getAttribute('href'), /\/VoxRack-Windows-x64\.zip$/);
+  await windows.close();
   const tabs = page.locator('.view-options [role=tab]');
   assert.equal(await tabs.count(), 7);
   for (const tab of await tabs.all()) {

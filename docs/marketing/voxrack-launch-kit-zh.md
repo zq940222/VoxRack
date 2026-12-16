@@ -108,7 +108,7 @@
 - 直播 & 录音全覆盖：监听/推流双母线防回声路由、采样级延迟对齐三轨 WAV 录音、内置自动检查更新
 
 📥 免费下载地址：
-- 官方网站：https://zq940222.github.io/VoxRack/
+- 官方网站：https://voxrack.qzai.org/
 - GitHub 开源仓库 & Release：https://github.com/zq940222/VoxRack
 - 国内网盘分流（打不开 GitHub 用这个）：见置顶评论
 
@@ -123,7 +123,7 @@
 
 ⚠️ 首次打开遇到系统安全弹窗怎么办？（纯免费开源软件未购买付费签名证书，非病毒，GitHub 全源码公开）：
 - macOS：把 VoxRack.app 拖进应用程序后，去「系统设置 → 隐私与安全性」点「仍要打开」（或在终端运行 xattr -cr /Applications/VoxRack.app）
-- Windows：解压到非 C 盘保护目录（如 D:\VoxRack\），双击弹窗点「更多信息 → 仍要运行」
+- Windows：下载 VoxRack-Setup.exe，核对 SHA256 后双击，按向导完成安装。
 
 🎙️ 欢迎留言你的麦克风型号 + 想要的人声风格，我会挑呼声最高的做成下版官方预设，软件里点「设置 → 版本与更新」就能直接一键升级！
 ```
@@ -134,7 +134,7 @@
 
 ```text
 感谢下载 VoxRack（免费开源跨平台实时人声调音台）！
-官方主页：https://zq940222.github.io/VoxRack/
+官方主页：https://voxrack.qzai.org/
 开源代码：https://github.com/zq940222/VoxRack
 
 【一、为什么首次打开会有系统提示？】
@@ -146,9 +146,9 @@ VoxRack 完全免费开源（无广告、无联网登录、无录音上传），
   3. 如果仍提示“已损坏”，打开「终端」复制粘贴运行这一行回车即可：
      xattr -cr /Applications/VoxRack.app
 
-▶ Windows 用户（下载 VoxRack-Windows-x64.zip）：
-  1. 请先完整解压到普通文件夹（推荐 D:\VoxRack\，不要直接在压缩包里双击，也尽量不要放在 C:\Program Files 以方便软件内置自动更新）；
-  2. 双击 VoxRack.exe，出现蓝色“Windows 已保护你的电脑”窗口时，点左上角「更多信息」→ 点底部「仍要运行」。
+▶ Windows 用户
+  1. 推荐下载 VoxRack-Setup.exe，核对同版本 SHA256SUMS.txt 后双击安装。安装后从开始菜单打开 VoxRack。
+  2. 如果选择 ZIP 免安装版，请完整解压到自己的文件夹，再双击 VoxRack.exe。
 
 【二、小白 1 分钟上手豆包 AI 调音】
   1. 打开 VoxRack → 点击右上角「⚙ 设置」选好你的麦克风和耳机；

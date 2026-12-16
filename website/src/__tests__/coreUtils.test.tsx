@@ -240,7 +240,8 @@ describe('Visitor OS Detection & Progressive Release Resolver (platform.ts)', ()
     expect(expectedFallback).toMatchObject({
       version: `v${packageVersion}`,
       macosUrl: 'https://github.com/zq940222/VoxRack/releases/latest/download/VoxRack-macOS.dmg',
-      windowsUrl: 'https://github.com/zq940222/VoxRack/releases/latest/download/VoxRack-Windows-x64.zip',
+      windowsUrl: 'https://github.com/zq940222/VoxRack/releases/latest/download/VoxRack-Setup.exe',
+      windowsPortableUrl: 'https://github.com/zq940222/VoxRack/releases/latest/download/VoxRack-Windows-x64.zip',
       releasesPageUrl: 'https://github.com/zq940222/VoxRack/releases',
       actionsPageUrl: 'https://github.com/zq940222/VoxRack/actions/workflows/build.yml',
       isDirectAsset: true,

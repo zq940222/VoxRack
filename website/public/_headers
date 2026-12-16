@@ -9,3 +9,8 @@
 /downloads/*/VoxRack-Windows-x64.zip
   Content-Disposition: attachment; filename="VoxRack-Windows-x64.zip"
   Content-Type: application/zip
+
+/downloads/*/VoxRack-Setup.exe
+  Content-Disposition: attachment; filename="VoxRack-Setup.exe"
+  Content-Type: application/octet-stream
+  X-Content-Type-Options: nosniff

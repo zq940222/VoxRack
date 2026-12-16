@@ -21,7 +21,7 @@ retry fetch_release
 tag=$(node -p 'require(process.argv[1]).tag_name' "$release_dir/release.json")
 [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
 retry gh release download "$tag" --clobber -R zq940222/VoxRack -D "$release_dir" \
-  -p VoxRack-macOS.dmg -p VoxRack-Windows-x64.zip -p SHA256SUMS.txt
+  -p VoxRack-macOS.dmg -p VoxRack-Windows-x64.zip -p VoxRack-Setup.exe -p SHA256SUMS.txt
 npm run build
 node scripts/mirror.mjs "$release_dir" --pages
 npm run test:browser

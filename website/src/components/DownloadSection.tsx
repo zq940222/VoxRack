@@ -15,6 +15,7 @@ type BuildTab = 'macos' | 'windows';
 export function DownloadSection({ visitorOs, downloads: d }: DownloadSectionProps) {
   const { lang, t } = useI18n();
   const zh = lang === 'zh';
+  const hasSetup = d.windowsUrl.endsWith('.exe');
   const platforms: BuildTab[] =
     visitorOs === 'windows' ? ['windows', 'macos'] : ['macos', 'windows'];
   return (
@@ -35,6 +36,7 @@ export function DownloadSection({ visitorOs, downloads: d }: DownloadSectionProp
         {platforms.map((os) => {
           const mac = os === 'macos';
           const info = t.download[os];
+          const legacyZip = !mac && !hasSetup;
           const bytes = mac ? d.macosBytes : d.windowsBytes;
           const url = mac ? d.macosUrl : d.windowsUrl;
           return (
@@ -55,7 +57,7 @@ export function DownloadSection({ visitorOs, downloads: d }: DownloadSectionProp
               </div>
               <p className="mt-3 text-slate-300 text-sm">{info.requirements}</p>
               <p className="my-3 text-xs text-slate-400">
-                {info.packageFormat} {bytes ? `· ${(bytes / 1048576).toFixed(1)} MiB` : ''}
+                {legacyZip ? (zh ? 'ZIP 免安装版' : 'Portable ZIP') : info.packageFormat} {bytes ? `· ${(bytes / 1048576).toFixed(1)} MiB` : ''}
               </p>
               <a
                 href={url}
@@ -63,12 +65,25 @@ export function DownloadSection({ visitorOs, downloads: d }: DownloadSectionProp
                 data-testid={`download-card-${os}-cta`}
               >
                 <Download size={16} />
-                {url === d.releasesPageUrl ? info.ctaFallback : info.ctaDirect}
+                {url === d.releasesPageUrl ? info.ctaFallback :
+                  legacyZip ? (zh ? '下载 ZIP 免安装版' : 'Download portable ZIP') : info.ctaDirect}
               </a>
               {d.githubBackup && (
                 <a className="block mt-3 text-center text-sm text-sky-300" href={d.githubBackup[os]}>
                   {zh ? 'GitHub 备用下载' : 'Download from GitHub'}
                 </a>
+              )}
+              {!mac && d.windowsPortableUrl && (
+                <div className="mt-4 flex flex-wrap justify-center gap-x-4 gap-y-2 border-t border-white/10 pt-3 text-sm">
+                  <a href={d.windowsPortableUrl} data-testid="windows-portable" className="text-sky-300">
+                    {zh ? '下载 ZIP 免安装版' : 'Download portable ZIP'}
+                  </a>
+                  {d.githubBackup?.portable && (
+                    <a className="text-slate-300" href={d.githubBackup.portable}>
+                      {zh ? 'GitHub 备用 ZIP' : 'ZIP on GitHub'}
+                    </a>
+                  )}
+                </div>
               )}
             </article>
           );
@@ -100,15 +115,24 @@ export function DownloadSection({ visitorOs, downloads: d }: DownloadSectionProp
               <pre className="overflow-auto bg-black/40 text-xs p-3 mb-2">
                 {os === 'macos'
                   ? 'shasum -a 256 VoxRack-macOS.dmg'
-                  : 'Get-FileHash .\\VoxRack-Windows-x64.zip -Algorithm SHA256'}
+                  : hasSetup
+                    ? 'Get-FileHash .\\VoxRack-Setup.exe -Algorithm SHA256'
+                    : 'Get-FileHash .\\VoxRack-Windows-x64.zip -Algorithm SHA256'}
               </pre>
               {os === 'macos'
                 ? zh
                   ? '打开 DMG，将 VoxRack 拖入「应用程序」。'
                   : 'Open the DMG and drag VoxRack to Applications.'
-                : zh
-                  ? '完整解压 ZIP，双击 VoxRack.exe。'
-                  : 'Extract the ZIP fully and launch VoxRack.exe.'}
+                : <>
+                    {hasSetup && <p>{zh ? '双击 VoxRack-Setup.exe，按提示安装。可在开始菜单中打开 VoxRack。'
+                      : 'Run VoxRack-Setup.exe and follow the prompts. Open VoxRack from the Start menu.'}</p>}
+                    {d.windowsPortableUrl && <pre className="overflow-auto bg-black/40 text-xs p-3 my-2">
+                      {'Get-FileHash .\\VoxRack-Windows-x64.zip -Algorithm SHA256'}
+                    </pre>}
+                    {(!hasSetup || d.windowsPortableUrl) && (zh
+                      ? '免安装版请完整解压 ZIP，双击 VoxRack.exe。'
+                      : 'For the portable version, extract the ZIP fully and launch VoxRack.exe.')}
+                  </>}
             </div>
           ))}
         </div>

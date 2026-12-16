@@ -437,13 +437,15 @@ voxrack-cli scene save "我的专属直播人声"
 ### 直接下载构建包
 - **官方网站与正式版发布**：访问 [**VoxRack 官方网站**](https://voxrack.qzai.org/) 或 [**GitHub Releases**](https://github.com/zq940222/VoxRack/releases) 下载最新正式版安装包（每次发版均附带 `SHA256SUMS.txt` 完整性校验清单，软件内置自动检测更新与一键安全升级）：
   - **macOS (13.0+ · Apple Silicon & Intel Universal)**：`VoxRack-macOS.dmg`
-  - **Windows (10/11 x64)**：`VoxRack-Windows-x64.zip`
-- **开发分支最新构建 (CI Artifacts)**：每次提交均由 GitHub Actions 自动编译并运行全套单元测试，可在仓库 [**Actions**](https://github.com/zq940222/VoxRack/actions) 最新成功任务的 **Artifacts** 中下载 `VoxRack-macOS-dmg`（`.dmg` 安装镜像，内置 `VoxRack.app/Contents/MacOS/voxrack-cli`）与 `VoxRack-Windows-x64`（免安装 `.zip`，内置 `VoxRack.exe` 与 `voxrack-cli.exe`）。
+  - **Windows (10/11 x64)** 推荐下载 `VoxRack-Setup.exe`，也可选择 `VoxRack-Windows-x64.zip` 免安装版。
+- **开发分支最新构建 (CI Artifacts)**：每次提交均由 GitHub Actions 自动编译并运行全套单元测试，可在仓库 [**Actions**](https://github.com/zq940222/VoxRack/actions) 最新成功任务的 **Artifacts** 中下载 `VoxRack-macOS-dmg`（`.dmg` 安装镜像，内置 `VoxRack.app/Contents/MacOS/voxrack-cli`）、`VoxRack-Windows-Setup`（安装程序）与 `VoxRack-Windows-x64`（免安装 `.zip`，内置 `VoxRack.exe` 与 `voxrack-cli.exe`）。
 
-### 首次打开提示“无法验证开发者 / 已保护你的电脑”怎么办？（10 秒放行）
+### 安装和校验
 
-VoxRack 为完全免费开源软件，暂未购买昂贵的商业开发者年度签名证书，首次启动时系统安全机制会弹一次常规提示（非病毒，全部源码与构建过程均在 GitHub Actions 公开可审计，且每个 Release 均提供 `SHA256SUMS.txt` 校验）：
+VoxRack 当前未使用商业开发者证书签名。请从官网或 GitHub Releases 下载，打开前核对同版本 `SHA256SUMS.txt`。校验值不一致时请停止安装。
 
+- **Windows 安装版** 在下载目录打开 PowerShell，执行 `Get-FileHash .\VoxRack-Setup.exe -Algorithm SHA256`。核对后双击 `VoxRack-Setup.exe`，选择中文或英文并按向导安装。默认安装到当前用户的 `%LOCALAPPDATA%\Programs\VoxRack`，无需管理员权限。可选创建桌面快捷方式，安装后可从开始菜单打开，或在系统设置的“应用”中卸载。重新安装和卸载均保留个人设置。
+- **Windows 免安装版** 完整解压到当前用户可写的独立目录，双击 `VoxRack.exe`。应用内更新仍使用 ZIP。安装版和免安装版均包含 `voxrack-cli.exe`。
 - **macOS（出现“无法验证开发者”或“已损坏”）**：
   1. 将 `.dmg` 中的 `VoxRack.app` 拖入「应用程序（Applications）」文件夹；
   2. 打开「系统设置 → 隐私与安全性」，拉到底部点击 **「仍要打开」**；
@@ -451,9 +453,6 @@ VoxRack 为完全免费开源软件，暂未购买昂贵的商业开发者年度
      ```bash
      xattr -cr /Applications/VoxRack.app
      ```
-- **Windows 10 / 11（出现蓝色 SmartScreen“Windows 已保护你的电脑”）**：
-  1. 解压 `VoxRack-Windows-x64.zip` 到任意**非系统保护目录**（例如 `D:\VoxRack\`，方便后续使用应用内一键自动更新）；
-  2. 双击 `VoxRack.exe`，在蓝色弹窗中点击左上角 **「更多信息 (More info)」** → 点击底部 **「仍要运行 (Run anyway)」** 即可。
 
 ### 从源码编译
 

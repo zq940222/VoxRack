@@ -36,3 +36,31 @@ it('falls back to GitHub for incomplete or invalid mirrors', async () => {
   ));
   expect(result.windowsUrl).toBe(release.assets[1].browser_download_url);
 });
+
+it('offers the EXE first, a separate portable ZIP and matching GitHub alternatives', async () => {
+  vi.stubEnv('VITE_SITE_ORIGIN', 'https://voxrack.qzai.org');
+  const setup = {
+    name: 'VoxRack-Setup.exe', size: 10485760,
+    browser_download_url: 'https://github.com/zq940222/VoxRack/releases/download/v0.1.1/VoxRack-Setup.exe',
+  };
+  const downloads = await fetchLatestReleaseDownloads(async () => Response.json({
+    ...release, assets: [...release.assets, setup],
+  }));
+  render(<I18nProvider><DownloadSection visitorOs="windows" downloads={downloads} /></I18nProvider>);
+  const main = screen.getByTestId('download-card-windows-cta');
+  expect(main).toHaveAttribute('href', '/downloads/v0.1.1/VoxRack-Setup.exe');
+  expect(main).toHaveTextContent(/EXE/i);
+  expect(screen.getByTestId('download-card-windows')).toHaveTextContent('10.0 MiB');
+  expect(screen.getByTestId('windows-portable')).toHaveAttribute('href', '/downloads/v0.1.1/VoxRack-Windows-x64.zip');
+  for (const file of [setup, release.assets[1]]) {
+    expect(document.querySelector(`a[href="${file.browser_download_url}"]`)).toBeTruthy();
+  }
+});
+
+it('ignores a setup executable hosted outside this release', async () => {
+  const result = await fetchLatestReleaseDownloads(async () => Response.json({
+    ...release, assets: [...release.assets, { name: 'VoxRack-Setup.exe', browser_download_url: 'https://example.org/other.exe' }],
+  }));
+  expect(result.windowsUrl).toBe(release.assets[1].browser_download_url);
+  expect(result.windowsPortableUrl).toBeUndefined();
+});

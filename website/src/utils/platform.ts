@@ -13,6 +13,7 @@ export interface ReleaseDownloads {
   repoUrl: string;
   macosUrl: string;
   windowsUrl: string;
+  windowsPortableUrl?: string;
   releasesPageUrl: string;
   actionsPageUrl: string;
   isDirectAsset: boolean;
@@ -21,7 +22,7 @@ export interface ReleaseDownloads {
   published?: string;
   notesUrl?: string;
   checksumUrl?: string;
-  githubBackup?: { macos: string; windows: string };
+  githubBackup?: { macos: string; windows: string; portable?: string };
 }
 
 interface GitHubReleaseAsset {
@@ -72,7 +73,8 @@ export function detectVisitorOs(userAgent?: string, platform?: string): VisitorO
 }
 
 const mac = 'VoxRack-macOS.dmg';
-const win = 'VoxRack-Windows-x64.zip';
+const setup = 'VoxRack-Setup.exe';
+const portable = 'VoxRack-Windows-x64.zip';
 const sums = 'SHA256SUMS.txt';
 
 export function getDefaultDownloads(): ReleaseDownloads {
@@ -81,7 +83,8 @@ export function getDefaultDownloads(): ReleaseDownloads {
     version: `v${packageVersion}`,
     repoUrl: REPO_URL,
     macosUrl: `${latest}/download/${mac}`,
-    windowsUrl: `${latest}/download/${win}`,
+    windowsUrl: `${latest}/download/${setup}`,
+    windowsPortableUrl: `${latest}/download/${portable}`,
     notesUrl: latest,
     checksumUrl: `${latest}/download/${sums}`,
     releasesPageUrl: RELEASES_PAGE_URL,
@@ -152,8 +155,9 @@ async function readRelease(fetchImpl: typeof fetch, safeTimeoutMs: number, mirro
       return { url, bytes: typeof file.size === 'number' && file.size > 0 ? file.size : undefined };
     }
     const dmg = asset(mac);
-    const zip = asset(win);
-    if (!dmg && !zip) return fallback;
+    const exe = asset(setup);
+    const zip = asset(portable);
+    if (!dmg && !zip && !exe) return fallback;
     const checksum = asset(sums);
     if (mirror && (!dmg || !zip || !checksum || !version.startsWith('v'))) return fallback;
     const base = '/downloads/' + version + '/';
@@ -161,10 +165,13 @@ async function readRelease(fetchImpl: typeof fetch, safeTimeoutMs: number, mirro
       ...fallback,
       version,
       macosUrl: mirror ? base + mac : dmg?.url ?? RELEASES_PAGE_URL,
-      windowsUrl: mirror ? base + win : zip?.url ?? RELEASES_PAGE_URL,
-      githubBackup: mirror && dmg && zip ? { macos: dmg.url, windows: zip.url } : undefined,
+      windowsUrl: mirror ? base + (exe ? setup : portable) : exe?.url ?? zip?.url ?? RELEASES_PAGE_URL,
+      windowsPortableUrl: exe && zip ? (mirror ? base + portable : zip.url) : undefined,
+      githubBackup: mirror && dmg && zip
+        ? { macos: dmg.url, windows: exe?.url ?? zip.url, portable: exe ? zip.url : undefined }
+        : undefined,
       macosBytes: dmg?.bytes,
-      windowsBytes: zip?.bytes,
+      windowsBytes: (exe ?? zip)?.bytes,
       notesUrl: `${RELEASES_PAGE_URL}/tag/${version}`,
       checksumUrl: mirror ? base + sums : checksum?.url,
       published:

@@ -44,7 +44,7 @@ export function HeroSection({ visitorOs, downloads }: { visitorOs: VisitorOs; do
         {primary && <ArrowDownToLine size={18} />}
         {url === downloads.releasesPageUrl ? t.download[os].ctaFallback
           : os === 'macos' ? t.hero.downloadMac : t.hero.downloadWindows}
-        {primary && url !== downloads.releasesPageUrl && <small>{os === 'macos' ? '.dmg' : '.zip'}</small>}
+        {primary && url !== downloads.releasesPageUrl && <small>{os === 'macos' ? '.dmg' : url.endsWith('.exe') ? '.exe' : '.zip'}</small>}
         {!primary && <ArrowUpRight size={14}/>}
       </a>
     );

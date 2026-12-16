@@ -1,5 +1,5 @@
 // Only expose the release manifest and known assets, never an arbitrary R2 key.
-const asset = /^v\d+\.\d+\.\d+\/(VoxRack-macOS\.dmg|VoxRack-Windows-x64\.zip|SHA256SUMS\.txt)$/;
+const asset = /^v\d+\.\d+\.\d+\/(VoxRack-macOS\.dmg|VoxRack-Setup\.exe|VoxRack-Windows-x64\.zip|SHA256SUMS\.txt)$/;
 
 export async function onRequest({ request, env }) {
   const head = request.method === 'HEAD';

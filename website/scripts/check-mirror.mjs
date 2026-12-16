@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { publish } from './mirror.mjs';
 import { onRequest } from '../r2/functions/downloads/[[path]].js';
 
-test('publishes a verified pair before switching latest, rejecting damaged packages', async t => {
+test('checks all three packages before switching latest, rejecting damaged or unlisted files', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'voxrack-'));
   t.after(() => rmSync(dir, {recursive:true, force:true}));
   const published = [];
@@ -23,9 +23,16 @@ test('publishes a verified pair before switching latest, rejecting damaged packa
   assert.throws(() => publish(dir,upload), /SHA256/);
   assert.deepEqual(published, []);
   writeFileSync(join(dir, win), 'abc');
+  const setup = 'VoxRack-Setup.exe';
+  release.assets.push({ name: setup, browser_download_url: 'https://github.com/zq940222/VoxRack/releases/download/v1.2.3/' + setup });
+  writeFileSync(join(dir,'release.json'), JSON.stringify(release));
+  writeFileSync(join(dir,setup), 'abc');
+  assert.throws(() => publish(dir,upload), /SHA256/);
+  assert.deepEqual(published, []);
+  writeFileSync(join(dir,'SHA256SUMS.txt'), [mac,win,setup].map(name => digest+'  '+name).join('\n'));
   const manifest = publish(dir,upload);
   assert.equal(manifest.assets[0].digest,'sha256:'+digest);
-  assert.deepEqual(published,['v1.2.3/'+mac,'v1.2.3/'+win,'v1.2.3/SHA256SUMS.txt','latest.json']);
+  assert.deepEqual(published,['v1.2.3/'+mac,'v1.2.3/'+win,'v1.2.3/'+setup,'v1.2.3/SHA256SUMS.txt','latest.json']);
 });
 
 test('only named public files are readable and missing files return 404', async () => {
@@ -34,6 +41,8 @@ test('only named public files are readable and missing files return 404', async 
   assert.equal((await read('private.txt')).status,404);
   assert.equal((await read('latest.json')).status,404);
   assert.equal((await read('latest.json','POST')).status,405);
+  assert.equal((await read('v1.2.3/VoxRack-Setup.exe')).status,200);
+  assert.equal((await read('v1.2.3/other.exe')).status,404);
   const response = await read('v1.2.3/VoxRack-macOS.dmg');
   assert.equal(response.headers.get('content-disposition'),'attachment; filename="VoxRack-macOS.dmg"');
   assert.equal(await response.text(),'abc');
