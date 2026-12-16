@@ -20,7 +20,9 @@ export function AiIntro() {
     <section id="ai-tuning" className="wrap block-section grid lg:grid-cols-2 gap-10 items-center">
       <div>
         <p className="kicker">AI TUNING</p>
-        <h2>{t.aiTuning.title}</h2>
+        <h2>{zh ? t.aiTuning.title.split(/(?<=，)/).map(phrase =>
+          <span className="inline-block" key={phrase}>{phrase}</span>
+        ) : t.aiTuning.title}</h2>
         <p className="text-sm leading-6 text-slate-400 mt-4">{t.aiTuning.subtitle}</p>
         <ol className="my-6 space-y-5">
           {steps.map(([title, text], i) => (
@@ -47,8 +49,8 @@ export function AiIntro() {
           src={siteFile('tuning.webp')}
           alt={t.download.firstLaunch.aiScreenshotAlt}
           className="w-full rounded-xl shadow-2xl"
-          width={1240}
-          height={1028}
+          width={722}
+          height={628}
         />
       </a>
     </section>

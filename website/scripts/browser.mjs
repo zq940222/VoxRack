@@ -34,6 +34,34 @@ try {
       if (excess > 0) issues.push(`${path} ${width}: overflows by ${excess}px`);
     }
   }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(root + 'zh/');
+  const tabs = page.locator('.view-options [role=tab]');
+  assert.equal(await tabs.count(), 7);
+  for (const tab of await tabs.all()) {
+    await tab.click();
+    await page.locator('.app-frame img').evaluate((el) => el.decode());
+    assert.equal(await tab.getAttribute('aria-selected'), 'true');
+  }
+  await page.locator('.app-frame').click();
+  const modal = page.getByRole('dialog');
+  await modal.waitFor();
+  await page.keyboard.press('ArrowRight');
+  await modal.locator('img[src$="mixer.webp"]').waitFor();
+  await modal.locator('.viewer-image').click();
+  assert.ok(await modal.locator('.viewer-scroll').evaluate(el => el.scrollWidth > el.clientWidth));
+  await page.keyboard.press('Escape');
+  assert.equal(await modal.count(), 0);
+  assert.equal(await page.locator('.app-frame').evaluate(el => el === document.activeElement), true);
+  const menu = page.getByRole('button', { name: '导航菜单' });
+  await menu.click();
+  await page.locator('#site-nav a').first().waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await menu.getAttribute('aria-expanded'), 'false');
+  await page.getByTestId('lang-btn-en').click();
+  await page.waitForURL('**/en/');
+  await page.getByTestId('lang-btn-zh').click();
+  await page.waitForURL('**/zh/');
   // Observe the real output of the Web Audio graph, including its final limiter.
   await page.addInitScript(() => {
     const connect = AudioNode.prototype.connect;

@@ -369,13 +369,13 @@ export const translations: Record<Lang, TranslationDictionary> = {
       langSwitchAria: 'Switch language to English',
     },
     hero: {
-      titlePrefix: '让你的声音',
-      titleHighlight: '更有录音室质感',
+      titlePrefix: '把录音棚，',
+      titleHighlight: '搬上桌面。',
       titleSuffix: '',
       subtitle:
-        '把麦克风和伴奏接进 VoxRack。实时听到调音效果，给直播间送出清晰人声，录完还能分轨精修。',
-      downloadMac: '下载 macOS 版 (.dmg)',
-      downloadWindows: '下载 Windows 版 (.zip)',
+        '用 VoxRack 实时调节人声与伴奏，边唱边听，分轨录下每一次演出。',
+      downloadMac: '下载 macOS 版',
+      downloadWindows: '下载 Windows 版',
       exploreConsole: '试玩交互式调音台',
     },
     console: {
@@ -513,7 +513,7 @@ export const translations: Record<Lang, TranslationDictionary> = {
     },
     features: {
       eyebrow: 'STUDIO-GRADE ARCHITECTURE',
-      title: '把人声、伴奏和录音放在一起',
+      title: '从开麦到录音，一站完成。',
       subtitle:
         '从麦克风输入到耳机监听和 OBS 推流，一套调音台处理整条人声链。',
       cards: [
@@ -528,14 +528,14 @@ export const translations: Record<Lang, TranslationDictionary> = {
           highlights: [
             '原生对接 macOS CoreAudio 与 Windows WASAPI / ASIO',
             '单声道 USB 麦克风自动居中扩展为双声道立体声',
-            '101 项自动化 DSP、Agent/CLI、自更新与多线程压力测试护航',
+            '自动化测试覆盖 DSP、Agent/CLI、自更新与多线程并发',
           ],
         },
         {
           id: 'dsp',
           accent: 'amber',
           badge: '64-BIT VOCAL DSP',
-          title: '开箱即用的 64 位双精度人声效果链',
+          title: '人声效果链',
           subtitle: 'Gate · HPF + 4-Band EQ · Comp · De-Esser · FX',
           description:
             '无需到处搜集第三方插件即可获得广播级人声质感：内置噪声门、双精度 RBJ 参量均衡、带实时 GR 表头的压缩器、动态去齿音、混响/延迟总线与双母线防爆限制器。',
@@ -563,7 +563,7 @@ export const translations: Record<Lang, TranslationDictionary> = {
           id: 'dualBus',
           accent: 'emerald',
           badge: 'DUAL-BUS ROUTING',
-          title: '监听与直播双母线隔离 + 时钟漂移桥接',
+          title: '独立的监听与直播混音',
           subtitle: '告别复杂的系统聚合声卡与双重回声',
           description:
             '主监听直连耳机、第二路推流直连虚拟声卡（BlackHole / VB-Cable），内置 PI 自适应时钟漂移重采样器自动吸收双设备晶振偏差；一键开关软件耳返互不干扰。',
@@ -577,7 +577,7 @@ export const translations: Record<Lang, TranslationDictionary> = {
           id: 'ducking',
           accent: 'emerald',
           badge: 'BGM & AUTO-DUCKER',
-          title: '高保真伴奏播放器与侧链说话闪避',
+          title: '说话时自动压低伴奏',
           subtitle: '拖拽即播 + 话筒触发平滑闪避',
           description:
             '直接拖入伴奏音频即可自动完成跨采样率重采样与无缝循环；开启说话闪避（Auto-Ducker）后，主播一开口背景音乐便如电台导播般自然压低，停顿后柔和恢复。',
@@ -591,7 +591,7 @@ export const translations: Record<Lang, TranslationDictionary> = {
           id: 'recorder',
           accent: 'crimson',
           badge: 'SCENES & PDC RECORDER',
-          title: '完整场景快照与采样级 PDC 三轨同录',
+          title: '三轨同步录音',
           subtitle: '一键录下对齐好的干声、湿声与完整混音',
           description:
             '支持保存包含第三方插件二进制状态（Base64）的自定义场景预设；点击录音即可同步写入 3 轨 24-bit WAV，并按插件总延迟自动做采样级延迟补偿（PDC）。',
@@ -606,7 +606,7 @@ export const translations: Record<Lang, TranslationDictionary> = {
     aiTuning: {
       eyebrow: 'BYOA · BRING YOUR OWN AGENT · 100% LOCAL DSP DIAGNOSIS',
 
-      title: '用 5 秒试音，找到适合你的音色',
+      title: '试音 5 秒，找到合适的音色',
       subtitle:
         'VoxRack 在本地分析音频。你可以把分析数据交给常用的 AI 服务，再把调音建议带回桌面端试听。第三方服务可能收费。',
       tabListAria: '选择 AI 调音工作流',
@@ -937,7 +937,7 @@ voxrack-cli ab && voxrack-cli scene save "我的通透人声"`,
         ctaFallback: '前往 GitHub Releases 下载 (Windows)',
       },
       firstLaunch: {
-        mainScreenshotAlt: 'VoxRack 主调音台与 64 位 OLED 参量均衡实机截图',
+        mainScreenshotAlt: 'VoxRack 人声机架与伴奏波形预览',
         aiScreenshotAlt: 'VoxRack AI 调音工作台实机截图',
       },
       source: {
@@ -955,7 +955,7 @@ voxrack-cli ab && voxrack-cli scene save "我的通透人声"`,
         macosCommands: `cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack -j$(sysctl -n hw.ncpu)
 
-# 运行 101 项自动化单元测试
+# 运行 自动化单元测试
 ./build/VoxRackTests_artefacts/Release/VoxRackTests
 
 # 启动应用（内含 Contents/MacOS/voxrack-cli）
@@ -963,7 +963,7 @@ open build/VoxRack_artefacts/Release/VoxRack.app`,
         windowsCommands: `cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --parallel
 
-# 运行 101 项自动化单元测试
+# 运行 自动化单元测试
 .\\build\\VoxRackTests_artefacts\\Release\\VoxRackTests.exe`,
         asioTitle: '可选开启 Windows ASIO 驱动支持',
         asioDescription:
@@ -975,7 +975,7 @@ cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --
     },
     faq: {
       eyebrow: 'FREQUENTLY ASKED QUESTIONS',
-      title: '常见问题与技术解答',
+      title: '常见问题',
       subtitle: '关于硬件监听防回声、虚拟声卡桥接、插件扫描保护与后期多轨对齐的核心细节。',
       items: [
         {
@@ -1045,13 +1045,13 @@ cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --
       langSwitchAria: '切换界面语言为中文',
     },
     hero: {
-      titlePrefix: 'Give your voice',
-      titleHighlight: 'a studio sound',
+      titlePrefix: 'Your studio, ',
+      titleHighlight: 'live on your desktop.',
       titleSuffix: '',
       subtitle:
-        'Mix your mic and backing track, hear the results live, and send a separate mix to OBS. Keep all three tracks for editing later.',
-      downloadMac: 'Download for macOS (.dmg)',
-      downloadWindows: 'Download for Windows (.zip)',
+        'Mix your voice and backing track in VoxRack. Monitor live and record separate tracks for your next edit.',
+      downloadMac: 'Download for macOS',
+      downloadWindows: 'Download for Windows',
       exploreConsole: 'Try Interactive Console',
     },
     console: {
@@ -1204,14 +1204,14 @@ cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --
           highlights: [
             'Native macOS CoreAudio and Windows WASAPI (plus compile-time ASIO)',
             'Automatic Mono-to-Stereo centering for single-capsule USB & XLR interfaces',
-            'Covered by 101 automated tests for DSP, Agent/CLI, updates, and concurrency',
+            'Covered by automated tests for DSP, Agent/CLI, updates, and concurrency',
           ],
         },
         {
           id: 'dsp',
           accent: 'amber',
           badge: '64-BIT VOCAL DSP',
-          title: '64-Bit Double-Precision Built-In Vocal Chain',
+          title: 'Built-in vocal effects',
           subtitle: 'Gate · HPF + 4-Band EQ · Comp · De-Esser · FX',
           description:
             'Dial in broadcast-ready vocals out of the box with a Noise Gate, 64-bit RBJ Parametric EQ, Vocal Compressor with live GR metering, high-band De-Esser, Reverb/Delay sends, and dual brickwall limiters.',
@@ -1239,7 +1239,7 @@ cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --
           id: 'dualBus',
           accent: 'emerald',
           badge: 'DUAL-BUS ROUTING',
-          title: 'Isolated Monitor & Stream Buses + Drift Resampler',
+          title: 'Separate monitor and stream mixes',
           subtitle: 'No OS Aggregate Devices or Double-Monitoring Echo',
           description:
             'Route primary monitoring straight to your headphones while feeding a secondary virtual device (BlackHole / VB-Cable) for OBS, bridged by an internal PI adaptive clock-drift resampler.',
@@ -1253,7 +1253,7 @@ cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --
           id: 'ducking',
           accent: 'emerald',
           badge: 'BGM & AUTO-DUCKER',
-          title: 'Backing Track Deck & Sidechain Auto-Ducker',
+          title: 'Automatic backing ducking',
           subtitle: 'Drag-and-Drop Playback + Voice-Triggered Dipping',
           description:
             'Drop in backing tracks with automatic sample-rate conversion and seamless looping. Engage Auto-Ducker so background music dips smoothly the instant you speak into the mic.',
@@ -1267,7 +1267,7 @@ cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --
           id: 'recorder',
           accent: 'crimson',
           badge: 'SCENES & PDC RECORDER',
-          title: 'Full Scene Snapshots & PDC-Aligned 3-Stem Recorder',
+          title: 'Three aligned recordings',
           subtitle: 'Capture Time-Aligned Dry, Wet & Mix WAVs in One Click',
           description:
             'Save complete studio scenes—including Base64 third-party plugin states—and record three 24-bit WAV stems simultaneously with automatic sample-accurate Plugin Delay Compensation.',
@@ -1614,7 +1614,7 @@ voxrack-cli ab && voxrack-cli scene save "My Lead Vocal"`,
         ctaFallback: 'View Windows Releases on GitHub',
       },
       firstLaunch: {
-        mainScreenshotAlt: 'VoxRack desktop main mixer and 64-bit OLED parametric EQ screenshot',
+        mainScreenshotAlt: 'VoxRack vocal rack and backing track preview',
         aiScreenshotAlt: 'VoxRack desktop AI tuning dialog',
       },
       source: {
@@ -1632,7 +1632,7 @@ voxrack-cli ab && voxrack-cli scene save "My Lead Vocal"`,
         macosCommands: `cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack -j$(sysctl -n hw.ncpu)
 
-# Run all 101 unit & concurrency tests
+# Run all unit & concurrency tests
 ./build/VoxRackTests_artefacts/Release/VoxRackTests
 
 # Launch VoxRack (bundles Contents/MacOS/voxrack-cli)
@@ -1640,7 +1640,7 @@ open build/VoxRack_artefacts/Release/VoxRack.app`,
         windowsCommands: `cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --parallel
 
-# Run all 101 unit & concurrency tests
+# Run all unit & concurrency tests
 .\\build\\VoxRackTests_artefacts\\Release\\VoxRackTests.exe`,
         asioTitle: 'Optional Windows ASIO Backend',
         asioDescription:
@@ -1652,7 +1652,7 @@ cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --
     },
     faq: {
       eyebrow: 'FREQUENTLY ASKED QUESTIONS',
-      title: 'Technical & Setup FAQ',
+      title: 'Common questions',
       subtitle: 'Everything you need to know about hardware direct monitoring, dual-device clock sync, plugin scanning, and stem alignment.',
       items: [
         {

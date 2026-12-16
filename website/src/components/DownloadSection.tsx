@@ -19,10 +19,14 @@ export function DownloadSection({ visitorOs, downloads: d }: DownloadSectionProp
     visitorOs === 'windows' ? ['windows', 'macos'] : ['macos', 'windows'];
   return (
     <section id="download" className="wrap block-section">
-      <p className="kicker">
-        VoxRack / {d.version} {d.published && ' · ' + d.published}
-      </p>
+      {d.notesUrl?.includes('/tag/') && (
+        <p className="kicker">VoxRack {d.version} {d.published && ' · ' + d.published}</p>
+      )}
       <h2>{t.download.title}</h2>
+      <p className="section-lead text-center">
+        {zh ? '安装包来自 GitHub Releases。预览展示的是开发中的界面，已发布版本的功能可能有所不同。'
+          : 'Downloads come from GitHub Releases. The previews show the development build and may differ from the published version.'}
+      </p>
       <div className="grid md:grid-cols-2 gap-5 mt-7">
         {platforms.map((os) => {
           const mac = os === 'macos';
@@ -37,7 +41,10 @@ export function DownloadSection({ visitorOs, downloads: d }: DownloadSectionProp
               data-testid={`download-card-${os}`}
             >
               <div className="flex items-center justify-between gap-3 flex-wrap">
-                <h3 className="text-2xl font-bold">{info.osName}</h3>
+                <h3 className="flex items-center gap-3 text-2xl font-bold">
+                  {info.osName}
+                  {os === visitorOs && <span className="recommended">{zh ? '适合本机' : 'Your device'}</span>}
+                </h3>
                 <span className="text-xs text-sky-300">
                   {mac ? 'Apple Silicon / Intel' : 'x64 · WASAPI'}
                 </span>

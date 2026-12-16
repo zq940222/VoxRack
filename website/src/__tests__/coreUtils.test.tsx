@@ -1,3 +1,4 @@
+import { version as packageVersion } from '../../package.json';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -237,7 +238,7 @@ describe('Visitor OS Detection & Progressive Release Resolver (platform.ts)', ()
   it('falls back cleanly to getDefaultDownloads() on HTTP 404, HTTP 403, network rejection, or timeout', async () => {
     const expectedFallback = getDefaultDownloads();
     expect(expectedFallback).toMatchObject({
-      version: 'v0.1.1',
+      version: `v${packageVersion}`,
       macosUrl: 'https://github.com/zq940222/VoxRack/releases/latest/download/VoxRack-macOS.dmg',
       windowsUrl: 'https://github.com/zq940222/VoxRack/releases/latest/download/VoxRack-Windows-x64.zip',
       releasesPageUrl: 'https://github.com/zq940222/VoxRack/releases',

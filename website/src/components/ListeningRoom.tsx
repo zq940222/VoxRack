@@ -129,10 +129,16 @@ export function ListeningRoom() {
         'Recording · A natural room sound',
       ];
   return (
-    <section className="wrap" id="listen">
-      <div className="player studio-panel">
+    <section className="wrap block-section" id="listen">
+      <p className="kicker">{zh ? '在线试听' : 'Listening room'}</p>
+      <h2>{zh ? '同一句人声，两种听感。' : 'One voice. Two takes.'}</h2>
+      <p className="section-lead">
+        {zh ? '播放样本，随时切换原声与调音后的人声。也可以选用自己的录音。'
+          : 'Play a sample or load a recording, then switch between the original and processed voice.'}
+      </p>
+      <div className="player studio-panel mt-9">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <h2 className="text-xl font-semibold">{zh ? '听听调音前后' : 'Hear the difference'}</h2>
+          <h3 className="text-lg font-semibold">{zh ? '人声对比' : 'Vocal comparison'}</h3>
           <div className="flex gap-3 flex-wrap items-center text-sm min-w-0">
             <select
               aria-label={zh ? '试听音频' : 'Audio clip'}

@@ -34,7 +34,7 @@ export function App() {
 
   return (
     <I18nProvider>
-      <div className="min-h-screen bg-studio-grid text-slate-100">
+      <div id="page-start" className={guide ? "guide-site" : "home-site"}>
         <Navbar downloads={downloads} />
         <main>
           {guide ? (
@@ -45,8 +45,8 @@ export function App() {
             <>
               <HeroSection visitorOs={visitorOs} downloads={downloads} />
               <ListeningRoom />
-              <AiIntro />
               <BentoFeatures />
+              <AiIntro />
               <DownloadSection visitorOs={visitorOs} downloads={downloads} />
               <FaqSection />
             </>

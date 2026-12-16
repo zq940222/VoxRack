@@ -185,6 +185,22 @@ describe('Landing Sections & Full Page Assembly (Task 4)', () => {
     expect(container.querySelector('#faq')).toHaveTextContent(translations.zh.faq.title);
   });
 
+  it('switches the product preview without fetching audio or implying an offline version', async () => {
+    const { container } = render(<App />);
+    const hero = within(container.querySelector<HTMLElement>('#top')!);
+    const choices = hero.getAllByRole('tab');
+    expect(choices).toHaveLength(7);
+    expect(choices[0]).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(choices[2]);
+    expect(choices[2]).toHaveAttribute('aria-selected', 'true');
+    expect(hero.getByRole('img')).toHaveAttribute('src', './console.webp');
+    fireEvent.keyDown(choices[2], { key: 'ArrowRight' });
+    expect(choices[3]).toHaveFocus();
+    expect(hero.getByRole('img')).toHaveAttribute('src', './stage.webp');
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledTimes(1));
+    expect(container).not.toHaveTextContent('v0.1.1');
+  });
+
   it('keeps audio opt-in and allows comparing a preset before playback', () => {
     const { container } = render(<App />);
     const player = within(container.querySelector('#listen')! as HTMLElement);
