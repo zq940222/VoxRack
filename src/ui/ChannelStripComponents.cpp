@@ -7,61 +7,69 @@ namespace voxrack {
 
 namespace {
 
-void configureStripHeader (juce::Label& label, const juce::String& text, juce::Colour accent)
+void configureStripHeader (juce::Label& label, const juce::String& text)
 {
     label.setText (text, juce::dontSendNotification);
-    label.setFont (VoxRackLookAndFeel::makeFont (13.0f, true));
-    label.setColour (juce::Label::textColourId, accent);
-    label.setJustificationType (juce::Justification::centred);
+    label.setFont (VoxRackLookAndFeel::makeFont (17.5f, true));
+    label.setColour (juce::Label::textColourId, theme::kTextPrimary);
+    label.setBorderSize (juce::BorderSize<int> (0, 15, 0, 0));
+    label.setJustificationType (juce::Justification::centredLeft);
 }
 
 void configureVerticalFader (juce::Slider& fader, juce::Colour accent = theme::kAccentCyan)
 {
+    fader.getProperties().set ("channelFader", true);
     fader.setSliderStyle (juce::Slider::LinearVertical);
     fader.setRange (-60.0, 12.0, 0.1);
     fader.setSkewFactorFromMidPoint (-12.0);
     fader.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 16);
+    fader.setDoubleClickReturnValue (true, 0.0);
+    fader.setTooltip (u8 ("双击推子回到 0 dB，可直接输入数值"));
     fader.setTextValueSuffix (" dB");
     fader.setColour (juce::Slider::trackColourId, accent);
     fader.setColour (juce::Slider::thumbColourId, accent);
 }
 
-void drawStripCard (juce::Graphics& g, juce::Rectangle<int> bounds, juce::Colour topAccent)
+void drawStripCard (juce::Graphics& g, juce::Rectangle<int> bounds, juce::Colour accent, const char* channel)
 {
-    const auto r = bounds.toFloat().reduced (1.0f);
+    theme::drawPanel (g, bounds.reduced (1));
+    g.setColour (accent);
+    g.fillRoundedRectangle (12, 11, 4, 16, 2);
+    g.setColour (theme::kBorder);
+    g.fillRect (10, 34, bounds.getWidth() - 20, 1);
+    g.setColour (accent);
+    g.setFont (VoxRackLookAndFeel::makeFont (13, true));
+    g.drawText (channel, bounds.removeFromTop (38).reduced (14, 0), juce::Justification::centredRight);
+}
 
-    // Subtle cast drop shadow
-    g.setColour (juce::Colours::black.withAlpha (0.45f));
-    g.fillRoundedRectangle (r.translated (0.0f, 2.0f), 10.0f);
+// Keep travel and unity marks aligned across channels, including at 1024 x 640.
+juce::Rectangle<int> layoutFader (juce::Rectangle<int>& area, juce::Slider& fader,
+                                  juce::Component& meter, juce::TextButton& mute,
+                                  juce::TextButton* solo = nullptr)
+{
+    auto strip = area.removeFromRight (std::clamp (area.getWidth() / 3, 68, 100));
+    area.removeFromRight (6);
+    auto buttons = strip.removeFromBottom (24);
+    mute.setTooltip (u8 ("静音此通道"));
+    if (solo) solo->setTooltip (u8 ("独听人声"));
+    const auto muteArea = solo ? buttons.removeFromLeft (buttons.getWidth() / 2) : buttons;
+    mute.setBounds (muteArea.reduced (1, 0));
+    if (solo) solo->setBounds (buttons.reduced (1, 0));
+    strip.removeFromBottom (4);
+    meter.setBounds (strip.removeFromRight (std::clamp (strip.getWidth() / 4, 16, 24)).reduced (1, 4));
+    fader.setBounds (strip);
+    return area;
+}
 
-    // Vertical brushed anodized chassis gradient
-    juce::ColourGradient cardGrad (juce::Colour (0xff1c212c), r.getX(), r.getY(),
-                                   juce::Colour (0xff12151d), r.getX(), r.getBottom(), false);
-    g.setGradientFill (cardGrad);
-    g.fillRoundedRectangle (r, 9.0f);
-
-    // Soft top ambient accent wash (hardware channel glow)
-    {
-        juce::Graphics::ScopedSaveState clipState (g);
-        juce::Path clipPath;
-        clipPath.addRoundedRectangle (r, 9.0f);
-        g.reduceClipRegion (clipPath);
-
-        juce::ColourGradient glowGrad (topAccent.withAlpha (0.14f), r.getCentreX(), r.getY(),
-                                       topAccent.withAlpha (0.0f), r.getCentreX(), r.getY() + 44.0f, false);
-        g.setGradientFill (glowGrad);
-        g.fillRect (r.getX(), r.getY(), r.getWidth(), 44.0f);
-
-        // Glowing 3px channel-identity accent bar across top
-        g.setColour (topAccent.withAlpha (0.92f));
-        g.fillRect (r.getX(), r.getY(), r.getWidth(), 3.0f);
-    }
-
-    // Subtle top specular inner rim & outer border
-    g.setColour (theme::kGlassRim);
-    g.drawHorizontalLine (static_cast<int> (r.getY()) + 3, r.getX() + 6.0f, r.getRight() - 6.0f);
-    g.setColour (theme::kBorderLight.withAlpha (0.65f));
-    g.drawRoundedRectangle (r, 9.0f, 1.0f);
+void drawSwitch (juce::Graphics& g, juce::Rectangle<int> area, bool enabled)
+{
+    auto track = area.toFloat().withSizeKeepingCentre (22, 12);
+    g.setColour (enabled ? theme::kWarningAmber.withAlpha (.23f) : theme::kBorderLight);
+    g.fillRoundedRectangle (track.expanded (.7f), 7);
+    g.setColour (enabled ? theme::kWarningAmber.darker (.72f) : theme::kBorder);
+    g.fillRoundedRectangle (track, 6);
+    g.setColour (enabled ? theme::kWarningAmber : theme::kTextSecondary);
+    g.fillEllipse (track.getX() + (enabled ? 12.f : 2.f), track.getY() + 2, 8, 8);
 }
 
 bool isSupportedAudioFile (const juce::String& path)
@@ -80,6 +88,7 @@ bool isSupportedAudioFile (const juce::String& path)
 MicChannelStrip::BuiltInModuleRow::BuiltInModuleRow (const juce::String& title)
     : title_ (title)
 {
+    setRepaintsOnMouseActivity (true);
     setMouseCursor (juce::MouseCursor::PointingHandCursor);
 }
 
@@ -105,49 +114,22 @@ void MicChannelStrip::BuiltInModuleRow::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat().reduced (0.5f);
 
-    juce::ColourGradient bgGrad (selected_ ? juce::Colour (0xff263144) : juce::Colour (0xff151923),
-                                 bounds.getX(), bounds.getY(),
-                                 selected_ ? juce::Colour (0xff1a2232) : juce::Colour (0xff0e1118),
-                                 bounds.getX(), bounds.getBottom(), false);
-    g.setGradientFill (bgGrad);
-    g.fillRoundedRectangle (bounds, 5.0f);
-
-    if (selected_)
-    {
-        // Glowing left selection accent bar
-        g.setColour (theme::kAccentCyan);
-        g.fillRoundedRectangle (bounds.getX() + 1.0f, bounds.getY() + 3.0f, 2.5f, bounds.getHeight() - 6.0f, 1.2f);
-    }
-
-    g.setColour (selected_ ? theme::kAccentCyan.withAlpha (0.80f) : theme::kBorderLight.withAlpha (0.55f));
-    g.drawRoundedRectangle (bounds, 5.0f, selected_ ? 1.2f : 0.9f);
-
-    // Illuminated LED power dot with soft halo
-    const auto dot = dotBounds_.toFloat().reduced (5.5f).translated (2.0f, 0.0f);
-    if (enabled_)
-    {
-        g.setColour (theme::kAccentEmerald.withAlpha (0.28f));
-        g.fillEllipse (dot.expanded (2.5f));
-        g.setColour (theme::kAccentEmerald);
-        g.fillEllipse (dot);
-    }
-    else
-    {
-        g.setColour (theme::kControlBg);
-        g.fillEllipse (dot);
-        g.setColour (theme::kTextMuted.withAlpha (0.55f));
-        g.drawEllipse (dot, 1.0f);
-    }
-
-    g.setColour (enabled_ ? theme::kTextPrimary : theme::kTextSecondary);
-    g.setFont (VoxRackLookAndFeel::makeFont (12.0f, selected_));
-    g.drawFittedText (title_, getLocalBounds().withTrimmedLeft (26).withTrimmedRight (6),
+    auto fill = selected_ ? theme::kSelected : theme::kPanelElevated;
+    g.setColour (isMouseOver() ? fill.brighter (.08f) : fill);
+    g.fillRoundedRectangle (bounds, 5);
+    drawSwitch (g, dotBounds_, enabled_);
+    g.setColour (selected_ ? theme::kAccentCyan : enabled_ ? theme::kTextPrimary : theme::kTextSecondary);
+    g.setFont (VoxRackLookAndFeel::makeFont (13.5f, selected_));
+    g.drawFittedText (title_, getLocalBounds().withTrimmedLeft (37).withTrimmedRight (16),
                       juce::Justification::centredLeft, 1);
+    const float x = bounds.getRight() - 11, y = bounds.getCentreY();
+    g.drawLine (x, y - 3, x + 3, y, 1.3f);
+    g.drawLine (x, y + 3, x + 3, y, 1.3f);
 }
 
 void MicChannelStrip::BuiltInModuleRow::resized()
 {
-    dotBounds_ = getLocalBounds().removeFromLeft (22);
+    dotBounds_ = getLocalBounds().removeFromLeft (34);
 }
 
 void MicChannelStrip::BuiltInModuleRow::mouseUp (const juce::MouseEvent& e)
@@ -176,6 +158,7 @@ void MicChannelStrip::BuiltInModuleRow::mouseUp (const juce::MouseEvent& e)
 MicChannelStrip::PluginSlotRow::PluginSlotRow (int slotIndex)
     : slotIndex_ (slotIndex)
 {
+    setRepaintsOnMouseActivity (true);
     setMouseCursor (juce::MouseCursor::PointingHandCursor);
 }
 
@@ -191,57 +174,27 @@ void MicChannelStrip::PluginSlotRow::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat().reduced (0.5f);
 
+    g.setColour (isMouseOver() ? theme::kBorder : occupied_ ? theme::kPanelElevated : theme::kControlBg);
+    g.fillRoundedRectangle (bounds, 5);
+    g.setFont (VoxRackLookAndFeel::makeFont (12.8f, occupied_ && ! bypassed_));
     if (occupied_)
     {
-        juce::ColourGradient cardGrad (juce::Colour (0xff242b3a), bounds.getX(), bounds.getY(),
-                                       juce::Colour (0xff171b25), bounds.getX(), bounds.getBottom(), false);
-        g.setGradientFill (cardGrad);
-        g.fillRoundedRectangle (bounds, 5.0f);
-
-        g.setColour (! bypassed_ ? theme::kAccentCyan.withAlpha (0.65f) : theme::kBorderLight.withAlpha (0.55f));
-        g.drawRoundedRectangle (bounds, 5.0f, 1.0f);
-
-        const auto dot = bypassBounds_.toFloat().reduced (5.5f).translated (1.5f, 0.0f);
-        if (! bypassed_)
-        {
-            g.setColour (theme::kAccentCyan.withAlpha (0.28f));
-            g.fillEllipse (dot.expanded (2.2f));
-            g.setColour (theme::kAccentCyan);
-            g.fillEllipse (dot);
-        }
-        else
-        {
-            g.setColour (theme::kControlBg);
-            g.fillEllipse (dot);
-            g.setColour (theme::kTextMuted);
-            g.drawEllipse (dot, 1.0f);
-        }
-
+        drawSwitch (g, bypassBounds_, ! bypassed_);
         g.setColour (bypassed_ ? theme::kTextMuted : theme::kTextPrimary);
-        g.setFont (VoxRackLookAndFeel::makeFont (11.5f, ! bypassed_));
-        g.drawFittedText (displayName_,
-                          getLocalBounds().withTrimmedLeft (24).withTrimmedRight (8),
+        g.drawFittedText (displayName_, getLocalBounds().withTrimmedLeft (37).withTrimmedRight (8),
                           juce::Justification::centredLeft, 1);
     }
     else
     {
-        g.setColour (theme::kControlBg.withAlpha (0.85f));
-        g.fillRoundedRectangle (bounds, 5.0f);
-
-        g.setColour (theme::kBorder.withAlpha (0.90f));
-        g.drawRoundedRectangle (bounds, 5.0f, 0.9f);
-
-        g.setColour (theme::kTextMuted);
-        g.setFont (VoxRackLookAndFeel::makeFont (11.0f, false));
-        g.drawFittedText (u8 ("+ 插入插件 ") + juce::String (slotIndex_ + 1),
-                          getLocalBounds().reduced (6, 0),
-                          juce::Justification::centred, 1);
+        g.setColour (isMouseOver() ? theme::kAccentCyan : theme::kTextSecondary);
+        g.drawFittedText (u8 ("＋   插入插件 ") + juce::String (slotIndex_ + 1),
+                          getLocalBounds().reduced (9, 0), juce::Justification::centredLeft, 1);
     }
 }
 
 void MicChannelStrip::PluginSlotRow::resized()
 {
-    bypassBounds_ = getLocalBounds().removeFromLeft (20);
+    bypassBounds_ = getLocalBounds().removeFromLeft (34);
 }
 
 void MicChannelStrip::PluginSlotRow::mouseUp (const juce::MouseEvent& e)
@@ -276,7 +229,7 @@ void MicChannelStrip::PluginSlotRow::mouseUp (const juce::MouseEvent& e)
 MicChannelStrip::MicChannelStrip (VoxRackEngine& engine, PluginManager& pluginManager)
     : engine_ (engine), pluginManager_ (pluginManager)
 {
-    configureStripHeader (headerLabel_, u8 ("人声通道 (MIC)"), theme::kAccentCyan);
+    configureStripHeader (headerLabel_, u8 ("人声通道"));
     addAndMakeVisible (headerLabel_);
 
     inputGainKnob_.setRange (-24.0, 24.0, 0.1);
@@ -294,10 +247,11 @@ MicChannelStrip::MicChannelStrip (VoxRackEngine& engine, PluginManager& pluginMa
         m.micMonoToStereo = monoToStereoToggle_.getToggleState();
         engine_.setMixerParams (m);
     };
+    monoToStereoToggle_.getProperties().set ("switch", true);
     addAndMakeVisible (monoToStereoToggle_);
 
     builtInSectionLabel_.setText (u8 ("内置效果链"), juce::dontSendNotification);
-    builtInSectionLabel_.setFont (VoxRackLookAndFeel::makeFont (11.0f, true));
+    builtInSectionLabel_.setFont (VoxRackLookAndFeel::makeFont (12.5f, true));
     builtInSectionLabel_.setColour (juce::Label::textColourId, theme::kTextSecondary);
     addAndMakeVisible (builtInSectionLabel_);
 
@@ -334,7 +288,7 @@ MicChannelStrip::MicChannelStrip (VoxRackEngine& engine, PluginManager& pluginMa
     }
 
     pluginSectionLabel_.setText (u8 ("VST3 / AU 插件槽"), juce::dontSendNotification);
-    pluginSectionLabel_.setFont (VoxRackLookAndFeel::makeFont (11.0f, true));
+    pluginSectionLabel_.setFont (VoxRackLookAndFeel::makeFont (12.5f, true));
     pluginSectionLabel_.setColour (juce::Label::textColourId, theme::kTextSecondary);
     addAndMakeVisible (pluginSectionLabel_);
 
@@ -627,7 +581,7 @@ void MicChannelStrip::updateMeter (float micPeakDb)
 
 void MicChannelStrip::paint (juce::Graphics& g)
 {
-    drawStripCard (g, getLocalBounds(), theme::kAccentCyan);
+    drawStripCard (g, getLocalBounds(), theme::kAccentCyan, "MIC");
 }
 
 void MicChannelStrip::resized()
@@ -636,32 +590,14 @@ void MicChannelStrip::resized()
     headerLabel_.setBounds (area.removeFromTop (22));
     area.removeFromTop (4);
 
-    // Two-column layout below header:
-    // Left column: Gain/Mono-to-Stereo, Built-in FX modules, VST3/AU slots, FX Sends
-    // Right column: Full-height vertical Fader + stereo Peak Meter + M/S buttons
-    const int rightColW = std::clamp (static_cast<int> (static_cast<float> (area.getWidth()) * 0.32f), 82, 114);
-    auto rightCol = area.removeFromRight (rightColW);
-    area.removeFromRight (6);
-    auto leftCol = area;
-
-    // Right column (full-height fader + meter + M/S)
-    auto bottomBtns = rightCol.removeFromBottom (24);
-    muteButton_.setBounds (bottomBtns.removeFromLeft (bottomBtns.getWidth() / 2).reduced (1, 0));
-    soloButton_.setBounds (bottomBtns.reduced (1, 0));
-    rightCol.removeFromBottom (4);
-
-    const int meterW = std::min (26, std::max (18, rightCol.getWidth() / 3));
-    auto meterCol = rightCol.removeFromRight (meterW);
-    meter_.setBounds (meterCol.reduced (1, 4));
-    fader_.setBounds (rightCol);
-
-    // Left column (adaptive heights so 1024x640 and 1280x760 never overflow)
-    const bool compact = (leftCol.getHeight() < 340);
-    const int gainH = compact ? 52 : 62;
-    const int sendsH = compact ? 54 : 64;
-    const int sectionH = 14;
-    const int modRowH = compact ? 20 : 23;
-    const int slotRowH = compact ? 19 : 22;
+    auto leftCol = layoutFader (area, fader_, meter_, muteButton_, &soloButton_);
+    const int extra = std::clamp (leftCol.getHeight() - 294, 0, 192);
+    const int gainH = 54 + extra / 6;
+    const int sendsH = gainH;
+    const int sectionH = 15 + extra / 24;
+    const int modRowH = 19 + extra / 15;
+    const int slotRowH = 18 + extra / 17;
+    const bool compact = extra < 96;
 
     auto gainRow = leftCol.removeFromTop (gainH);
     const auto gainLeft = gainRow.removeFromLeft (gainRow.getWidth() / 2);
@@ -691,7 +627,7 @@ void MicChannelStrip::resized()
 BgmChannelStrip::BgmChannelStrip (VoxRackEngine& engine)
     : engine_ (engine)
 {
-    configureStripHeader (headerLabel_, u8 ("伴奏通道 (BGM)"), theme::kSuccessGreen);
+    configureStripHeader (headerLabel_, u8 ("伴奏通道"));
     addAndMakeVisible (headerLabel_);
 
     importButton_.onClick = [this]
@@ -722,11 +658,16 @@ BgmChannelStrip::BgmChannelStrip (VoxRackEngine& engine)
     addAndMakeVisible (trackTitleLabel_);
 
     timeLabel_.setText ("00:00 / 00:00", juce::dontSendNotification);
-    timeLabel_.setFont (VoxRackLookAndFeel::makeFont (10.5f, false));
-    timeLabel_.setColour (juce::Label::textColourId, theme::kTextMuted);
+    timeLabel_.setFont (VoxRackLookAndFeel::makeFont (16.f, true));
+    timeLabel_.setColour (juce::Label::textColourId, theme::kAccentCyan);
     timeLabel_.setJustificationType (juce::Justification::centred);
     addAndMakeVisible (timeLabel_);
 
+    playButton_.setTooltip (u8 ("播放伴奏"));
+    pauseButton_.setTooltip (u8 ("暂停伴奏"));
+    stopButton_.setTooltip (u8 ("停止伴奏"));
+    playButton_.setColour (juce::TextButton::buttonOnColourId, theme::kWarningAmber);
+    importButton_.setColour (juce::TextButton::buttonColourId, theme::kAccentCyanDim);
     playButton_.onClick = [this] { engine_.getBackingTrackPlayer().play(); };
     pauseButton_.onClick = [this] { engine_.getBackingTrackPlayer().pause(); };
     stopButton_.onClick = [this] { engine_.getBackingTrackPlayer().stop(); };
@@ -742,7 +683,19 @@ BgmChannelStrip::BgmChannelStrip (VoxRackEngine& engine)
 
     seekSlider_.setSliderStyle (juce::Slider::LinearHorizontal);
     seekSlider_.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
-    seekSlider_.setRange (0.0, 1.0, 0.001);
+    seekSlider_.setRange (0.0, 1.0, 0.00001);
+    seekSlider_.setComponentID ("backingPosition");
+    seekSlider_.setTitle (u8 ("伴奏进度"));
+    seekSlider_.setTooltip (u8 ("拖动波形定位播放位置"));
+    seekSlider_.setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+    seekSlider_.setScrollWheelEnabled (false);
+    seekSlider_.setSliderSnapsToMousePosition (true);
+    seekSlider_.onValueChange = [this]
+    {
+        auto& player = engine_.getBackingTrackPlayer();
+        const auto len = player.getLengthSeconds();
+        if (! isDraggingSeek_ && len > 0.0) player.setPositionSeconds (seekSlider_.getValue() * len);
+    };
     seekSlider_.onDragStart = [this] { isDraggingSeek_ = true; };
     seekSlider_.onDragEnd = [this]
     {
@@ -759,6 +712,7 @@ BgmChannelStrip::BgmChannelStrip (VoxRackEngine& engine)
         d.enabled = duckerToggle_.getToggleState();
         engine_.setAutoDuckerParams (d);
     };
+    duckerToggle_.getProperties().set ("switch", true);
     addAndMakeVisible (duckerToggle_);
 
     duckerDepthKnob_.setRange (-24.0, 0.0, 0.5);
@@ -781,7 +735,7 @@ BgmChannelStrip::BgmChannelStrip (VoxRackEngine& engine)
 
     addAndMakeVisible (duckGrMeter_);
 
-    configureVerticalFader (fader_, theme::kAccentEmerald);
+    configureVerticalFader (fader_, theme::kAccentBlue);
     fader_.onValueChange = [this]
     {
         auto m = engine_.getMixerParams();
@@ -805,11 +759,10 @@ BgmChannelStrip::BgmChannelStrip (VoxRackEngine& engine)
 
 void BgmChannelStrip::loadAudioFile (const juce::File& file)
 {
+    if (onImport) { onImport (file); return; }
     if (engine_.getBackingTrackPlayer().loadFile (file))
     {
-        trackTitleLabel_.setText (engine_.getBackingTrackPlayer().getCurrentTrackName(),
-                                  juce::dontSendNotification);
-        trackTitleLabel_.setColour (juce::Label::textColourId, theme::kTextPrimary);
+        syncFromEngine();
         if (onStatusMessage)
             onStatusMessage (u8 ("已加载伴奏: ") + file.getFileName(), false);
     }
@@ -834,8 +787,11 @@ void BgmChannelStrip::syncFromEngine()
     loopButton_.setToggleState (engine_.getBackingTrackPlayer().isLooping(), juce::dontSendNotification);
 
     const auto name = engine_.getBackingTrackPlayer().getCurrentTrackName();
-    if (name.isNotEmpty())
-        trackTitleLabel_.setText (name, juce::dontSendNotification);
+    trackTitleLabel_.setTooltip (name);
+    for (auto* b : { &playButton_, &pauseButton_, &stopButton_ }) b->setEnabled (name.isNotEmpty());
+    seekSlider_.setEnabled (name.isNotEmpty());
+    if (name.isEmpty() && ! seekSlider_.peaks.empty()) setWaveform ({});
+    trackTitleLabel_.setText (name.isEmpty() ? u8 ("拖拽或导入伴奏文件") : name, juce::dontSendNotification);
 }
 
 void BgmChannelStrip::updateRealtime (float bgmPeakDb, float duckGrDb)
@@ -851,7 +807,9 @@ void BgmChannelStrip::updateRealtime (float bgmPeakDb, float duckGrDb)
         const double norm = (len > 0.001) ? std::clamp (pos / len, 0.0, 1.0) : 0.0;
         seekSlider_.setValue (norm, juce::dontSendNotification);
     }
-    timeLabel_.setText (formatTimeMmSs (pos) + " / " + formatTimeMmSs (len), juce::dontSendNotification);
+    playButton_.setToggleState (player.isPlaying(), juce::dontSendNotification);
+    const double shown = isDraggingSeek_ ? seekSlider_.getValue() * len : pos;
+    timeLabel_.setText (formatTimeMmSs (shown) + "   /   " + formatTimeMmSs (len), juce::dontSendNotification);
 }
 
 bool BgmChannelStrip::isInterestedInFileDrag (const juce::StringArray& files)
@@ -894,10 +852,72 @@ juce::String BgmChannelStrip::formatTimeMmSs (double seconds)
     return juce::String::formatted ("%02d:%02d", total / 60, total % 60);
 }
 
+void BgmChannelStrip::setWaveform (const std::vector<float>& peaks)
+{
+    seekSlider_.peaks = peaks;
+    seekSlider_.repaint();
+}
+
+void BgmChannelStrip::WaveformSlider::paint (juce::Graphics& g)
+{
+    const int left = juce::roundToInt (getPositionOfValue (0));
+    const int right = juce::roundToInt (getPositionOfValue (1));
+    const int width = right - left;
+    if (width <= 0) return;
+    const int mid = getHeight() / 2;
+    const int cursor = juce::roundToInt (getPositionOfValue (getValue()));
+    g.setColour (theme::kBorder);
+    g.fillRect (left, mid, width, 1);
+    if (isEnabled())
+        for (int i = 0; i <= 8; ++i) g.fillRect (left + width * i / 8, 1, 1, getHeight() - 2);
+    const int bins = static_cast<int> (peaks.size());
+    for (int x = 0; bins > 0 && x < width; x += 2)
+    {
+        const int start = x * bins / width;
+        const int end = std::clamp ((x + 2) * bins / width, start + 1, bins);
+        const auto peak = *std::max_element (peaks.begin() + start, peaks.begin() + end);
+        const int h = std::max (1, juce::roundToInt (std::sqrt (std::clamp (peak, 0.f, 1.f)) * static_cast<float> (mid-2)));
+        g.setColour (left+x < cursor ? theme::kAccentCyan : theme::kAccentBlue.withAlpha (.68f));
+        g.fillRect (left+x, mid-h, 1, 2*h);
+    }
+    if (! isEnabled())
+    {
+        const auto cx = static_cast<float> (getWidth()) * .5f;
+        const auto cy = static_cast<float> (mid);
+        const auto r = std::min (22.f, cy - 1);
+        if (r < 10) return;
+        g.setColour (theme::kControlBg);
+        g.fillEllipse (cx-r, cy-r, r*2, r*2);
+        g.setColour (theme::kAccentCyan.withAlpha (.16f));
+        g.fillEllipse (cx-r, cy-r, r*2, r*2);
+        g.setColour (theme::kAccentCyan);
+        const auto d = r*.43f;
+        g.fillEllipse (cx-d, cy+d*.4f, d*.85f, d*.65f);
+        g.fillEllipse (cx+d*.24f, cy+d*.12f, d*.85f, d*.65f);
+        g.drawLine (cx-d*.24f, cy+d*.69f, cx-d*.24f, cy-d*.7f, 1.5f);
+        g.drawLine (cx+d, cy+d*.48f, cx+d, cy-d, 1.5f);
+        g.drawLine (cx-d*.34f, cy-d*.7f, cx+d*1.08f, cy-d, 2.4f);
+        return;
+    }
+    g.setColour (theme::kWarningAmber);
+    g.fillRect (cursor, 0, 1, getHeight());
+    g.fillEllipse (static_cast<float> (cursor)-3, 0, 6, 6);
+    if (hasKeyboardFocus (true) || isMouseOverOrDragging())
+    {
+        g.setColour (theme::kAccentCyan);
+        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (.5f), 3, 1);
+    }
+}
+
 void BgmChannelStrip::paint (juce::Graphics& g)
 {
-    drawStripCard (g, getLocalBounds(), theme::kSuccessGreen);
+    drawStripCard (g, getLocalBounds(), theme::kAccentBlue, "BGM");
 
+    const auto display = trackTitleLabel_.getBounds().getUnion (timeLabel_.getBounds()).expanded (0, 3).toFloat();
+    g.setColour (theme::kControlBg);
+    g.fillRoundedRectangle (display, 6);
+    g.setColour (theme::kBorder);
+    g.drawRoundedRectangle (display, 6, 1);
     if (isDragHovering_)
     {
         g.setColour (theme::kAccentCyan.withAlpha (0.18f));
@@ -913,34 +933,28 @@ void BgmChannelStrip::resized()
     headerLabel_.setBounds (area.removeFromTop (22));
     area.removeFromTop (4);
 
-    importButton_.setBounds (area.removeFromTop (26));
-    area.removeFromTop (4);
-    trackTitleLabel_.setBounds (area.removeFromTop (18));
-
-    auto transportRow = area.removeFromTop (26);
+    layoutFader (area, fader_, meter_, muteButton_);
+    const auto spacing = std::clamp ((area.getHeight() - 255) / 7, 5, 26);
+    area.removeFromTop (8);
+    importButton_.setBounds (area.removeFromTop (32));
+    area.removeFromTop (10);
+    trackTitleLabel_.setBounds (area.removeFromTop (22));
+    seekSlider_.setBounds (area.removeFromTop (std::clamp (area.getHeight() - 175 - spacing * 2, 30, 112)));
+    timeLabel_.setBounds (area.removeFromTop (24));
+    area.removeFromTop (9);
+    auto transportRow = area.removeFromTop (34);
     const int btnW = transportRow.getWidth() / 4;
     playButton_.setBounds (transportRow.removeFromLeft (btnW).reduced (1));
     pauseButton_.setBounds (transportRow.removeFromLeft (btnW).reduced (1));
     stopButton_.setBounds (transportRow.removeFromLeft (btnW).reduced (1));
     loopButton_.setBounds (transportRow.reduced (1));
 
-    seekSlider_.setBounds (area.removeFromTop (20));
-    timeLabel_.setBounds (area.removeFromTop (15));
-
-    area.removeFromTop (6);
+    area.removeFromTop (spacing);
     duckerToggle_.setBounds (area.removeFromTop (22));
-    auto duckKnobs = area.removeFromTop (66);
+    auto duckKnobs = area.removeFromTop (64 + spacing);
     duckerDepthKnob_.setBounds (duckKnobs.removeFromLeft (duckKnobs.getWidth() / 2));
     duckerThresholdKnob_.setBounds (duckKnobs);
     duckGrMeter_.setBounds (area.removeFromTop (18).reduced (0, 1));
-
-    area.removeFromTop (6);
-    muteButton_.setBounds (area.removeFromBottom (24).reduced (16, 0));
-    area.removeFromBottom (4);
-
-    auto meterCol = area.removeFromRight (28);
-    meter_.setBounds (meterCol.reduced (2, 4));
-    fader_.setBounds (area);
 }
 
 // =============================================================================
@@ -950,7 +964,7 @@ void BgmChannelStrip::resized()
 FxChannelStrip::FxChannelStrip (VoxRackEngine& engine)
     : engine_ (engine)
 {
-    configureStripHeader (headerLabel_, u8 ("效果总线 (FX)"), juce::Colour (0xffa855f7));
+    configureStripHeader (headerLabel_, u8 ("效果总线"));
     addAndMakeVisible (headerLabel_);
 
     reverbEnableToggle_.onClick = [this]
@@ -961,6 +975,7 @@ FxChannelStrip::FxChannelStrip (VoxRackEngine& engine)
         if (onParamsChanged)
             onParamsChanged();
     };
+    reverbEnableToggle_.getProperties().set ("switch", true);
     addAndMakeVisible (reverbEnableToggle_);
 
     reverbRoomKnob_.setRange (0.0, 1.0, 0.01);
@@ -993,6 +1008,7 @@ FxChannelStrip::FxChannelStrip (VoxRackEngine& engine)
         if (onParamsChanged)
             onParamsChanged();
     };
+    delayEnableToggle_.getProperties().set ("switch", true);
     addAndMakeVisible (delayEnableToggle_);
 
     delayTimeKnob_.setRange (20.0, 1000.0, 1.0, 250.0);
@@ -1080,7 +1096,7 @@ void FxChannelStrip::updateMeter (float fxPeakDb)
 
 void FxChannelStrip::paint (juce::Graphics& g)
 {
-    drawStripCard (g, getLocalBounds(), juce::Colour (0xffa855f7));
+    drawStripCard (g, getLocalBounds(), theme::kAccentViolet, "FX");
 }
 
 void FxChannelStrip::resized()
@@ -1089,27 +1105,22 @@ void FxChannelStrip::resized()
     headerLabel_.setBounds (area.removeFromTop (22));
     area.removeFromTop (4);
 
+    layoutFader (area, fader_, meter_, muteButton_);
+    const auto spacing = std::clamp ((area.getHeight() - 230) / 7, 6, 34);
+    area.removeFromTop (spacing);
     reverbEnableToggle_.setBounds (area.removeFromTop (22));
-    auto revRow = area.removeFromTop (66);
+    auto revRow = area.removeFromTop (68 + spacing);
     reverbRoomKnob_.setBounds (revRow.removeFromLeft (revRow.getWidth() / 2));
     reverbWetKnob_.setBounds (revRow);
 
-    area.removeFromTop (4);
+    area.removeFromTop (spacing);
     delayEnableToggle_.setBounds (area.removeFromTop (22));
-    auto dlyRow = area.removeFromTop (66);
+    auto dlyRow = area.removeFromTop (68 + spacing);
     delayTimeKnob_.setBounds (dlyRow.removeFromLeft (dlyRow.getWidth() / 2));
     delayWetKnob_.setBounds (dlyRow);
 
-    area.removeFromTop (4);
-    inspectFxButton_.setBounds (area.removeFromTop (24));
-
-    area.removeFromTop (6);
-    muteButton_.setBounds (area.removeFromBottom (24).reduced (16, 0));
-    area.removeFromBottom (4);
-
-    auto meterCol = area.removeFromRight (28);
-    meter_.setBounds (meterCol.reduced (2, 4));
-    fader_.setBounds (area);
+    area.removeFromTop (spacing);
+    inspectFxButton_.setBounds (area.removeFromTop (32));
 }
 
 // =============================================================================
@@ -1119,7 +1130,7 @@ void FxChannelStrip::resized()
 MasterChannelStrip::MasterChannelStrip (VoxRackEngine& engine)
     : engine_ (engine)
 {
-    configureStripHeader (headerLabel_, u8 ("主输出 (MASTER)"), theme::kWarningAmber);
+    configureStripHeader (headerLabel_, u8 ("主输出"));
     addAndMakeVisible (headerLabel_);
 
     limiterToggle_.onClick = [this]
@@ -1128,6 +1139,7 @@ MasterChannelStrip::MasterChannelStrip (VoxRackEngine& engine)
         m.streamLimiterEnabled = limiterToggle_.getToggleState();
         engine_.setMixerParams (m);
     };
+    limiterToggle_.getProperties().set ("switch", true);
     addAndMakeVisible (limiterToggle_);
 
     limiterCeilingKnob_.setRange (-6.0, 0.0, 0.1);
@@ -1171,6 +1183,11 @@ MasterChannelStrip::MasterChannelStrip (VoxRackEngine& engine)
     initMeterLabel (monitorPeakLabel_, "-inf dBFS", theme::kTextMuted);
     initMeterLabel (streamPeakLabel_, "-inf dBFS", theme::kTextMuted);
 
+    initMeterLabel (shortTerm_, {}, theme::kAccentCyan);
+    initMeterLabel (integrated_, {}, theme::kAccentCyan);
+    initMeterLabel (truePeak_, {}, theme::kWarningAmber);
+    resetLoudness_.onClick = [this] { engine_.analysis().requestReset(); };
+    addAndMakeVisible (resetLoudness_);
     addAndMakeVisible (monitorMeter_);
     addAndMakeVisible (streamMeter_);
 }
@@ -1186,6 +1203,12 @@ void MasterChannelStrip::syncFromEngine()
 
 void MasterChannelStrip::updateMeters (float monitorPeakDb, float streamPeakDb)
 {
+    const auto& analysis = engine_.analysis();
+    const auto db = [] (float value) { return value <= -99 ? juce::String ("--") : juce::String (value, 1); };
+    shortTerm_.setText ("S  " + db (analysis.shortTerm()) + " LUFS", juce::dontSendNotification);
+    integrated_.setText ("I  " + db (analysis.integrated()) + " LUFS", juce::dontSendNotification);
+    truePeak_.setText ("TP  " + db (analysis.truePeak()) + " dBTP", juce::dontSendNotification);
+    truePeak_.setColour (juce::Label::textColourId, analysis.truePeak() >= 0 ? theme::kRecordCrimson : theme::kWarningAmber);
     monitorMeter_.setLevelDb (monitorPeakDb);
     streamMeter_.setLevelDb (streamPeakDb);
     monitorPeakLabel_.setText (formatDbReadout (monitorPeakDb), juce::dontSendNotification);
@@ -1201,7 +1224,18 @@ juce::String MasterChannelStrip::formatDbReadout (float db)
 
 void MasterChannelStrip::paint (juce::Graphics& g)
 {
-    drawStripCard (g, getLocalBounds(), theme::kWarningAmber);
+    drawStripCard (g, getLocalBounds(), theme::kWarningAmber, "MASTER");
+    const auto scale = monitorMeter_.getBounds().reduced (0, 5);
+    if (scale.getHeight() < 28) return;
+    g.setFont (VoxRackLookAndFeel::makeFont (12.f));
+    for (int db : {0, -6, -12, -24, -36, -48, -60})
+    {
+        if (db == -6 && scale.getHeight() < 140) continue;
+        if ((db == -12 || db == -36 || db == -48) && scale.getHeight() < 78) continue;
+        const int y = scale.getY() - db * scale.getHeight() / 60;
+        g.setColour (db == 0 ? theme::kWarningAmber : theme::kTextMuted);
+        g.drawText (juce::String (db), getWidth()/2 - 18, y-7, 36, 14, juce::Justification::centred);
+    }
 }
 
 void MasterChannelStrip::resized()
@@ -1210,7 +1244,7 @@ void MasterChannelStrip::resized()
     headerLabel_.setBounds (area.removeFromTop (22));
     area.removeFromTop (4);
 
-    auto limRow = area.removeFromTop (72);
+    auto limRow = area.removeFromTop (area.getHeight() < 340 ? 60 : 72);
     const auto limLeft = limRow.removeFromLeft (limRow.getWidth() / 2);
     limiterToggle_.setBounds (limLeft.withSizeKeepingCentre (limLeft.getWidth(), 24));
     limiterCeilingKnob_.setBounds (limRow);
@@ -1221,6 +1255,12 @@ void MasterChannelStrip::resized()
     streamVolKnob_.setBounds (volRow);
 
     area.removeFromTop (6);
+    auto loudness = area.removeFromBottom (46);
+    auto row = loudness.removeFromTop (22);
+    shortTerm_.setBounds (row.removeFromLeft (row.getWidth() / 2));
+    integrated_.setBounds (row);
+    resetLoudness_.setBounds (loudness.removeFromRight (64).reduced (2, 1));
+    truePeak_.setBounds (loudness);
     auto titlesRow = area.removeFromTop (16);
     monitorMeterTitle_.setBounds (titlesRow.removeFromLeft (titlesRow.getWidth() / 2));
     streamMeterTitle_.setBounds (titlesRow);

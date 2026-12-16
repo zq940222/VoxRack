@@ -10,23 +10,43 @@ inline juce::String u8 (const char* utf8Text)
 }
 
 namespace theme {
-inline const juce::Colour kBackground     { 0xff0d0f14 };
-inline const juce::Colour kPanelSurface   { 0xff161a23 };
-inline const juce::Colour kPanelElevated  { 0xff222735 };
-inline const juce::Colour kControlBg      { 0xff090b10 };
-inline const juce::Colour kBorder         { 0xff252b38 };
-inline const juce::Colour kBorderLight    { 0xff363f52 };
+inline const juce::Colour kBackground     { 0xff0b1019 };
+inline const juce::Colour kPanelSurface   { 0xff151e2c };
+inline const juce::Colour kPanelElevated  { 0xff253348 };
+inline const juce::Colour kControlBg      { 0xff0b121e };
+inline const juce::Colour kBorder         { 0xff28374b };
+inline const juce::Colour kBorderLight    { 0xff42556f };
 inline const juce::Colour kGlassRim       { 0x1affffff };
-inline const juce::Colour kTextPrimary    { 0xfff3f6fc };
-inline const juce::Colour kTextSecondary  { 0xff94a3b8 };
-inline const juce::Colour kTextMuted      { 0xff5a667a };
-inline const juce::Colour kAccentCyan     { 0xff38bdf8 };
-inline const juce::Colour kAccentCyanDim  { 0xff0284c7 };
-inline const juce::Colour kAccentViolet   { 0xffa78bfa };
-inline const juce::Colour kAccentEmerald  { 0xff10b981 };
-inline const juce::Colour kRecordCrimson  { 0xfff43f5e };
-inline const juce::Colour kSuccessGreen   { 0xff10b981 };
-inline const juce::Colour kWarningAmber   { 0xfff59e0b };
+inline const juce::Colour kTextPrimary    { 0xfff3f7ff };
+inline const juce::Colour kTextSecondary  { 0xffb4c5da };
+inline const juce::Colour kTextMuted      { 0xff8da1bc };
+inline const juce::Colour kAccentCyan     { 0xff82d3ff };
+inline const juce::Colour kAccentCyanDim  { 0xff1464bb };
+inline const juce::Colour kAccentViolet   { 0xffb9a8ff };
+inline const juce::Colour kAccentEmerald  { 0xff51ddb9 };
+inline const juce::Colour kRecordCrimson  { 0xffff647c };
+inline const juce::Colour kSuccessGreen   { 0xff51ddb9 };
+inline const juce::Colour kWarningAmber   { 0xffffb05c };
+inline const juce::Colour kAccentBlue     { 0xff739eff };
+inline const juce::Colour kToolbar        { 0xff101925 };
+inline const juce::Colour kSelected       { 0xff1c477a };
+inline void drawPanel (juce::Graphics& g, juce::Rectangle<int> area, juce::Colour fill = kPanelSurface, float radius = 12.f)
+{
+    if (area.isEmpty()) return;
+    if (fill == kPanelSurface)
+    {
+        const auto r = area.toFloat();
+        g.setGradientFill (juce::ColourGradient (kPanelElevated.interpolatedWith (fill,.52f), r.getX(), r.getY(),
+                           fill, r.getX(), r.getY() + std::min (r.getHeight(), 160.f), false));
+    }
+    else g.setColour (fill);
+    g.fillRoundedRectangle (area.toFloat(), radius);
+    if (fill == kPanelSurface)
+    {
+        g.setColour (kBorder);
+        g.drawRoundedRectangle (area.toFloat().reduced (.5f), radius, 1.f);
+    }
+}
 } // namespace theme
 
 class VoxRackLookAndFeel final : public juce::LookAndFeel_V4
@@ -58,6 +78,10 @@ public:
                            juce::Slider::SliderStyle style,
                            juce::Slider& slider) override;
 
+    void drawButtonText (juce::Graphics&, juce::TextButton&, bool, bool) override;
+    void drawTabButton (juce::TabBarButton&, juce::Graphics&, bool, bool) override;
+    juce::Label* createSliderTextBox (juce::Slider&) override;
+    void drawLabel (juce::Graphics&, juce::Label&) override;
     void drawButtonBackground (juce::Graphics& g,
                                juce::Button& button,
                                const juce::Colour& backgroundColour,

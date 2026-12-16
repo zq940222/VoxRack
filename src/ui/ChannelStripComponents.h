@@ -9,6 +9,7 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <vector>
 
 namespace voxrack {
 
@@ -35,9 +36,12 @@ public:
     std::function<void()> onParamsChanged;
     std::function<void (const juce::String& message, bool isError)> onStatusMessage;
 
+    void showAddPluginMenu (int slotIndex);
+    void showOccupiedSlotMenu (int slotIndex);
     void syncFromEngine();
     void setSelectedInspector (InspectorTarget target);
     void updateMeter (float micPeakDb);
+    void lockInput (bool lock) { inputGainKnob_.setEnabled (! lock); monoToStereoToggle_.setEnabled (! lock); }
 
     void paint (juce::Graphics& g) override;
     void resized() override;
@@ -88,8 +92,6 @@ private:
         juce::Rectangle<int> bypassBounds_;
     };
 
-    void showAddPluginMenu (int slotIndex);
-    void showOccupiedSlotMenu (int slotIndex);
     void instantiatePluginAsync (int slotIndex, const juce::PluginDescription& desc);
     void refreshPluginSlots();
 
@@ -126,11 +128,13 @@ class BgmChannelStrip final : public juce::Component,
 public:
     explicit BgmChannelStrip (VoxRackEngine& engine);
     ~BgmChannelStrip() override = default;
+    std::function<void (const juce::File&)> onImport;
 
     std::function<void (const juce::String& message, bool isError)> onStatusMessage;
 
     void syncFromEngine();
     void updateRealtime (float bgmPeakDb, float duckGrDb);
+    void setWaveform (const std::vector<float>& peaks);
 
     // juce::FileDragAndDropTarget
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
@@ -159,7 +163,12 @@ private:
     juce::TextButton pauseButton_ { u8 ("⏸") };
     juce::TextButton stopButton_ { u8 ("■") };
     juce::TextButton loopButton_ { u8 ("循环") };
-    juce::Slider seekSlider_;
+    struct WaveformSlider final : juce::Slider
+    {
+        std::vector<float> peaks;
+        void paint (juce::Graphics&) override;
+    };
+    WaveformSlider seekSlider_;
 
     juce::ToggleButton duckerToggle_ { u8 ("说话闪避") };
     LabeledKnob duckerDepthKnob_ { u8 ("闪避深度"), " dB" };
@@ -247,6 +256,8 @@ private:
     PeakMeterComponent streamMeter_;
     juce::Label monitorPeakLabel_;
     juce::Label streamPeakLabel_;
+    juce::TextButton resetLoudness_ { u8 ("重置") };
+    juce::Label shortTerm_, integrated_, truePeak_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MasterChannelStrip)
 };

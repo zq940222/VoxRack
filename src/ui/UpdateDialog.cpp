@@ -334,38 +334,38 @@ UpdateContentComponent::UpdateContentComponent (
       onDismissRequested_ (std::move (onDismissRequested))
 {
     // Header card controls
-    titleLabel_.setText (u8 ("VoxRack 新版本可用"), juce::dontSendNotification);
-    titleLabel_.setFont (VoxRackLookAndFeel::makeFont (16.5f, true));
+    titleLabel_.setText (u8 ("发现新版 VoxRack"), juce::dontSendNotification);
+    titleLabel_.setFont (VoxRackLookAndFeel::makeFont (20.0f, true));
     titleLabel_.setColour (juce::Label::textColourId, theme::kTextPrimary);
     titleLabel_.setJustificationType (juce::Justification::centredLeft);
     addAndMakeVisible (titleLabel_);
 
-    versionPillLabel_.setFont (VoxRackLookAndFeel::makeFont (12.0f, true));
+    versionPillLabel_.setFont (VoxRackLookAndFeel::makeFont (14.0f, true));
     versionPillLabel_.setColour (juce::Label::textColourId, theme::kAccentCyan);
     versionPillLabel_.setJustificationType (juce::Justification::centred);
     versionPillLabel_.setMinimumHorizontalScale (0.8f);
     addAndMakeVisible (versionPillLabel_);
 
-    integrityBadgeLabel_.setFont (VoxRackLookAndFeel::makeFont (11.5f, true));
+    integrityBadgeLabel_.setFont (VoxRackLookAndFeel::makeFont (13.0f, true));
     integrityBadgeLabel_.setJustificationType (juce::Justification::centredLeft);
     integrityBadgeLabel_.setMinimumHorizontalScale (0.78f);
     addAndMakeVisible (integrityBadgeLabel_);
 
-    assetMetaLabel_.setFont (VoxRackLookAndFeel::makeFont (11.5f, false));
+    assetMetaLabel_.setFont (VoxRackLookAndFeel::makeFont (13.0f, false));
     assetMetaLabel_.setColour (juce::Label::textColourId, theme::kTextSecondary);
     assetMetaLabel_.setJustificationType (juce::Justification::centredRight);
     assetMetaLabel_.setMinimumHorizontalScale (0.78f);
     addAndMakeVisible (assetMetaLabel_);
 
-    publishMetaLabel_.setFont (VoxRackLookAndFeel::makeFont (11.0f, false));
+    publishMetaLabel_.setFont (VoxRackLookAndFeel::makeFont (13.0f, false));
     publishMetaLabel_.setColour (juce::Label::textColourId, theme::kTextMuted);
     publishMetaLabel_.setJustificationType (juce::Justification::centredLeft);
     publishMetaLabel_.setMinimumHorizontalScale (0.8f);
     addAndMakeVisible (publishMetaLabel_);
 
     // Release notes controls
-    notesTitleLabel_.setText (u8 ("更新说明 (Release Notes)"), juce::dontSendNotification);
-    notesTitleLabel_.setFont (VoxRackLookAndFeel::makeFont (12.5f, true));
+    notesTitleLabel_.setText (u8 ("更新说明"), juce::dontSendNotification);
+    notesTitleLabel_.setFont (VoxRackLookAndFeel::makeFont (16.0f, true));
     notesTitleLabel_.setColour (juce::Label::textColourId, theme::kAccentCyan);
     notesTitleLabel_.setJustificationType (juce::Justification::centredLeft);
     addAndMakeVisible (notesTitleLabel_);
@@ -375,28 +375,28 @@ UpdateContentComponent::UpdateContentComponent (
     releaseNotesEditor_.setScrollbarsShown (true);
     releaseNotesEditor_.setColour (juce::TextEditor::backgroundColourId, theme::kControlBg);
     releaseNotesEditor_.setColour (juce::TextEditor::textColourId, theme::kTextPrimary);
-    releaseNotesEditor_.setColour (juce::TextEditor::outlineColourId, theme::kBorderLight);
-    releaseNotesEditor_.setColour (juce::TextEditor::focusedOutlineColourId, theme::kBorderLight);
-    releaseNotesEditor_.setFont (VoxRackLookAndFeel::makeFont (12.0f, false));
+    releaseNotesEditor_.setColour (juce::TextEditor::outlineColourId, theme::kBorder);
+    releaseNotesEditor_.setColour (juce::TextEditor::focusedOutlineColourId, theme::kAccentCyan);
+    releaseNotesEditor_.setFont (VoxRackLookAndFeel::makeFont (15.0f, false));
     addAndMakeVisible (releaseNotesEditor_);
 
     // Progress & status card controls
     progressBar_ = std::make_unique<UpdateProgressBar>();
     addAndMakeVisible (*progressBar_);
 
-    statusLabel_.setFont (VoxRackLookAndFeel::makeFont (12.0f, false));
+    statusLabel_.setFont (VoxRackLookAndFeel::makeFont (13.0f, false));
     statusLabel_.setColour (juce::Label::textColourId, theme::kTextSecondary);
     statusLabel_.setJustificationType (juce::Justification::centredLeft);
     statusLabel_.setMinimumHorizontalScale (0.75f);
     addAndMakeVisible (statusLabel_);
 
-    byteCounterLabel_.setFont (VoxRackLookAndFeel::makeFont (11.5f, true));
+    byteCounterLabel_.setFont (VoxRackLookAndFeel::makeFont (13.0f, true));
     byteCounterLabel_.setColour (juce::Label::textColourId, theme::kTextSecondary);
     byteCounterLabel_.setJustificationType (juce::Justification::centredRight);
     byteCounterLabel_.setMinimumHorizontalScale (0.8f);
     addAndMakeVisible (byteCounterLabel_);
 
-    recordingHintLabel_.setFont (VoxRackLookAndFeel::makeFont (11.5f, true));
+    recordingHintLabel_.setFont (VoxRackLookAndFeel::makeFont (13.0f, true));
     recordingHintLabel_.setColour (juce::Label::textColourId, theme::kRecordCrimson);
     recordingHintLabel_.setJustificationType (juce::Justification::centredLeft);
     recordingHintLabel_.setMinimumHorizontalScale (0.78f);

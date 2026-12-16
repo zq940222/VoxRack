@@ -10,7 +10,7 @@ class MainWindow final : public juce::DocumentWindow
 public:
     explicit MainWindow (const juce::String& name)
         : DocumentWindow (name,
-                          juce::Colour (0xff15171c),
+                          voxrack::theme::kBackground,
                           DocumentWindow::allButtons)
     {
         setUsingNativeTitleBar (true);
@@ -51,6 +51,13 @@ public:
 
     void systemRequestedQuit() override
     {
+        if (mainWindow_)
+            if (auto* ui = dynamic_cast<voxrack::MainComponent*> (mainWindow_->getContentComponent()); ui && ui->protectedShow())
+            {
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                    juce::String::fromUTF8 ("演出保护"), juce::String::fromUTF8 ("请在现场控制页解除演出锁后再退出。"));
+                return;
+            }
         quit();
     }
 

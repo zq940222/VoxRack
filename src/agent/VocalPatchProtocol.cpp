@@ -883,11 +883,21 @@ void AgentTuningSession::preserveManualChanges (const EngineStateSnapshot& live)
     preserve (live.mixer.bgmMute, a.mixer.bgmMute, b.mixer.bgmMute);
     preserve (live.mixer.fxFaderDb, a.mixer.fxFaderDb, b.mixer.fxFaderDb);
     preserve (live.mixer.fxMute, a.mixer.fxMute, b.mixer.fxMute);
+    // The agent controls the program chain. Never roll back live-only mixer edits.
+    a.mixer.cue = b.mixer.cue = live.mixer.cue;
+    a.mixer.padFaderDb = b.mixer.padFaderDb = live.mixer.padFaderDb;
+    a.mixer.lowLatency = b.mixer.lowLatency = live.mixer.lowLatency;
     preserve (live.mixer.monitorVolumeDb, a.mixer.monitorVolumeDb, b.mixer.monitorVolumeDb);
     preserve (live.mixer.softwareMonitorEnabled, a.mixer.softwareMonitorEnabled, b.mixer.softwareMonitorEnabled);
     preserve (live.mixer.streamVolumeDb, a.mixer.streamVolumeDb, b.mixer.streamVolumeDb);
     preserve (live.mixer.streamLimiterEnabled, a.mixer.streamLimiterEnabled, b.mixer.streamLimiterEnabled);
     preserve (live.mixer.streamLimiterCeilingDb, a.mixer.streamLimiterCeilingDb, b.mixer.streamLimiterCeilingDb);
+    a.vocal.dynamicEq = b.vocal.dynamicEq = live.vocal.dynamicEq;
+    a.vocal.multi = b.vocal.multi = live.vocal.multi;
+    a.vocal.order = b.vocal.order = live.vocal.order;
+    a.vocal.tune = b.vocal.tune = live.vocal.tune;
+    a.vocal.match = b.vocal.match = live.vocal.match;
+    a.vocal.bypass = b.vocal.bypass = live.vocal.bypass;
     preserve (live.vocal.gate.enabled, a.vocal.gate.enabled, b.vocal.gate.enabled);
     preserve (live.vocal.gate.thresholdDb, a.vocal.gate.thresholdDb, b.vocal.gate.thresholdDb);
     preserve (live.vocal.gate.attackMs, a.vocal.gate.attackMs, b.vocal.gate.attackMs);

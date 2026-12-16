@@ -836,6 +836,12 @@ void LocalControlServer::handleClientConnection (juce::StreamingSocket& client,
                                                                static_cast<int> (contentLength))
                                      : juce::String();
 
+    if (method == "POST" && engine_.showLocked())
+    {
+        writeHttpError (client, 423, "Locked", "Show lock is active.");
+        return;
+    }
+
     // 6. Dispatch routes
     if (path == "/v1/status")
     {
@@ -993,6 +999,10 @@ void LocalControlServer::handleGetStatus (juce::StreamingSocket& client)
     metersObj->setProperty ("streamPeakDb", sanitizeFiniteFloat (meters.streamPeakDb, -100.0f));
     metersObj->setProperty ("compGrDb", sanitizeFiniteFloat (meters.compGrDb, 0.0f));
     metersObj->setProperty ("duckGrDb", sanitizeFiniteFloat (meters.duckGrDb, 0.0f));
+    const auto& analysis = engine_.analysis();
+    metersObj->setProperty ("shortTermLufs", sanitizeFiniteFloat (analysis.shortTerm(), -100.0f));
+    metersObj->setProperty ("integratedLufs", sanitizeFiniteFloat (analysis.integrated(), -100.0f));
+    metersObj->setProperty ("truePeakDbtp", sanitizeFiniteFloat (analysis.truePeak(), -100.0f));
     root->setProperty ("meters", juce::var (metersObj));
 
     const bool hasHistory = tuningSession_.hasHistory();
@@ -1279,6 +1289,9 @@ void LocalControlServer::handleGetScenes (juce::StreamingSocket& client)
         sObj->setProperty ("id", p.id);
         sObj->setProperty ("name", p.name);
         sObj->setProperty ("isFactory", p.isFactory);
+        sObj->setProperty ("category", p.category);
+        sObj->setProperty ("favorite", p.favorite);
+        sObj->setProperty ("recall", p.recall);
         sObj->setProperty ("active", p.id == currentActiveId);
         scenesArr.add (juce::var (sObj));
     };
@@ -1485,21 +1498,18 @@ void LocalControlServer::handlePostSceneSave (juce::StreamingSocket& client,
     {
         const juce::ScopedLock lock (controlMutex_);
 
-        ScenePreset preset {};
+        auto preset = SceneManager::capture (engine_);
+        preset.id.clear();
         preset.name = name;
-        preset.isFactory = false;
-        preset.mixer = engine_.getMixerParams();
-        preset.vocal = engine_.getVocalChainParams();
-        preset.reverb = engine_.getReverbParams();
-        preset.delay = engine_.getDelayParams();
-        preset.ducker = engine_.getAutoDuckerParams();
-        preset.plugins = engine_.getPluginRack().captureSnapshots();
 
         for (const auto& existing : sceneManager_.getUserPresets())
         {
             if (existing.name == name)
             {
                 preset.id = existing.id;
+                preset.favorite = existing.favorite;
+                preset.category = existing.category;
+                preset.recall = existing.recall;
                 break;
             }
         }

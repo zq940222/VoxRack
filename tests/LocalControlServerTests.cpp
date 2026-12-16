@@ -377,6 +377,11 @@ private:
         const auto file = tempDir.dir.getChildFile ("scenes.json");
         file.createDirectory();
         file.getChildFile ("occupied").replaceWithText ("blocked");
+        engine.lockShow (true);
+        expect (client.getStatus().ok);
+        expectEquals (client.saveScene ("test").httpStatus, 423);
+        expectEquals (client.applyPatch (R"({"vocal":{"eq":{"hpfHz":143}}})").httpStatus, 423);
+        engine.lockShow (false);
         expectEquals (client.saveScene ("test").httpStatus, 500);
         expect (scenes.getUserPresets().empty());
         expect (server.getActiveSceneId().isEmpty());
@@ -444,6 +449,9 @@ private:
             if (obj != nullptr)
             {
                 expectEquals (obj->getProperty ("activeSceneId").toString(), juce::String ("factory-live-chat"));
+                const auto& meters = obj->getProperty ("meters");
+                expect (meters.hasProperty ("shortTermLufs") && meters.hasProperty ("integratedLufs")
+                        && meters.hasProperty ("truePeakDbtp"));
                 expectWithinAbsoluteError (static_cast<double> (obj->getProperty ("sampleRate")), 48000.0, 1.0e-3);
             }
         }
@@ -535,6 +543,23 @@ private:
                 savedSceneId = saveObj->getProperty ("id").toString();
             expect (savedSceneId.isNotEmpty());
             expectEquals (server.getActiveSceneId(), savedSceneId);
+
+            // Desktop metadata must survive an agent overwriting the same sound.
+            {
+                const juce::ScopedLock lock (server.getControlMutex());
+                auto edited = sceneManager.getUserPresets().at (0);
+                edited.favorite = true;
+                edited.category = "Vocal";
+                edited.recall = voxrack::ScenePreset::voice;
+                expect (sceneManager.storePreset (tempDir.dir.getChildFile ("scenes.json"), edited).wasOk());
+            }
+            expect (client.saveScene (sceneName).ok);
+            {
+                const juce::ScopedLock lock (server.getControlMutex());
+                const auto& edited = sceneManager.getUserPresets().at (0);
+                expect (edited.favorite && edited.category == "Vocal" && edited.recall == voxrack::ScenePreset::voice,
+                        "Overwriting a scene must preserve its recall options");
+            }
 
             const auto listRes = client.listScenes();
             expect (listRes.ok, "listScenes should succeed: " + listRes.error);

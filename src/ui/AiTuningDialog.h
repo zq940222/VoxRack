@@ -44,6 +44,7 @@ public:
 
     void syncFromSession (bool fromExternalMutation = false);
     void cancelActiveOperations();
+    void setSingingReport (const VoiceAnalysisReport&, const juce::String&);
 
     void paint (juce::Graphics& g) override;
     void resized() override;
@@ -116,6 +117,7 @@ private:
     std::array<std::unique_ptr<juce::TextButton>, 4> goalChipButtons_;
     int selectedChipIndex_ = 0;
     juce::TextEditor customGoalEditor_;
+    juce::String singingGoal_;
 
     // Step 3: Dual-mode Tabs
     juce::TabbedComponent tabs_ { juce::TabbedButtonBar::TabsAtTop };
@@ -154,6 +156,10 @@ public:
 
     void syncFromSession (bool fromExternalMutation = false);
     void cancelActiveOperations();
+    void setSingingReport (const VoiceAnalysisReport& report, const juce::String& goal)
+    {
+        if (content_) content_->setSingingReport (report, goal);
+    }
     void closeButtonPressed() override;
 
 private:

@@ -4,7 +4,7 @@ if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS deployment version")
 endif()
 
-project(VoxRack VERSION 0.1.1)
+project(VoxRack VERSION 1.0.0)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,6 +20,21 @@ FetchContent_Declare(
     GIT_SHALLOW    TRUE
 )
 FetchContent_MakeAvailable(JUCE)
+
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+
+# Header-only dependencies. Skip their example projects and nested git fetch.
+FetchContent_Declare(vrstretch
+    URL https://codeload.github.com/Signalsmith-Audio/signalsmith-stretch/tar.gz/refs/tags/1.4.0
+    URL_HASH SHA256=077235709ecf2a358545e3ca7bdf32859f70f5c9afb4493e078bd753c9aff284
+    SOURCE_SUBDIR include)
+FetchContent_Declare(vrlinear
+    URL https://codeload.github.com/Signalsmith-Audio/linear/tar.gz/refs/tags/0.6.4
+    URL_HASH SHA256=2cb10d84b96c626255ab46c4aa4c80f64ae532be487063cff6a08903c1445a56
+    SOURCE_SUBDIR include)
+FetchContent_MakeAvailable(vrstretch vrlinear)
 
 # ------------------------------------------------------------------------------
 # VoxRackCore (static library shared by VoxRack GUI app and VoxRackTests)
@@ -45,9 +60,16 @@ add_library(VoxRackCore STATIC
     src/audio/MultiStemRecorder.cpp
     src/audio/BackingTrackPlayer.h
     src/audio/BackingTrackPlayer.cpp
+    src/audio/Soundboard.cpp
+    src/audio/RecordingStudio.cpp
+    src/audio/StudioJob.cpp
+    src/audio/MixConsole.cpp
+    src/audio/MixPlan.cpp
+    src/audio/ConsoleLinks.cpp
     src/audio/VoxRackEngine.h
     src/audio/VoxRackEngine.cpp
     src/dsp/VocalDspParams.h
+    src/dsp/VocalDspParams.cpp
     src/dsp/VocalChannelDsp.h
     src/dsp/VocalChannelDsp.cpp
     src/dsp/MasterLimiter.h
@@ -58,12 +80,20 @@ add_library(VoxRackCore STATIC
     src/dsp/AutoDucker.cpp
     src/dsp/VoiceAnalyzer.h
     src/dsp/VoiceAnalyzer.cpp
+    src/dsp/Pitch.cpp
+    src/dsp/Singing.cpp
+    src/dsp/LiveAnalysis.cpp
     src/hosting/PluginManager.h
     src/hosting/PluginManager.cpp
     src/hosting/PluginRack.h
     src/hosting/PluginRack.cpp
     src/state/SceneManager.h
     src/state/SceneManager.cpp
+    src/state/Setlist.cpp
+    src/state/LiveControl.cpp
+    src/state/ReleaseSupport.cpp
+    src/agent/PhoneRemote.cpp
+    src/ui/GlobalHotkeys.cpp
     src/update/SemVer.h
     src/update/SemVer.cpp
     src/update/UpdateManager.h
@@ -71,6 +101,12 @@ add_library(VoxRackCore STATIC
     src/update/UpdateInstaller.h
     src/update/UpdateInstaller.cpp
 )
+
+if(MSVC)
+    set_source_files_properties(src/audio/BackingTrackPlayer.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
+endif()
+target_include_directories(VoxRackCore SYSTEM PRIVATE
+    "${vrstretch_SOURCE_DIR}/include" "${vrlinear_SOURCE_DIR}/include")
 
 target_include_directories(VoxRackCore
     PUBLIC
@@ -90,6 +126,12 @@ target_compile_definitions(VoxRackCore
 
 if(APPLE)
     target_compile_definitions(VoxRackCore PUBLIC JUCE_PLUGINHOST_AU=1)
+    target_sources(VoxRackCore PRIVATE src/audio/DesktopCapture_mac.mm)
+    set_source_files_properties(src/audio/DesktopCapture_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(VoxRackCore PUBLIC "-framework Carbon" "-framework ScreenCaptureKit" "-framework CoreMedia")
+elseif(WIN32)
+    target_sources(VoxRackCore PRIVATE src/audio/DesktopCapture_win.cpp)
+    target_link_libraries(VoxRackCore PUBLIC ole32 uuid)
 endif()
 
 if(WIN32 AND NOT VOXRACK_ASIO_SDK_DIR STREQUAL "")
@@ -139,6 +181,7 @@ juce_add_gui_app(VoxRack
     BUNDLE_ID "com.voxrack.app"
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/VoxRack_1024.png"
     ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/VoxRack_128.png"
+    PLIST_TO_MERGE "<plist><dict><key>NSLocalNetworkUsageDescription</key><string>开启手机遥控时，允许同一局域网内已配对的手机控制演出。</string><key>NSAudioCaptureUsageDescription</key><string>仅在你开启系统采集后，将其他应用的声音接入混音台。</string></dict></plist>"
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "VoxRack 需要访问麦克风以进行实时调音、监听和录音。"
 )
@@ -162,6 +205,14 @@ target_sources(VoxRack
         src/ui/SettingsDialog.cpp
         src/ui/MainComponent.h
         src/ui/MainComponent.cpp
+        src/ui/LivePanels.cpp
+        src/ui/StageComponent.cpp
+        src/ui/ProfessionalChannel.cpp
+        src/ui/ConsoleComponent.cpp
+        src/ui/StudioComponent.cpp
+        src/ui/SingingComponent.cpp
+        src/ui/LiveDesk.cpp
+        src/ui/GuideComponent.cpp
 )
 
 target_link_libraries(VoxRack
@@ -201,6 +252,17 @@ target_link_libraries(VoxRackCLI
 )
 
 if(APPLE)
+    set(vr_notice_dir "$<TARGET_BUNDLE_DIR:VoxRack>/Contents/Resources")
+else()
+    set(vr_notice_dir "$<TARGET_FILE_DIR:VoxRack>")
+endif()
+foreach(dep vrstretch vrlinear)
+    add_custom_command(TARGET VoxRack POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${${dep}_SOURCE_DIR}/LICENSE.txt" "${vr_notice_dir}/${dep}-LICENSE.txt")
+endforeach()
+
+if(APPLE)
     add_dependencies(VoxRack VoxRackCLI)
     add_custom_command(TARGET VoxRack POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -220,11 +282,23 @@ juce_add_console_app(VoxRackTests
 target_sources(VoxRackTests
     PRIVATE
         tests/TestMain.cpp
+        tests/StudioTests.cpp
+        tests/SingingTests.cpp
+        tests/LiveControlTests.cpp
+        tests/ReleaseTests.cpp
+        tests/InterfaceTests.cpp
+        src/ui/TopBarComponent.cpp
+        src/ui/ChannelStripComponents.cpp
+        tests/ConsoleTests.cpp
+        tests/WorkflowTests.cpp
         tests/VocalDspTests.cpp
         tests/FxAndDuckerTests.cpp
         tests/DriftFifoTests.cpp
         tests/RecorderTests.cpp
         tests/BackingTrackTests.cpp
+        src/ui/StageComponent.cpp
+        src/ui/LivePanels.cpp
+        src/ui/VoxRackLookAndFeel.cpp
         tests/PluginRackTests.cpp
         tests/EngineAndSceneTests.cpp
         tests/VoiceAnalyzerTests.cpp

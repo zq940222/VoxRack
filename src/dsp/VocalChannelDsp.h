@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_dsp/juce_dsp.h>
 
 #include "dsp/VocalDspParams.h"
 
@@ -10,6 +11,8 @@
 
 namespace voxrack {
 
+class LiveAnalysis;
+class VocalTune;
 class VocalChannelDsp
 {
 public:
@@ -19,7 +22,14 @@ public:
     void prepare (double sampleRate, int maxBlockSize, int numChannels);
     void reset();
     void setParams (const VocalChainParams& params);
-    void process (juce::AudioBuffer<float>& buffer);
+    void process (juce::AudioBuffer<float>& buffer, LiveAnalysis* analysis = nullptr, VocalTune* pitch = nullptr);
+    struct Meter
+    {
+        float inputDb = -100, outputDb = -100;
+        std::array<float, 3> reduction {};
+    };
+    Meter meter (VocalChainParams::Module) const noexcept;
+    const VocalChainParams& audioParams() const noexcept { return activeParams_; } // audio thread only
     float getCompressorGainReductionDb() const noexcept;
 
 private:
@@ -62,6 +72,25 @@ private:
     void processEq (juce::AudioBuffer<float>& buffer, const VocalEqParams& eq) noexcept;
     void processCompressor (juce::AudioBuffer<float>& buffer, const CompressorParams& comp) noexcept;
     void processDeEsser (juce::AudioBuffer<float>& buffer, const DeEsserParams& deEsser) noexcept;
+
+    struct Level
+    {
+        std::atomic<float> input { -100 }, output { -100 };
+        std::array<std::atomic<float>, 3> reduction {};
+    };
+    std::array<Level, VocalChainParams::count> levels_;
+    struct Detector
+    {
+        double env = 0, reduction = 0, attack = 0, release = 0;
+        void configure (double ms, double recovery, double rate);
+        double track (double peak, double threshold, double slope, double limit);
+    };
+    std::array<Detector, 3> eqDetectors_, bandDetectors_;
+    std::array<BiquadFilter, 3> resonators_;
+    juce::dsp::LinkwitzRileyFilter<double> lowSplit_, highSplit_, alignLow_;
+    std::array<juce::SmoothedValue<float>, 3> bandGain_;
+    void processDynamic (juce::AudioBuffer<float>&);
+    void processMulti (juce::AudioBuffer<float>&);
 
     static double calcTimeCoeff (double timeMs, double sampleRate) noexcept;
 

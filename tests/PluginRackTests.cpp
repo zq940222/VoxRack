@@ -73,6 +73,7 @@ public:
 
     void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override
     {
+        if (name_ == "Exception") throw 42;
         const float g = gain_.load (std::memory_order_acquire);
         buffer.applyGain (g);
     }
@@ -218,6 +219,61 @@ public:
 
     void runTest() override
     {
+        beginTest ("Non-finite plug-in output restores input and bypasses the failed instance");
+        {
+            voxrack::PluginRack rack;
+            rack.prepare (kSampleRate, kBlockSize);
+            auto plugin = std::make_unique<MockGainPlugin> (std::numeric_limits<float>::quiet_NaN(), 128);
+            auto* raw = plugin.get();
+            rack.setSlotInstance (0, std::move (plugin), "Broken", "broken");
+            juce::AudioBuffer<float> block (2,kBlockSize);
+            for (int i = 0; i < kBlockSize; ++i)
+                for (int c=0; c<2; ++c) block.setSample (c,i,.25f);
+            rack.process (block);
+            expectWithinAbsoluteError (block.getSample (0,0),.25f,.0001f);
+            expect (rack.isSlotBypassed (0));
+            expectEquals (rack.getTotalLatencySamples(), 0);
+            expect (rack.captureSnapshots().front().bypassed);
+            raw->setGain (.5f);
+            rack.process (block);
+            expectWithinAbsoluteError (block.getSample (1,0),.25f,.0001f);
+            rack.setSlotBypassed (0,false);
+            expect (! rack.isSlotBypassed (0));
+            expectEquals (rack.getTotalLatencySamples(), 128);
+        }
+        beginTest ("A throwing processor is isolated and reports its fault once");
+        {
+            voxrack::PluginRack rack;
+            rack.prepare (kSampleRate, kBlockSize);
+            rack.setSlotInstance (0, std::make_unique<MockGainPlugin> (1,0,"Exception"), "Throw", "throw");
+            juce::AudioBuffer<float> block (2,kBlockSize);
+            block.clear();
+            block.setSample (0,4,.125f);
+            rack.process (block);
+            expect (rack.slotFailed (0) && rack.takeFault());
+            expectWithinAbsoluteError (block.getSample (0,4),.125f,.0001f);
+            rack.process (block);
+            expect (! rack.takeFault());
+            rack.moveSlot (0,1);
+            expect (rack.slotFailed (1) && ! rack.slotFailed (0));
+        }
+        beginTest ("Slot load and latency follow the active instance through moves and bypass");
+        {
+            voxrack::PluginRack rack;
+            rack.prepare (kSampleRate, kBlockSize);
+            rack.setSlotInstance (0, std::make_unique<MockGainPlugin> (0.9f, 96), "gain", "gain");
+            juce::AudioBuffer<float> block (2, kBlockSize);
+            block.clear();
+            for (int i = 0; i < 100; ++i)
+                rack.process (block);
+            expect (rack.performance (0).loadPercent > 0.0f);
+            rack.moveSlot (0, 1);
+            expectEquals (rack.performance (1).latency, 96);
+            expectEquals (rack.performance (0).latency, 0);
+            rack.setSlotBypassed (1, true);
+            expectEquals (rack.performance (1).loadPercent, 0.0f);
+            expectEquals (rack.performance (1).latency, 0);
+        }
         testCascadedGainAndLatency();
         testBypassMoveSlotAndFadeEnvelope();
         testSnapshotsRestoreAndCorruptGracefulDegradation();
@@ -407,6 +463,16 @@ private:
         mixedSnapshots[1].stateBase64 = "###INVALID_BASE64###";
 
         mixedSnapshots[2] = snapshots[0]; // valid knownId, valid Base64 (0.375f), bypassed=true
+
+        // Chain import is strict, unlike best-effort session recovery. Even a failure
+        // after one successful instantiation must leave the current rack intact.
+        auto damaged = snapshots;
+        damaged[1] = mixedSnapshots[1];
+        expect (! rack.applySnapshots (damaged, &manager, true));
+        expect (rack.isSlotBypassed (0) && rack.getSlotDisplayName (1) == "FreshGain");
+        expect (rack.applySnapshots (snapshots, &manager, true));
+        expect (rack.isSlotBypassed (0) && ! rack.isSlotOccupied (1));
+        expectEquals (rack.captureSnapshots()[0].stateBase64, snapshots[0].stateBase64);
 
         rack.applySnapshots (mixedSnapshots, &manager);
 

@@ -18,12 +18,13 @@ public:
     explicit EffectInspectorComponent (VoxRackEngine& engine);
     ~EffectInspectorComponent() override = default;
 
-    std::function<void()> onParamsChanged;
+    std::function<void()> onParamsChanged, onCollapse;
 
     void setTarget (InspectorTarget target);
     InspectorTarget getTarget() const noexcept { return currentTarget_; }
 
     void syncFromEngine();
+    void updateSpectrum();
     void updateCompressorGr (float compGrDb);
 
     void paint (juce::Graphics& g) override;
@@ -34,7 +35,9 @@ private:
     class EqCurveDisplay final : public juce::Component
     {
     public:
-        EqCurveDisplay() = default;
+        const LiveAnalysis::Spectrum* spectrum = nullptr;
+        bool pre = true, post = true;
+        void refresh (double rate) { sampleRate_ = rate; repaint(); }
 
         std::function<void (int bandIndex, float freqHz, float gainDb)> onBandDragged;
 
@@ -63,6 +66,7 @@ private:
 
     // Header
     juce::Label titleLabel_;
+    juce::TextButton collapse_ { u8 ("收起") };
     juce::ToggleButton moduleEnableToggle_ { u8 ("启用模块") };
 
     // 1. Noise Gate panel controls
@@ -74,6 +78,8 @@ private:
 
     // 2. EQ panel controls
     EqCurveDisplay eqCurve_;
+    juce::ToggleButton preSpectrum_ { u8 ("EQ 前") }, postSpectrum_ { u8 ("EQ 后") };
+    juce::Label scale_;
     LabeledKnob eqHpfKnob_ { u8 ("高通 HPF"), " Hz" };
     struct EqBandControls
     {

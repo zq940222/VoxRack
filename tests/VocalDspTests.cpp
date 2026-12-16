@@ -108,6 +108,83 @@ public:
 
     void runTest() override
     {
+        using namespace voxrack;
+        beginTest ("Module A/B swaps exactly one processor without changing bypass, order or matching");
+        {
+            VocalChainParams p, alternate;
+            p.match = p.bypass = true;
+            p.move (0, 4);
+            const auto moved = p.order;
+            alternate.multi.enabled = true;
+            alternate.multi.bands[1].ratio = 12;
+            alternate.dynamicEq.enabled = true;
+            p.swapModule (VocalChainParams::multiband, alternate);
+            expect (p.multi.enabled && ! p.dynamicEq.enabled && alternate.dynamicEq.enabled);
+            expectEquals (p.multi.bands[1].ratio, 12.0f);
+            expect (p.order == moved && p.match && p.bypass);
+            p.swapModule (VocalChainParams::multiband, alternate);
+            expect (! p.multi.enabled && alternate.multi.enabled);
+        }
+        beginTest ("Dynamic EQ cuts loud resonance, leaves quiet and off-frequency signals alone");
+        {
+            VocalChannelDsp dsp;
+            VocalChainParams p;
+            p.dynamicEq.enabled = true;
+            auto& band = p.dynamicEq.bands[0];
+            band.freqHz = 1000;
+            band.q = 4;
+            band.thresholdDb = -30;
+            band.rangeDb = 10;
+            p.dynamicEq.bands[1].enabled = p.dynamicEq.bands[2].enabled = false;
+            dsp.setParams (p);
+            expectWithinAbsoluteError (measureSteadyStateOutputDb (dsp, 1000, -50), -53.01f, 0.2f);
+            expectWithinAbsoluteError (measureSteadyStateOutputDb (dsp, 1000, -6), -19.01f, 0.5f);
+            auto m = dsp.meter (VocalChainParams::dynamic);
+            expectGreaterThan (m.inputDb - m.outputDb, 9.0f);
+            expectGreaterThan (m.reduction[0], 9.0f);
+            expectWithinAbsoluteError (measureSteadyStateOutputDb (dsp, 5000, -6), -9.01f, 0.3f);
+        }
+        beginTest ("Three-band crossover sums flat and compresses bass independently of treble");
+        {
+            VocalChannelDsp dsp;
+            VocalChainParams p;
+            p.multi.enabled = true;
+            for (auto& band : p.multi.bands) band.ratio = 1;
+            dsp.setParams (p);
+            for (auto hz : { 80, 250, 1000, 3200, 9000 })
+                expectWithinAbsoluteError (measureSteadyStateOutputDb (dsp, hz, -6), -9.01f, 0.2f);
+            p.multi.bands[0].thresholdDb = -30;
+            p.multi.bands[0].ratio = 6;
+            dsp.setParams (p);
+            expectLessThan (measureSteadyStateOutputDb (dsp, 70, -6), -22.0f);
+            auto m = dsp.meter (VocalChainParams::multiband);
+            expectGreaterThan (m.reduction[0], 12.0f);
+            expectLessThan (m.reduction[2], 0.01f);
+            expectWithinAbsoluteError (measureSteadyStateOutputDb (dsp, 9000, -6), -9.01f, 0.3f);
+            p.multi.bands[0].enabled = false;
+            dsp.setParams (p);
+            expectWithinAbsoluteError (measureSteadyStateOutputDb (dsp, 70, -6), -9.01f, 0.3f);
+        }
+        beginTest ("Moving EQ before or after the compressor changes real processing, invalid order restores defaults");
+        {
+            VocalChannelDsp dsp;
+            VocalChainParams p;
+            p.eq.enabled = p.comp.enabled = true;
+            p.eq.mid1 = { 1000, 12, 1 };
+            p.comp.ratio = 10;
+            p.comp.thresholdDb = -20;
+            dsp.setParams (p);
+            const auto before = measureSteadyStateOutputDb (dsp, 1000, -20);
+            p.move (1, 2);
+            dsp.setParams (p);
+            dsp.reset();
+            const auto after = measureSteadyStateOutputDb (dsp, 1000, -20);
+            expectGreaterThan (after - before, 6.0f);
+            p.order.fill (VocalChainParams::equalizer);
+            dsp.setParams (p);
+            dsp.reset();
+            expectWithinAbsoluteError (measureSteadyStateOutputDb (dsp, 1000, -20), before, 0.2f);
+        }
         beginTest ("NoiseGate attenuates -50 dBFS sine by >= 15 dB and passes -10 dBFS within +-0.5 dB");
         {
             voxrack::VocalChannelDsp dsp;

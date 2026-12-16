@@ -53,6 +53,10 @@ jobs:
           done
           mkdir -p dist/dmg-staging
           cp -R build/VoxRack_artefacts/Release/VoxRack.app dist/dmg-staging/
+          app=dist/dmg-staging/VoxRack.app
+          codesign --force --sign - "$app/Contents/MacOS/voxrack-cli"
+          codesign --force --sign - "$app"
+          codesign --verify --deep --strict "$app"
           ln -s /Applications dist/dmg-staging/Applications
           hdiutil create -volname "VoxRack" -srcfolder dist/dmg-staging -ov -format UDZO dist/VoxRack-macOS.dmg
 
@@ -62,6 +66,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist/win-staging | Out-Null
           Copy-Item build/VoxRack_artefacts/Release/VoxRack.exe dist/win-staging/
+          Copy-Item build/VoxRack_artefacts/Release/vr*-LICENSE.txt dist/win-staging/
           Copy-Item build/VoxRackCLI_artefacts/Release/voxrack-cli.exe dist/win-staging/
           Compress-Archive -Path dist/win-staging/* -DestinationPath dist/VoxRack-Windows-x64.zip -Force
 

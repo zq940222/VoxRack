@@ -64,9 +64,7 @@ void EffectInspectorComponent::EqCurveDisplay::paint (juce::Graphics& g)
     const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
 
     // Deep OLED glass backdrop with subtle radial center sheen
-    juce::ColourGradient oledGrad (juce::Colour (0xff101520), bounds.getCentreX(), bounds.getCentreY(),
-                                   juce::Colour (0xff07090e), bounds.getX(), bounds.getBottom(), true);
-    g.setGradientFill (oledGrad);
+    g.setColour (theme::kControlBg);
     g.fillRoundedRectangle (bounds, 8.0f);
     g.setColour (theme::kBorderLight.withAlpha (0.65f));
     g.drawRoundedRectangle (bounds, 8.0f, 1.0f);
@@ -97,6 +95,33 @@ void EffectInspectorComponent::EqCurveDisplay::paint (juce::Graphics& g)
         const float y = dbToY (db, plot);
         g.setColour (db == 0.0f ? theme::kBorderLight.withAlpha (0.85f) : theme::kBorder.withAlpha (0.45f));
         g.drawHorizontalLine (static_cast<int> (std::round (y)), plot.getX(), plot.getRight());
+    }
+
+    if (spectrum != nullptr)
+    {
+        const auto trace = [&] (const LiveAnalysis::Bins& bins, juce::Colour colour)
+        {
+            juce::Path path;
+            path.startNewSubPath (plot.getX(), plot.getBottom());
+            int first = 1;
+            for (float x = plot.getX(); x <= plot.getRight(); x += 1.5f)
+            {
+                const int last = std::min (LiveAnalysis::fftSize / 2,
+                    juce::roundToInt (xToFreq (x, plot) * LiveAnalysis::fftSize / sampleRate_));
+                if (last < first) continue;
+                float db = -90;
+                for (; first <= last; ++first) db = std::max (db, bins[static_cast<size_t> (first)]);
+                path.lineTo (x, plot.getBottom() - std::clamp (1.0f + db / 90, 0.0f, 1.0f) * plot.getHeight());
+            }
+            path.lineTo (plot.getRight(), plot.getBottom());
+            g.setColour (colour.withAlpha (0.78f));
+            g.strokePath (path, juce::PathStrokeType (1.1f));
+            path.closeSubPath();
+            g.setColour (colour.withAlpha (0.12f));
+            g.fillPath (path);
+        };
+        if (pre) trace (spectrum->pre, theme::kAccentViolet);
+        if (post) trace (spectrum->post, theme::kAccentEmerald);
     }
 
     // Compute exact IIR coefficients for response curve
@@ -262,7 +287,12 @@ void EffectInspectorComponent::EqCurveDisplay::mouseUp (const juce::MouseEvent&)
 EffectInspectorComponent::EffectInspectorComponent (VoxRackEngine& engine)
     : engine_ (engine)
 {
-    titleLabel_.setFont (VoxRackLookAndFeel::makeFont (13.5f, true));
+    collapse_.setComponentID ("collapse");
+    collapse_.setTooltip (u8 ("收起效果编辑器   ") + juce::KeyPress ('E', juce::ModifierKeys::commandModifier, 0).getTextDescription());
+    collapse_.onClick = [this] { if (onCollapse) onCollapse(); };
+    addAndMakeVisible (collapse_);
+    moduleEnableToggle_.getProperties().set ("switch", true);
+    titleLabel_.setFont (VoxRackLookAndFeel::makeFont (16.f, true));
     titleLabel_.setColour (juce::Label::textColourId, theme::kAccentCyan);
     addAndMakeVisible (titleLabel_);
 
@@ -306,6 +336,17 @@ EffectInspectorComponent::EffectInspectorComponent (VoxRackEngine& engine)
 
     // 2. EQ
     addChildComponent (eqCurve_);
+    for (auto* toggle : { &preSpectrum_, &postSpectrum_ })
+    {
+        toggle->setToggleState (true, juce::dontSendNotification);
+        toggle->setColour (juce::ToggleButton::textColourId,
+                           toggle == &preSpectrum_ ? theme::kAccentViolet : theme::kAccentEmerald);
+        addChildComponent (toggle);
+    }
+    scale_.setText (u8 ("实时频谱   −90 → 0 dBFS"), juce::dontSendNotification);
+    scale_.setColour (juce::Label::textColourId, theme::kTextSecondary);
+    scale_.setFont (VoxRackLookAndFeel::makeFont (12, false));
+    addChildComponent (scale_);
     eqCurve_.onBandDragged = [this] (int bandIndex, float freqHz, float gainDb)
     {
         auto v = engine_.getVocalChainParams();
@@ -487,6 +528,9 @@ void EffectInspectorComponent::updateVisibility()
         k->setVisible (isGate);
 
     eqCurve_.setVisible (isEq);
+    preSpectrum_.setVisible (isEq);
+    postSpectrum_.setVisible (isEq);
+    scale_.setVisible (isEq);
     eqHpfKnob_.setVisible (isEq);
     for (auto& b : eqBands_)
     {
@@ -581,17 +625,7 @@ void EffectInspectorComponent::paint (juce::Graphics& g)
 {
     const auto r = getLocalBounds().toFloat().reduced (1.0f);
 
-    juce::ColourGradient dockGrad (juce::Colour (0xff1a1f2a), r.getX(), r.getY(),
-                                   juce::Colour (0xff11141c), r.getX(), r.getBottom(), false);
-    g.setGradientFill (dockGrad);
-    g.fillRoundedRectangle (r, 9.0f);
-
-    // Subtle top cyan accent line & header separator
-    g.setColour (theme::kGlassRim);
-    g.drawHorizontalLine (static_cast<int> (r.getY()) + 1, r.getX() + 10.0f, r.getRight() - 10.0f);
-    g.setColour (theme::kBorderLight.withAlpha (0.65f));
-    g.drawRoundedRectangle (r, 9.0f, 1.0f);
-
+    theme::drawPanel (g, getLocalBounds().reduced (1));
     g.setColour (theme::kBorder.withAlpha (0.85f));
     g.drawHorizontalLine (35, r.getX() + 10.0f, r.getRight() - 10.0f);
 
@@ -603,12 +637,24 @@ void EffectInspectorComponent::paint (juce::Graphics& g)
     }
 }
 
+void EffectInspectorComponent::updateSpectrum()
+{
+    eqCurve_.spectrum = &engine_.analysis().readSpectrum();
+    eqCurve_.pre = preSpectrum_.getToggleState();
+    eqCurve_.post = postSpectrum_.getToggleState();
+    if (eqCurve_.isVisible()) eqCurve_.refresh (engine_.getCurrentSampleRate());
+}
+
 void EffectInspectorComponent::resized()
 {
     auto area = getLocalBounds().reduced (12, 8);
     auto header = area.removeFromTop (24);
     titleLabel_.setBounds (header.removeFromLeft (280));
     moduleEnableToggle_.setBounds (header.removeFromLeft (100));
+    collapse_.setBounds (header.removeFromRight (52));
+    postSpectrum_.setBounds (header.removeFromRight (78));
+    preSpectrum_.setBounds (header.removeFromRight (78));
+    scale_.setBounds (header.removeFromRight (158));
     area.removeFromTop (4);
 
     if (currentTarget_ == InspectorTarget::NoiseGate)

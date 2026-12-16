@@ -3,6 +3,8 @@
 #include <juce_core/juce_core.h>
 
 #include "audio/BackingTrackPlayer.h"
+#include "ui/StageComponent.h"
+#include "ui/ChannelStripComponents.h"
 
 #include <algorithm>
 #include <atomic>
@@ -67,6 +69,9 @@ public:
 
     void runTest() override
     {
+        testStage();
+        testSetlistPlayback();
+        testHomeTransport();
         testLoadPlayPauseStopAndLength();
         testLoopingPastTrackBoundary();
         testHotSwapLoadWhilePlaying();
@@ -82,6 +87,222 @@ private:
                        .getChildFile ("VoxRackBackingTrackTests_" + suffix + "_" + juce::Uuid().toString());
         dir.createDirectory();
         return dir;
+    }
+
+    void testHomeTransport()
+    {
+        using namespace voxrack;
+        beginTest ("Home waveform only seeks loaded media and stays in sync with transport");
+        juce::TemporaryFile track (".wav");
+        expect (writeTestWavFile (track.getFile(), 48000, 1, 2, 440, 0.3f));
+        VoxRackEngine engine;
+        engine.prepareForTesting (48000, 256);
+        BgmChannelStrip strip (engine);
+        strip.setSize (255, 336);
+        strip.syncFromEngine();
+        auto* seek = dynamic_cast<juce::Slider*> (strip.findChildWithID ("backingPosition"));
+        expect (seek != nullptr);
+        if (seek == nullptr) return;
+        expect (! seek->isEnabled());
+        StageComponent stage (engine);
+        stage.onSync = [&] { strip.syncFromEngine(); };
+        stage.onWaveform = [&] (const auto& bins) { strip.setWaveform (bins); };
+        stage.importTrack (track.getFile());
+        expect (seek->isEnabled() && seek->getHeight() >= 30);
+        auto& player = engine.getBackingTrackPlayer();
+        seek->setValue (0.25, juce::sendNotificationSync);
+        expectWithinAbsoluteError (player.getPositionSeconds(), 0.5, 0.001);
+        player.setPositionSeconds (1.5);
+        strip.updateRealtime (-18, 0);
+        expectWithinAbsoluteError (seek->getValue(), 0.75, 0.001);
+        player.unload();
+        strip.syncFromEngine();
+        expect (! seek->isEnabled());
+    }
+
+    void testSetlistPlayback()
+    {
+        using namespace voxrack;
+        beginTest ("Auto-next restores the previous reverb, follows source time and stops at missing media");
+        juce::TemporaryFile one (".wav"), two (".wav"), config (".json"), missing (".wav");
+        expect (writeTestWavFile (one.getFile(), 44100, 1, 0.5, 220, 0.2f));
+        expect (writeTestWavFile (two.getFile(), 48000, 2, 0.5, 440, 0.2f));
+        Setlist songs;
+        Song s;
+        s.path = one.getFile().getFullPathName();
+        s.overrideReverb = true;
+        s.reverbDb = -10;
+        s.after = Song::advance;
+        songs.songs.push_back (s);
+        s.path = two.getFile().getFullPathName();
+        s.overrideReverb = false;
+        s.options = { -2, 0.8 };
+        songs.songs.push_back (s);
+        s.path = missing.getFile().getFullPathName();
+        songs.songs.push_back (s);
+        songs.current = 0;
+        expect (songs.save (config.getFile()));
+
+        VoxRackEngine engine;
+        engine.prepareForTesting (48000, 256);
+        auto& player = engine.getBackingTrackPlayer();
+        expect (player.loadFile (one.getFile()));
+        auto m = engine.getMixerParams();
+        m.reverbSendDb = -21;
+        m.micMute = true;
+        engine.setMixerParams (m);
+        StageComponent stage (engine);
+        stage.restore (config.getFile());
+        expect (! player.isPlaying());
+        expectWithinAbsoluteError (engine.getMixerParams().reverbSendDb, -10.0f, 0.01f);
+        expect (engine.getReverbParams().enabled);
+        auto snapshot = SceneManager::capture (engine);
+        stage.excludeSongReverb (snapshot);
+        expectWithinAbsoluteError (snapshot.mixer.reverbSendDb, -21.0f, 0.01f);
+        expect (! snapshot.reverb.enabled);
+
+        player.play();
+        player.stop();
+        stage.tick();
+        expectEquals (player.getTrackPath(), one.getFile().getFullPathName());
+        juce::AudioBuffer<float> out (2, 256);
+        auto finish = [&]
+        {
+            player.setPositionSeconds (0.499);
+            player.play();
+            player.renderNextBlock (out);
+            stage.tick();
+        };
+        finish();
+        expectEquals (player.getTrackPath(), two.getFile().getFullPathName());
+        expect (player.isPlaying() && player.options().semitones == -2);
+        expectWithinAbsoluteError (engine.getMixerParams().reverbSendDb, -21.0f, 0.01f);
+        expect (! engine.getReverbParams().enabled && engine.getMixerParams().micMute);
+        finish();
+        expect (! player.isPlaying());
+        expectEquals (player.getTrackPath(), two.getFile().getFullPathName());
+        stage.save();
+        Setlist reopened;
+        expect (reopened.load (config.getFile()));
+        expectEquals (reopened.current, 1);
+    }
+
+    void testStage()
+    {
+        using namespace voxrack;
+        beginTest ("Stage preserves source time, transposes a 440Hz tone and changes speed independently");
+        juce::TemporaryFile track (".wav");
+        expect (writeTestWavFile (track.getFile(), 48000, 1, 2, 440, 0.3f));
+        BackingTrackPlayer player;
+        player.prepare (48000, 256);
+        expect (player.loadFile (track.getFile()));
+        juce::AudioBuffer<float> block (2, 256);
+        for (const int shift : { 0, 12, -12 })
+        {
+            player.stop();
+            expect (player.configure ({ shift, shift == 12 ? 1.0 : 0.75 }));
+            player.play();
+            int crossings = 0;
+            float prev = 0;
+            for (int b = 0; b < 80; ++b)
+            {
+                player.renderNextBlock (block);
+                if (b >= 20)
+                    for (int n = 0; n < 256; ++n)
+                    {
+                        float sample = block.getSample (0, n);
+                        if (prev <= 0 && sample > 0) ++crossings;
+                        prev = sample;
+                    }
+            }
+            expectWithinAbsoluteError (crossings / 0.32, shift == 0 ? 440.0 : shift == 12 ? 880.0 : 220.0, 6.0);
+            expectWithinAbsoluteError (player.getPositionSeconds(), shift == 12 ? 0.426667 : 0.32, 0.001);
+            expect (player.isPlaying());
+        }
+
+        beginTest ("Per-song trim attenuates backing audio independently of the live mixer");
+        player.stop();
+        expect (player.configure ({}));
+        player.setTrimDb (-60);
+        player.play();
+        player.renderNextBlock (block);
+        expectLessThan (block.getMagnitude (0, 256), 1.0e-6f, "Muted song must be silent from its first sample");
+        player.setTrimDb (-12);
+        for (int b = 0; b < 10; ++b) player.renderNextBlock (block);
+        expectWithinAbsoluteError (block.getMagnitude (0, 256), 0.075f, 0.002f);
+        player.setTrimDb (0);
+        beginTest ("A-B loops use the original timeline, natural end fires once and manual stop never advances");
+        player.stop();
+        expect (! player.takeFinished());
+        expect (player.configure ({ 0, 1.5, 0.2, 0.4, true }));
+        player.play();
+        for (int i = 0; i < 40; ++i) player.renderNextBlock (block);
+        expectWithinAbsoluteError (player.getPositionSeconds(), 0.32, 0.001);
+        expectGreaterThan (block.getMagnitude (0, 256), 0.01f);
+        expect (! player.takeFinished());
+        expect (! player.configure ({ 0, 1, 0.4, 0.1, true }));
+        expect (player.configure ({}));
+        player.setPositionSeconds (1.99);
+        player.renderNextBlock (block);
+        player.renderNextBlock (block);
+        expect (player.takeFinished());
+        expect (! player.takeFinished() && ! player.isPlaying());
+        player.play();
+        expectWithinAbsoluteError (player.getPositionSeconds(), 0.0, 0.001);
+
+        beginTest ("Missing file, invalid transform or seek cannot replace a playing song");
+        expect (! player.loadFile (juce::File()));
+        expect (! player.configure ({ 13, 1.0 }));
+        expect (! player.configure ({ 0, std::numeric_limits<double>::quiet_NaN() }));
+        player.setPositionSeconds (std::numeric_limits<double>::infinity());
+        expect (player.isPlaying() && player.getTrackPath() == track.getFile().getFullPathName());
+        player.renderNextBlock (block);
+        expectGreaterThan (block.getMagnitude (0, 256), 0.1f);
+
+        beginTest ("LRC supports multiple timestamps, thousandths, offset, out of order lines and seeking");
+        const auto lyrics = Lyrics::parse ("[ar:a]\n[00:03.005]late\n[00:01.5][00:02.50]one\n[offset:100]\n[00:77]bad");
+        expectEquals (static_cast<int> (lyrics.lines.size()), 3);
+        expectEquals (lyrics.at (1.35), -1);
+        expectEquals (lyrics.at (1.41), 0);
+        expectEquals (lyrics.at (2.45), 1);
+        expectEquals (lyrics.at (2.91), 2);
+        expectEquals (lyrics.at (2.91, -0.1), 1);
+        expectEquals (lyrics.lines.back().text, juce::String ("late"));
+        auto peaks = Song::waveform (track.getFile());
+        expectGreaterThan (static_cast<int> (peaks.size()), 200);
+        expectWithinAbsoluteError (peaks.at (120), 0.30f, 0.01f);
+
+        beginTest ("Song list round-trips order, scenes, markers, loop, gain and lyrics settings");
+        Setlist set;
+        Song song;
+        song.path = track.getFile().getFullPathName();
+        song.scene = "factory-live-chat";
+        song.options = { -3, 0.9, 0.2, 0.6, true };
+        song.markers = { { 0.2, "verse" }, { 0.6, "chorus" } };
+        song.gainDb = -5;
+        song.reverbDb = -14;
+        song.lyricOffset = 0.3;
+        song.lyricPath = "/tmp/test.lrc";
+        song.after = Song::advance;
+        set.songs.push_back (song);
+        song.path = "/missing.wav";
+        set.songs.push_back (song);
+        set.current = 0;
+        set.move (0, 1);
+        expectEquals (set.current, 1);
+        juce::TemporaryFile list (".json");
+        expect (set.save (list.getFile()));
+        Setlist restored;
+        expect (restored.load (list.getFile()));
+        expectEquals (restored.current, 1);
+        const auto& loaded = restored.songs.at (1);
+        expect (loaded.scene == "factory-live-chat" && loaded.options.semitones == -3 && loaded.options.ab);
+        expect (juce::approximatelyEqual (loaded.options.a, 0.2) && juce::approximatelyEqual (loaded.options.b, 0.6) && juce::approximatelyEqual (loaded.options.speed, 0.9));
+        expect (juce::approximatelyEqual (loaded.gainDb, -5.0) && juce::approximatelyEqual (loaded.reverbDb, -14.0) && loaded.after == Song::advance);
+        expect (juce::approximatelyEqual (loaded.lyricOffset, 0.3) && loaded.lyricPath == "/tmp/test.lrc");
+        expect (loaded.markers.size() == 2 && loaded.markers.back().text == "chorus");
+        expect (list.getFile().replaceWithText ("{}"));
+        expect (! restored.load (list.getFile()) && restored.songs.size() == 2);
     }
 
     void testLoadPlayPauseStopAndLength()

@@ -1,4 +1,6 @@
 #include "dsp/VocalChannelDsp.h"
+#include "dsp/Pitch.h"
+#include "dsp/LiveAnalysis.h"
 
 #include <algorithm>
 #include <cmath>
@@ -264,6 +266,11 @@ void VocalChannelDsp::prepare (double sampleRate, int maxBlockSize, int numChann
     maxBlockSize_ = std::max (1, maxBlockSize);
     numChannels_ = std::max (1, numChannels);
 
+    for (auto& filter : resonators_) filter.prepare (numChannels_);
+    const juce::dsp::ProcessSpec spec { sampleRate_, static_cast<juce::uint32> (maxBlockSize_),
+                                        static_cast<juce::uint32> (numChannels_) };
+    for (auto* crossover : { &lowSplit_, &highSplit_, &alignLow_ }) crossover->prepare (spec);
+    alignLow_.setType (juce::dsp::LinkwitzRileyFilterType::allpass);
     hpfFilter_.prepare (numChannels_);
     lowShelfFilter_.prepare (numChannels_);
     mid1Filter_.prepare (numChannels_);
@@ -282,6 +289,15 @@ void VocalChannelDsp::prepare (double sampleRate, int maxBlockSize, int numChann
 
 void VocalChannelDsp::reset()
 {
+    eqDetectors_ = {};
+    bandDetectors_ = {};
+    for (auto& f : resonators_) f.reset();
+    for (auto* f : { &lowSplit_, &highSplit_, &alignLow_ }) f->reset();
+    for (auto& gain : bandGain_)
+    {
+        gain.reset (sampleRate_, 0.02);
+        gain.setCurrentAndTargetValue (1);
+    }
     gateEnv_ = 0.0;
     gateGain_ = 1.0;
     gateHoldSamplesRemaining_ = 0;
@@ -305,7 +321,9 @@ void VocalChannelDsp::reset()
 
 void VocalChannelDsp::setParams (const VocalChainParams& params)
 {
-    paramSlots_[static_cast<size_t> (writeSlotIndex_)] = params;
+    auto& next = paramSlots_[static_cast<size_t> (writeSlotIndex_)];
+    next = params;
+    next.validate();
     const int prev = sharedSlotState_.exchange (writeSlotIndex_ | 0x4, std::memory_order_acq_rel);
     writeSlotIndex_ = prev & 0x3;
 }
@@ -318,7 +336,18 @@ void VocalChannelDsp::pullLatestParams() noexcept
 
     const int prev = sharedSlotState_.exchange (readSlotIndex_, std::memory_order_acq_rel);
     readSlotIndex_ = prev & 0x3;
-    activeParams_ = paramSlots_[static_cast<size_t> (readSlotIndex_)];
+    const auto& next = paramSlots_[static_cast<size_t> (readSlotIndex_)];
+    if (activeParams_.dynamicEq.enabled != next.dynamicEq.enabled)
+    {
+        eqDetectors_ = {};
+        for (auto& f : resonators_) f.reset();
+    }
+    if (activeParams_.multi.enabled != next.multi.enabled)
+    {
+        bandDetectors_ = {};
+        for (auto* f : { &lowSplit_, &highSplit_, &alignLow_ }) f->reset();
+    }
+    activeParams_ = next;
 }
 
 double VocalChannelDsp::calcTimeCoeff (double timeMs, double sampleRate) noexcept
@@ -358,45 +387,163 @@ void VocalChannelDsp::updateDeEsserCoefficients (const DeEsserParams& deEsser) n
     cachedDeEsserFreqHz_ = deEsser.freqHz;
 }
 
-void VocalChannelDsp::process (juce::AudioBuffer<float>& buffer)
+VocalChannelDsp::Meter VocalChannelDsp::meter (VocalChainParams::Module module) const noexcept
 {
+    Meter result;
+    if (module < 0 || module >= VocalChainParams::count) return result;
+    const auto& level = levels_[static_cast<size_t> (module)];
+    result.inputDb = level.input.load();
+    result.outputDb = level.output.load();
+    for (size_t i = 0; i < 3; ++i) result.reduction[i] = level.reduction[i].load();
+    return result;
+}
+
+void VocalChannelDsp::Detector::configure (double ms, double recovery, double rate)
+{
+    attack = calcTimeCoeff (ms, rate);
+    release = calcTimeCoeff (recovery, rate);
+}
+
+double VocalChannelDsp::Detector::track (double peak, double threshold, double slope, double limit)
+{
+    // Stereo-linked peak detector. A fast envelope avoids modulation at zero crossings.
+    env = std::max (peak, env * (1 - release));
+    const double target = std::clamp ((linearToDb (env) - threshold) * slope, 0.0, limit);
+    reduction += (target > reduction ? attack : release) * (target - reduction);
+    return dbToLinear (-reduction);
+}
+
+void VocalChannelDsp::processDynamic (juce::AudioBuffer<float>& buffer)
+{
+    const auto& bands = activeParams_.dynamicEq.bands;
+    const int channels = std::min ({ 2, numChannels_, buffer.getNumChannels() });
+    for (size_t i = 0; i < bands.size(); ++i)
+    {
+        auto& filter = resonators_[i];
+        auto& detector = eqDetectors_[i];
+        const auto& b = bands[i];
+        if (! b.enabled)
+        {
+            filter.reset();
+            detector = {};
+        }
+        else
+        {
+            filter.setBandPass (sampleRate_, b.freqHz, b.q);
+            detector.configure (b.attackMs, b.releaseMs, sampleRate_);
+            for (int n = 0; n < buffer.getNumSamples(); ++n)
+            {
+                double bp[2] {};
+                for (int c = 0; c < channels; ++c)
+                    bp[c] = filter.processSample (c, buffer.getSample (c, n));
+                const auto peak = std::max (std::abs (bp[0]), std::abs (bp[1]));
+                const auto gain = detector.track (peak, b.thresholdDb, 1, b.rangeDb);
+                // Unity at rest. Subtract only the resonant component when it crosses threshold.
+                for (int c = 0; c < channels; ++c)
+                    buffer.addSample (c, n, static_cast<float> (bp[c] * (gain - 1)));
+            }
+        }
+        levels_[VocalChainParams::dynamic].reduction[i] = static_cast<float> (detector.reduction);
+    }
+}
+
+void VocalChannelDsp::processMulti (juce::AudioBuffer<float>& buffer)
+{
+    const auto& p = activeParams_.multi;
+    const int channels = std::min ({ 2, numChannels_, buffer.getNumChannels() });
+    lowSplit_.setCutoffFrequency (clampFrequency (p.lowHz, sampleRate_));
+    highSplit_.setCutoffFrequency (clampFrequency (p.highHz, sampleRate_));
+    alignLow_.setCutoffFrequency (highSplit_.getCutoffFrequency());
+    for (size_t i = 0; i < 3; ++i)
+    {
+        const auto& b = p.bands[i];
+        bandDetectors_[i].configure (b.attackMs, b.releaseMs, sampleRate_);
+        bandGain_[i].setTargetValue (b.enabled ? juce::Decibels::decibelsToGain (b.makeupDb) : 1.0f);
+    }
+    for (int n = 0; n < buffer.getNumSamples(); ++n)
+    {
+        double parts[3][2] {};
+        for (int c = 0; c < channels; ++c)
+        {
+            double rest;
+            lowSplit_.processSample (c, buffer.getSample (c, n), parts[0][c], rest);
+            highSplit_.processSample (c, rest, parts[1][c], parts[2][c]);
+            // Apply the second crossover's phase rotation to the low branch too.
+            parts[0][c] = alignLow_.processSample (c, parts[0][c]);
+        }
+        double sum[2] {};
+        for (size_t i = 0; i < 3; ++i)
+        {
+            const auto& b = p.bands[i];
+            const auto peak = std::max (std::abs (parts[i][0]), std::abs (parts[i][1]));
+            auto& detector = bandDetectors_[i];
+            if (! b.enabled) detector.reduction = 0;
+            const auto gain = detector.track (peak, b.thresholdDb, b.enabled ? 1 - 1.0 / b.ratio : 0, 72)
+                              * bandGain_[i].getNextValue();
+            for (int c = 0; c < channels; ++c) sum[c] += parts[i][c] * gain;
+        }
+        for (int c = 0; c < channels; ++c) buffer.setSample (c, n, static_cast<float> (sum[c]));
+    }
+    for (size_t i = 0; i < 3; ++i)
+        levels_[VocalChainParams::multiband].reduction[i] = static_cast<float> (bandDetectors_[i].reduction);
+}
+
+void VocalChannelDsp::process (juce::AudioBuffer<float>& buffer, LiveAnalysis* analysis, VocalTune* pitch)
+{
+    using P = VocalChainParams;
     juce::ScopedNoDenormals noDenormals;
-
     pullLatestParams();
-
-    const int numChannels = buffer.getNumChannels();
-    const int numSamples = buffer.getNumSamples();
-    if (numChannels <= 0 || numSamples <= 0)
-        return;
-
-    if (activeParams_.gate.enabled)
-        processNoiseGate (buffer, activeParams_.gate);
-
-    if (activeParams_.eq.enabled)
+    if (pitch) pitch->process (buffer, activeParams_.tune);
+    const int n = buffer.getNumSamples();
+    if (buffer.getNumChannels() <= 0 || n <= 0) return;
+    auto peak = [&] { return juce::Decibels::gainToDecibels (buffer.getMagnitude (0, n)); };
+    auto db = peak();
+    for (auto module : activeParams_.order)
     {
-        updateEqCoefficients (activeParams_.eq);
-        processEq (buffer, activeParams_.eq);
+        auto& meterState = levels_[static_cast<size_t> (module)];
+        meterState.input = db;
+        if (module == P::equalizer && analysis) analysis->pushEq (buffer, false);
+        if (activeParams_.enabled (module))
+        {
+            switch (module)
+            {
+                case P::noiseGate:
+                    processNoiseGate (buffer, activeParams_.gate);
+                    meterState.reduction[0] = static_cast<float> (-linearToDb (gateGain_));
+                    break;
+                case P::equalizer:
+                    updateEqCoefficients (activeParams_.eq);
+                    processEq (buffer, activeParams_.eq);
+                    break;
+                case P::compressor:
+                    processCompressor (buffer, activeParams_.comp);
+                    meterState.reduction[0] = getCompressorGainReductionDb();
+                    break;
+                case P::sibilance:
+                    updateDeEsserCoefficients (activeParams_.deEsser);
+                    processDeEsser (buffer, activeParams_.deEsser);
+                    meterState.reduction[0] = static_cast<float> (deEsserGrDb_);
+                    break;
+                case P::dynamic: processDynamic (buffer); break;
+                case P::multiband: processMulti (buffer); break;
+                case P::count: break;
+            }
+            db = peak();
+        }
+        else
+        {
+            for (auto& gr : meterState.reduction) gr = 0;
+            if (module == P::compressor)
+            {
+                compGrDb_ = 0;
+                compressorGainReductionDb_ = 0;
+                makeupGainSmoother_.setCurrentAndTargetValue (
+                    static_cast<float> (dbToLinear (sanitizeFinite (activeParams_.comp.makeupDb, 0.0))));
+            }
+        }
+        if (module == P::equalizer && analysis) analysis->pushEq (buffer, true);
+        meterState.output = db;
     }
-
-    if (activeParams_.comp.enabled)
-    {
-        processCompressor (buffer, activeParams_.comp);
-    }
-    else
-    {
-        compGrDb_ = 0.0;
-        compressorGainReductionDb_.store (0.0f, std::memory_order_relaxed);
-        makeupGainSmoother_.setTargetValue (
-            static_cast<float> (dbToLinear (sanitizeFinite (activeParams_.comp.makeupDb, 0.0))));
-        makeupGainSmoother_.skip (numSamples);
-    }
-
-    if (activeParams_.deEsser.enabled)
-    {
-        updateDeEsserCoefficients (activeParams_.deEsser);
-        processDeEsser (buffer, activeParams_.deEsser);
-    }
-
     coeffsNeedUpdate_ = false;
 }
 

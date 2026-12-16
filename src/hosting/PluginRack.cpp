@@ -48,7 +48,9 @@ struct PluginRack::LatencyTracker final : juce::AudioProcessorListener
     }
 
     juce::AudioProcessor& processor;
+    std::atomic<bool> failed {};
     std::atomic<int> samples { 0 };
+    std::atomic<float> load { 0 }, inputDb { -100 }, outputDb { -100 };
 };
 
 class PluginRack::EditorWindow final : public juce::DocumentWindow
@@ -180,6 +182,7 @@ void PluginRack::prepare (double sampleRate, int maxBlockSize)
 
     sampleRate_ = (sampleRate > 0.0) ? sampleRate : 48000.0;
     maxBlockSize_ = juce::jmax (1, maxBlockSize);
+    beforeSlot_.setSize (2, maxBlockSize_, false, false, true);
     prepared_ = true;
 
     const int fadeSamples = juce::jmax (2, static_cast<int> (std::llround (sampleRate_ * kSwapFadeDurationSeconds)));
@@ -199,21 +202,24 @@ void PluginRack::prepare (double sampleRate, int maxBlockSize)
     audioSuspended_.store (false, std::memory_order_release);
 }
 
-void PluginRack::process (juce::AudioBuffer<float>& buffer) noexcept
+bool PluginRack::process (juce::AudioBuffer<float>& buffer, juce::AudioBuffer<float>* prefix) noexcept
 {
     const int numChannels = buffer.getNumChannels();
     const int numSamples = buffer.getNumSamples();
     if (numChannels <= 0 || numSamples <= 0)
-        return;
+        return false;
 
     inFlightProcess_.fetch_add (1, std::memory_order_seq_cst);
 
     if (audioSuspended_.load (std::memory_order_seq_cst))
     {
         inFlightProcess_.fetch_sub (1, std::memory_order_release);
-        return;
+        return false;
     }
 
+    if (prefix && (prefix->getNumChannels() < numChannels || prefix->getNumSamples() < numSamples))
+        prefix = nullptr;
+    bool tapped = false;
     const ActiveChain* chain = activeChain_.load (std::memory_order_seq_cst);
     if (chain != nullptr)
     {
@@ -241,10 +247,47 @@ void PluginRack::process (juce::AudioBuffer<float>& buffer) noexcept
         for (int i = 0; i < chain->numSlots; ++i)
         {
             const auto& slot = chain->slots[static_cast<size_t> (i)];
-            if (slot.instance != nullptr && ! slot.bypassed)
+            if (slot.instance != nullptr && ! slot.bypassed && ! slot.latency->failed.load (std::memory_order_relaxed))
             {
+                if (prefix && ! tapped && slot.latency->samples.load (std::memory_order_relaxed) > 0)
+                {
+                    for (int ch = 0; ch < numChannels; ++ch)
+                        prefix->copyFrom (ch, 0, buffer, ch, 0, numSamples);
+                    tapped = true;
+                }
                 emptyMidiBuffer_.clear();
-                slot.instance->processBlock (buffer, emptyMidiBuffer_);
+                slot.latency->inputDb.store (juce::Decibels::gainToDecibels (buffer.getMagnitude (0, numSamples)), std::memory_order_relaxed);
+                const auto start = juce::Time::getHighResolutionTicks();
+                const bool canRestore = numChannels <= beforeSlot_.getNumChannels() && numSamples <= beforeSlot_.getNumSamples();
+                if (canRestore)
+                    for (int ch = 0; ch < numChannels; ++ch)
+                        beforeSlot_.copyFrom (ch,0,buffer,ch,0,numSamples);
+                bool ok = true;
+                try { slot.instance->processBlock (buffer, emptyMidiBuffer_); }
+                catch (...) { ok = false; }
+                for (int ch = 0; ch < numChannels && ok; ++ch)
+                {
+                    const auto* data = buffer.getReadPointer (ch);
+                    ok = std::all_of (data, data+numSamples, [] (float v) { return std::isfinite (v); });
+                }
+                if (! ok)
+                {
+                    slot.latency->failed.store (true);
+                    fault_.store (true);
+                    if (canRestore)
+                        for (int ch = 0; ch < numChannels; ++ch)
+                            buffer.copyFrom (ch,0,beforeSlot_,ch,0,numSamples);
+                    else buffer.clear();
+                    continue;
+                }
+                const auto ticks = juce::Time::getHighResolutionTicks() - start;
+                slot.latency->outputDb.store (juce::Decibels::gainToDecibels (buffer.getMagnitude (0, numSamples)), std::memory_order_relaxed);
+                const auto fraction = juce::Time::highResolutionTicksToSeconds (ticks) * sampleRate_ / numSamples;
+                auto& load = slot.latency->load;
+                const auto previous = load.load (std::memory_order_relaxed);
+                const auto weight = static_cast<float> (std::min (1.0, 5 * numSamples / sampleRate_));
+                load.store (previous + weight * (static_cast<float> (100 * fraction) - previous),
+                            std::memory_order_relaxed);
                 emptyMidiBuffer_.clear();
             }
         }
@@ -294,6 +337,7 @@ void PluginRack::process (juce::AudioBuffer<float>& buffer) noexcept
     }
 
     inFlightProcess_.fetch_sub (1, std::memory_order_release);
+    return tapped;
 }
 
 void PluginRack::setSlotInstance (int slotIndex,
@@ -371,6 +415,9 @@ void PluginRack::setSlotBypassed (int slotIndex, bool bypassed)
 
     const juce::ScopedLock lock (stateMutex_);
     auto& slot = slots_[static_cast<size_t> (slotIndex)];
+    if (! bypassed && currentChainOwner_)
+        if (auto& tracker = currentChainOwner_->slots[static_cast<size_t> (slotIndex)].latency)
+            tracker->failed.store (false);
     if (slot.bypassed == bypassed)
         return;
 
@@ -392,13 +439,23 @@ bool PluginRack::moveSlot (int fromIndex, int toIndex)
     return true;
 }
 
+PluginRack::Performance PluginRack::performance (int slotIndex) const
+{
+    const juce::ScopedLock lock (stateMutex_);
+    if (! isValidSlotIndex (slotIndex) || ! currentChainOwner_) return {};
+    const auto& slot = currentChainOwner_->slots[static_cast<size_t> (slotIndex)];
+    if (slot.bypassed || ! slot.latency || slot.latency->failed) return {};
+    return { slot.latency->load.load(), std::max (0, slot.latency->samples.load()),
+             slot.latency->inputDb.load(), slot.latency->outputDb.load() };
+}
+
 int PluginRack::getTotalLatencySamples() const noexcept
 {
     inFlightProcess_.fetch_add (1, std::memory_order_seq_cst);
     int64_t total = 0;
     if (const auto* chain = activeChain_.load (std::memory_order_seq_cst))
         for (const auto& slot : chain->slots)
-            if (slot.latency && ! slot.bypassed)
+            if (slot.latency && ! slot.bypassed && ! slot.latency->failed)
                 total += std::max (0, slot.latency->samples.load (std::memory_order_acquire));
     inFlightProcess_.fetch_sub (1, std::memory_order_release);
     return static_cast<int> (std::min<int64_t> (total, std::numeric_limits<int>::max()));
@@ -417,9 +474,10 @@ std::vector<PluginSlotSnapshot> PluginRack::captureSnapshots() const
         PluginSlotSnapshot snap;
         snap.identifierString = slot.identifier;
         snap.name = slot.displayName;
-        snap.bypassed = slot.bypassed;
+        const bool failed = slotFailed (i);
+        snap.bypassed = slot.bypassed || failed;
 
-        if (slot.instance != nullptr)
+        if (slot.instance != nullptr && ! failed)
         {
             juce::MemoryBlock stateBlock;
             slot.instance->getStateInformation (stateBlock);
@@ -447,110 +505,78 @@ bool PluginRack::restoreSlotState (int slotIndex, const juce::String& stateBase6
     if (slot.instance == nullptr)
         return false;
 
+    audioSuspended_.store (true, std::memory_order_seq_cst);
+    drainAudioThread();
+    bool ok = true;
     try
     {
         slot.instance->setStateInformation (decoded.getData(), static_cast<int> (decoded.getSize()));
     }
-    catch (...)
-    {
-        return false;
-    }
-
-    return true;
+    catch (...) { ok = false; }
+    audioSuspended_.store (false, std::memory_order_release);
+    return ok;
 }
 
-void PluginRack::applySnapshots (const std::vector<PluginSlotSnapshot>& snapshots, PluginManager* pluginManager)
+bool PluginRack::applySnapshots (const std::vector<PluginSlotSnapshot>& snapshots, PluginManager* pluginManager,
+                                 bool requireAll)
 {
-    closeAllEditorWindows();
-
-    std::vector<std::unique_ptr<juce::AudioPluginInstance>> retiredInstances;
-
+    // Build replacements first. A missing or invalid insert must leave a live chain untouched.
+    decltype (slots_) replacements;
+    const juce::ScopedLock lock (stateMutex_);
+    if (requireAll && snapshots.size() > static_cast<size_t> (numSlots_)) return false;
+    const int count = std::min (numSlots_, static_cast<int> (snapshots.size()));
+    bool complete = true;
+    for (int i = 0; i < count; ++i)
     {
-        const juce::ScopedLock lock (stateMutex_);
-
-        const double sr = sampleRate_;
-        const int blockSize = maxBlockSize_;
-        const bool isPrepared = prepared_;
-
-        // First move existing instances to retired list and clear all slots
-        for (int i = 0; i < numSlots_; ++i)
+        const auto idx = static_cast<size_t> (i);
+        const auto& snap = snapshots[idx];
+        if (snap.identifierString.isEmpty()) continue;
+        auto& slot = replacements[idx];
+        auto load = [&]() -> bool
         {
-            auto& slot = slots_[static_cast<size_t> (i)];
-            slot.editorClosePending = false;
-            ++slot.editorCloseGeneration;
-            slot.editorWindow.reset();
-            if (slot.instance != nullptr)
-                retiredInstances.push_back (std::move (slot.instance));
-            slot.displayName.clear();
-            slot.identifier.clear();
-            slot.bypassed = false;
-        }
-
-        const int count = std::min (numSlots_, static_cast<int> (snapshots.size()));
-        for (int i = 0; i < count; ++i)
-        {
-            const auto& snap = snapshots[static_cast<size_t> (i)];
-            if (snap.identifierString.isEmpty() || pluginManager == nullptr)
-                continue;
-
-            // Validate Base64 up-front before instantiating so corrupt state degrades cleanly to an empty slot
-            juce::MemoryBlock decodedState;
-            const bool hasState = snap.stateBase64.isNotEmpty();
-            if (hasState && ! decodeBase64Strict (snap.stateBase64, decodedState))
-                continue;
-
-            const auto description = pluginManager->getKnownPlugins().getTypeForIdentifierString (snap.identifierString);
-            if (description == nullptr)
-                continue;
-
-            juce::String errorMessage;
-            std::unique_ptr<juce::AudioPluginInstance> instance;
+            if (! pluginManager) return false;
+            juce::MemoryBlock data;
+            if (snap.stateBase64.isNotEmpty() && ! decodeBase64Strict (snap.stateBase64, data)) return false;
+            const auto desc = pluginManager->getKnownPlugins().getTypeForIdentifierString (snap.identifierString);
+            if (! desc) return false;
+            juce::String error;
             try
             {
-                instance = pluginManager->getFormatManager().createPluginInstance (*description, sr, blockSize, errorMessage);
-            }
-            catch (...)
-            {
-                instance.reset();
-            }
-
-            if (instance == nullptr)
-                continue;
-
-            if (isPrepared)
-            {
-                instance->setPlayConfigDetails (2, 2, sr, blockSize);
-                instance->prepareToPlay (sr, blockSize);
-            }
-
-            if (hasState)
-            {
-                try
+                auto instance = pluginManager->getFormatManager().createPluginInstance (*desc, sampleRate_, maxBlockSize_, error);
+                if (! instance) return false;
+                if (prepared_)
                 {
-                    instance->setStateInformation (decodedState.getData(), static_cast<int> (decodedState.getSize()));
+                    instance->setPlayConfigDetails (2, 2, sampleRate_, maxBlockSize_);
+                    instance->prepareToPlay (sampleRate_, maxBlockSize_);
                 }
-                catch (...)
-                {
-                    instance->releaseResources();
-                    continue;
-                }
+                if (data.getSize() > 0)
+                    instance->setStateInformation (data.getData(), static_cast<int> (data.getSize()));
+                slot.instance = std::move (instance);
+                slot.displayName = snap.name.isNotEmpty() ? snap.name : desc->name;
+                slot.identifier = snap.identifierString;
+                slot.bypassed = snap.bypassed;
+                return true;
             }
-
-            auto& slot = slots_[static_cast<size_t> (i)];
-            slot.instance = std::move (instance);
-            slot.displayName = snap.name.isNotEmpty() ? snap.name : description->name;
-            slot.identifier = snap.identifierString;
-            slot.bypassed = snap.bypassed;
+            catch (...) { return false; }
+        };
+        if (! load() && requireAll)
+        {
+            complete = false;
+            break;
         }
+    }
 
+    if (complete)
+    {
+        closeAllEditorWindows();
+        for (size_t i = 0; i < replacements.size(); ++i)
+            replacements[i].editorCloseGeneration = slots_[i].editorCloseGeneration + 1;
+        std::swap (slots_, replacements);
         publishChainLocked();
     }
-
-    for (auto& oldInst : retiredInstances)
-    {
-        if (oldInst != nullptr)
-            oldInst->releaseResources();
-    }
+    for (auto& slot : replacements)
+        if (slot.instance) slot.instance->releaseResources();
+    return complete;
 }
 
 void PluginRack::openEditorWindow (int slotIndex)
@@ -669,7 +695,15 @@ bool PluginRack::isSlotBypassed (int slotIndex) const
         return false;
 
     const juce::ScopedLock lock (stateMutex_);
-    return slots_[static_cast<size_t> (slotIndex)].bypassed;
+    return slots_[static_cast<size_t> (slotIndex)].bypassed || slotFailed (slotIndex);
+}
+
+bool PluginRack::slotFailed (int slotIndex) const
+{
+    const juce::ScopedLock lock (stateMutex_);
+    if (! currentChainOwner_ || ! isValidSlotIndex (slotIndex)) return false;
+    const auto& tracker = currentChainOwner_->slots[static_cast<size_t> (slotIndex)].latency;
+    return tracker && tracker->failed.load();
 }
 
 juce::String PluginRack::getSlotDisplayName (int slotIndex) const

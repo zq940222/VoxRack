@@ -117,14 +117,15 @@ bool writeImpulseWavFile (const juce::File& file,
     return writer->writeFromAudioSampleBuffer (buf, 0, totalSamples);
 }
 
-class LatencyStubPlugin final : public juce::AudioPluginInstance
+class LatencyStubPlugin : public juce::AudioPluginInstance
 {
 public:
-    explicit LatencyStubPlugin (int latencySamples)
+    explicit LatencyStubPlugin (int latencySamples, float scale = 1)
         : juce::AudioPluginInstance (BusesProperties()
                                          .withInput ("Input", juce::AudioChannelSet::stereo(), true)
                                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
     {
+        gain = scale;
         setLatencySamples (latencySamples);
     }
 
@@ -146,7 +147,8 @@ public:
     const juce::String getName() const override { return "LatencyStub"; }
     void prepareToPlay (double, int) override {}
     void releaseResources() override {}
-    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override {}
+    float gain = 1;
+    void processBlock (juce::AudioBuffer<float>& audio, juce::MidiBuffer&) override { audio.applyGain (gain); }
     juce::AudioProcessorEditor* createEditor() override { return nullptr; }
     bool hasEditor() const override { return false; }
     bool acceptsMidi() const override { return false; }
@@ -161,6 +163,24 @@ public:
     void setStateInformation (const void*, int) override {}
 };
 
+class Delay128Plugin final : public LatencyStubPlugin
+{
+public:
+    Delay128Plugin() : LatencyStubPlugin (128) {}
+    void processBlock (juce::AudioBuffer<float>& audio, juce::MidiBuffer&) override
+    {
+        for (int n = 0; n < audio.getNumSamples(); ++n)
+        {
+            for (int ch = 0; ch < 2; ++ch)
+                std::swap (audio.getWritePointer (ch)[n], history[static_cast<size_t> (ch)][cursor]);
+            cursor = (cursor + 1) % 128;
+        }
+    }
+private:
+    std::array<std::array<float, 128>, 2> history {};
+    size_t cursor = 0;
+};
+
 class EngineAndSceneTest final : public juce::UnitTest
 {
 public:
@@ -171,6 +191,12 @@ public:
 
     void runTest() override
     {
+        testConsoleRecording();
+        testProfessionalChain();
+        testLiveMix();
+        testImpulseTiming();
+        testSoundboard();
+        testPadChanges();
         testDynamicLatency();
         testPresetProtection();
         testSteadyMicGain();
@@ -186,6 +212,435 @@ public:
     }
 
 private:
+    void testConsoleRecording()
+    {
+        using namespace voxrack;
+        beginTest ("Independent record matrix, delayed insert and preview route to actual WAV stems");
+        VoxRackEngine engine;
+        engine.prepareForTesting (48000, 64);
+        auto m = engine.getMixerParams();
+        m.streamLimiterEnabled = false;
+        engine.setMixerParams (m);
+        auto& desk = engine.console();
+        auto p = desk.plan();
+        const int keys = p.add (MixPlan::instrument);
+        p.channels[keys].input = 2;
+        p.channels[keys].routes = MixPlan::recording;
+        p.channels[0].routes = MixPlan::program;
+        p.returnEnabled = true;
+        desk.setPlan (p);
+        desk.rack (keys).setSlotInstance (0, std::make_unique<Delay128Plugin>(), "delay", "delay");
+        juce::AudioBuffer<float> in (3, 4096), out (6, 4096);
+        auto run = [&] {
+            engine.audioDeviceIOCallbackWithContext (in.getArrayOfReadPointers(), 3,
+                out.getArrayOfWritePointers(), 6, 4096, {});
+        };
+        in.clear();
+        run();
+        juce::TemporaryFile song (".wav");
+        expect (writeSineWavFile (song.getFile(), 48000, 1, 440, 0.15f));
+        expect (desk.player (3).loadFile (song.getFile()));
+        desk.player (3).play();
+        auto& recorder = engine.getRecorder();
+        const auto folder = song.getFile().getSiblingFile (juce::Uuid().toString());
+        expect (recorder.startRecording (folder, { true, true, true }, 0));
+        in.setSample (0, 3, 0.125f);
+        in.setSample (2, 3, 0.25f);
+        run();
+        recorder.stopRecording();
+        expectGreaterThan (out.getMagnitude (0, 1200, 2800), 0.1f);
+        expectWithinAbsoluteError (out.getSample (2, 131), 0.125f, 0.0001f);
+        expectLessThan (out.getMagnitude (2, 200, 3800), 0.0001f);
+        expectLessThan (out.getMagnitude (4, 0, 4096), 0.0001f);
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        for (auto stem : { "*_dry.wav", "*_wet.wav", "*_mix.wav" })
+        {
+            const auto files = recorder.getLastRecordingDirectory().findChildFiles (juce::File::findFiles, false, stem);
+            expectEquals (files.size(), 1);
+            if (files.isEmpty()) continue;
+            std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (files[0]));
+            expect (reader != nullptr);
+            if (! reader) continue;
+            expect (reader->read (&in, 0, 4096, 0, true, true));
+            expectLessThan (in.getMagnitude (0, 0, 131), 0.0001f);
+            expectWithinAbsoluteError (in.getSample (0, 131), juce::String (stem).contains ("mix") ? 0.25f : 0.125f, 0.0001f);
+            expectLessThan (in.getMagnitude (0, 132, 3900), 0.0001f);
+        }
+        folder.deleteRecursively();
+        desk.player (3).unload();
+    }
+
+    void testProfessionalChain()
+    {
+        using namespace voxrack;
+        beginTest ("Loudness match compensates the whole insert path, respects latency, and bypass leaves plug-ins intact");
+        VoxRackEngine engine;
+        engine.prepareForTesting (48000, 128);
+        auto& rack = engine.getPluginRack();
+        rack.setSlotInstance (0, std::make_unique<LatencyStubPlugin> (0, 2.0f), "loud", "loud");
+        juce::AudioBuffer<float> in (1, 4800), mon (2, 4800), out (2, 4800);
+        double phase = 0;
+        auto run = [&] {
+            fillSine (in, 48000, 1000, 0.1f, phase);
+            engine.processBlockForTesting (in, mon, out);
+            return out.getMagnitude (0, 4800);
+        };
+        const auto loud = run();
+        const auto pluginMeter = rack.performance (0);
+        expectWithinAbsoluteError (pluginMeter.outputDb - pluginMeter.inputDb, 6.02f, 0.05f);
+        auto p = engine.getVocalChainParams();
+        p.match = true;
+        engine.setVocalChainParams (p);
+        for (int i = 0; i < 28; ++i) run();
+        expectWithinAbsoluteError (engine.comparison().gainDb(), -6.02f, 0.25f);
+        expectWithinAbsoluteError (run(), loud / 2, 0.004f);
+        p.match = false;
+        p.bypass = true;
+        engine.setVocalChainParams (p);
+        run();
+        expectWithinAbsoluteError (run(), loud / 2, 0.004f);
+        expect (! rack.isSlotBypassed (0));
+        rack.setSlotInstance (1, std::make_unique<Delay128Plugin>(), "delay", "delay");
+        auto mix = engine.getMixerParams();
+        mix.lowLatency = true;
+        engine.setMixerParams (mix);
+        in.clear();
+        engine.processBlockForTesting (in, mon, out);
+        in.setSample (0, 0, 0.1f);
+        engine.processBlockForTesting (in, mon, out);
+        expectGreaterThan (mon.getSample (0, 0), 0.05f);
+        expectLessThan (std::abs (out.getSample (0, 0)), 1.0e-5f);
+        expectGreaterThan (out.getSample (0, 128), 0.05f);
+        p.bypass = false;
+        engine.setVocalChainParams (p);
+        run();
+        expectWithinAbsoluteError (run(), loud, 0.005f);
+
+        beginTest ("Vocal chain round trip restores band parameters, order and matching without overwriting mixer");
+        p.dynamicEq.enabled = p.multi.enabled = p.match = true;
+        p.dynamicEq.bands[1].freqHz = 1432;
+        p.multi.bands[2].ratio = 7;
+        p.multi.lowHz = 305;
+        p.move (5, 0);
+        engine.setVocalChainParams (p);
+        juce::TemporaryFile file (".json");
+        auto preset = SceneManager::capture (engine);
+        preset.name = "Chain";
+        preset.id = "chain";
+        preset.recall = ScenePreset::voice;
+        expect (SceneManager::exportScene (file.getFile(), preset));
+        ScenePreset loaded;
+        expect (SceneManager::importScene (file.getFile(), loaded));
+        engine.setVocalChainParams ({});
+        mix.micMute = true;
+        engine.setMixerParams (mix);
+        SceneManager manager;
+        juce::String error;
+        expect (manager.applySceneToEngine (loaded, engine, nullptr, error));
+        const auto restored = engine.getVocalChainParams();
+        expect (restored.match && restored.dynamicEq.enabled && restored.multi.enabled);
+        expect (restored.order == p.order && engine.getMixerParams().micMute);
+        expectWithinAbsoluteError (restored.dynamicEq.bands[1].freqHz, 1432.0f, 0.01f);
+        expectWithinAbsoluteError (restored.multi.bands[2].ratio, 7.0f, 0.01f);
+        expectWithinAbsoluteError (restored.multi.lowHz, 305.0f, 0.01f);
+
+        beginTest ("Chain recall fails atomically when an insert is unavailable");
+        loaded.recall = ScenePreset::voice | ScenePreset::effects | ScenePreset::rack;
+        loaded.plugins = { { "missing", "Missing", false, {} } };
+        loaded.vocal.match = false;
+        loaded.mixer.reverbSendDb = -7;
+        const auto beforeMix = engine.getMixerParams();
+        expect (! manager.applySceneToEngine (loaded, engine, nullptr, error, true));
+        expect (error.isNotEmpty());
+        expect (engine.getVocalChainParams().match);
+        expect (rack.getSlotIdentifier (0) == "loud" && rack.getSlotIdentifier (1) == "delay");
+        expectEquals (engine.getMixerParams().reverbSendDb, beforeMix.reverbSendDb);
+
+        beginTest ("Legacy and malformed vocal chains default safely");
+        auto json = juce::JSON::parse (file.getFile());
+        auto& vocal = *json["vocal"].getDynamicObject();
+        for (auto key : { "match", "bypass", "order", "multi", "dynamicEq" }) vocal.removeProperty (key);
+        expect (file.getFile().replaceWithText (juce::JSON::toString (json)));
+        expect (SceneManager::importScene (file.getFile(), loaded));
+        expect (! loaded.vocal.match && ! loaded.vocal.bypass && ! loaded.vocal.multi.enabled && ! loaded.vocal.dynamicEq.enabled);
+        expect (loaded.vocal.order == VocalChainParams::defaultOrder);
+        vocal.setProperty ("order", juce::JSON::parse ("[4,1,2,3,5,99]"));
+        vocal.setProperty ("multi", juce::JSON::parse (R"({"lowHz":-500,"bands":[{},{"ratio":1000}]})"));
+        expect (file.getFile().replaceWithText (juce::JSON::toString (json)));
+        expect (SceneManager::importScene (file.getFile(), loaded));
+        expect (loaded.vocal.order == VocalChainParams::defaultOrder);
+        expectEquals (loaded.vocal.multi.lowHz, 60.0f);
+        expectEquals (loaded.vocal.multi.bands[1].ratio, 20.0f);
+    }
+
+    void testLiveMix()
+    {
+        using namespace voxrack;
+        beginTest ("Monitor faders unlink, relink and audition the final mix without touching the stream");
+        VoxRackEngine engine;
+        engine.prepareForTesting (48000, 128);
+        juce::AudioBuffer<float> in (1, 2048), mon (2, 2048), out (2, 2048);
+        std::fill_n (in.getWritePointer (0), 2048, 0.2f);
+        auto run = [&] { engine.processBlockForTesting (in, mon, out); };
+        // Existing JUCE master limiters add makeup below threshold. Check ratios against
+        // each bus at unity and demand sample equality only for post-limiter preview.
+        run();
+        const float unityMon = mon.getSample (0, 2047);
+        const float unityOut = out.getSample (0, 2047);
+        expectGreaterThan (unityMon, 0.1f);
+        expectGreaterThan (unityOut, 0.1f);
+        auto mix = engine.getMixerParams();
+        mix.micFaderDb = -6.0206f;
+        mix.streamVolumeDb = -6.0206f;
+        mix.cue[Cue::voice] = { false, 0 };
+        engine.setMixerParams (mix);
+        run();
+        expectWithinAbsoluteError (mon.getSample (0, 2047), unityMon, 0.0001f);
+        expectWithinAbsoluteError (out.getSample (0, 2047), unityOut * 0.25f, 0.0001f);
+        engine.setStreamPreview (true);
+        run();
+        expectWithinAbsoluteError (mon.getSample (0, 2047), unityOut * 0.25f, 0.0001f);
+        expectWithinAbsoluteError (out.getSample (0, 2047), unityOut * 0.25f, 0.0001f);
+        for (int n = 1024; n < 2048; ++n)
+            expectWithinAbsoluteError (mon.getSample (0, n), out.getSample (0, n), 1.0e-6f);
+        engine.setStreamPreview (false);
+        mix.cue[Cue::voice].linked = true;
+        engine.setMixerParams (mix);
+        run();
+        expectWithinAbsoluteError (mon.getSample (0, 2047), unityMon * 0.5f, 0.0001f);
+        mix.cue[Cue::voice] = { false, 6 };
+        mix.micMute = true;
+        engine.setMixerParams (mix);
+        run();
+        expectWithinAbsoluteError (mon.getSample (0, 2047), 0.0f, 0.0001f);
+
+        beginTest ("Low latency retains zero-latency prefix while the stream keeps the delayed rack and PDC");
+        auto& rack = engine.getPluginRack();
+        rack.setSlotInstance (0, std::make_unique<LatencyStubPlugin> (0, 0.5f), "prefix", "prefix");
+        rack.setSlotInstance (1, std::make_unique<LatencyStubPlugin> (512, 0.25f), "slow", "slow");
+        mix = {};
+        mix.lowLatency = true;
+        engine.setMixerParams (mix);
+        run();
+        expectWithinAbsoluteError (mon.getSample (0, 2047), unityMon * 0.5f, 0.0001f);
+        expectWithinAbsoluteError (out.getSample (0, 2047), unityOut * 0.125f, 0.0001f);
+        expectEquals (rack.getTotalLatencySamples(), 512);
+        expect (! rack.isSlotBypassed (1));
+        engine.setStreamPreview (true);
+        run();
+        expectWithinAbsoluteError (mon.getSample (0, 2047), unityOut * 0.125f, 0.0001f);
+        engine.setStreamPreview (false);
+        mix.lowLatency = false;
+        engine.setMixerParams (mix);
+        run();
+        expectWithinAbsoluteError (mon.getSample (0, 2047), unityOut * 0.125f, 0.0001f);
+
+        beginTest ("Monitor-only delay send cannot leak into stream and follows software monitor gate");
+        rack.clearSlot (0);
+        rack.clearSlot (1);
+        mix.micFaderDb = -60;
+        mix.cue[Cue::delay] = { false, 0 };
+        engine.setDelayParams ({ true, 20, 0, 5000, 1 });
+        engine.setMixerParams (mix);
+        run();
+        run();
+        expectGreaterThan (mon.getMagnitude (0, 2048), 0.1f);
+        expectLessThan (out.getMagnitude (0, 2048), 1.0e-6f);
+        mix.softwareMonitorEnabled = false;
+        engine.setMixerParams (mix);
+        run();
+        expectLessThan (mon.getMagnitude (1024, 1024), 1.0e-6f);
+
+        beginTest ("Unlinked backing fader remains audible when the stream fader is down");
+        juce::TemporaryFile music (".wav");
+        expect (writeSineWavFile (music.getFile(), 48000, 1, 440, 0.15f));
+        auto& player = engine.getBackingTrackPlayer();
+        expect (player.loadFile (music.getFile()));
+        mix.bgmFaderDb = -60;
+        mix.cue[Cue::backing] = { false, 0 };
+        engine.setMixerParams (mix);
+        run();
+        player.play();
+        run();
+        expectGreaterThan (mon.getMagnitude (0, 2048), 0.12f);
+        expectLessThan (out.getMagnitude (0, 2048), 0.0001f);
+        player.unload();
+    }
+
+    void testImpulseTiming()
+    {
+        using namespace voxrack;
+        beginTest ("Low-latency cue leads the delayed voice and the PDC-aligned soundboard by 128 samples");
+        VoxRackEngine engine;
+        engine.prepareForTesting (48000, 64);
+        engine.getPluginRack().setSlotInstance (0, std::make_unique<Delay128Plugin>(), "slow", "slow");
+        auto mix = engine.getMixerParams();
+        mix.lowLatency = true;
+        engine.setMixerParams (mix);
+        juce::TemporaryFile clip (".wav");
+        expect (writeImpulseWavFile (clip.getFile(), 48000, 2048, 512, 0.1f));
+        expect (engine.soundboard().load (0, clip.getFile()));
+        juce::AudioBuffer<float> in (1, 2048), mon (2, 2048), out (2, 2048);
+        in.clear();
+        auto run = [&] { engine.processBlockForTesting (in, mon, out); };
+        run();
+        in.setSample (0, 0, 0.1f);
+        engine.soundboard().trigger (0);
+        run();
+        for (const int n : { 0, 512 })
+        {
+            expectGreaterThan (mon.getSample (0, n), 0.05f);
+            expectLessThan (std::abs (out.getSample (0, n)), 1.0e-6f);
+            expectGreaterThan (out.getSample (0, n + 128), 0.05f);
+            expectLessThan (std::abs (mon.getSample (0, n + 128)), 1.0e-6f);
+        }
+        mix.lowLatency = false;
+        engine.setMixerParams (mix);
+        run();
+        run();
+        expectLessThan (std::abs (mon.getSample (0, 0)), 1.0e-6f);
+        expectGreaterThan (mon.getSample (0, 128), 0.05f);
+    }
+
+    void testSoundboard()
+    {
+        using namespace voxrack;
+        beginTest ("Soundboard resamples custom clips and routes them independently of software sidetone");
+        VoxRackEngine engine;
+        engine.prepareForTesting (48000, 128);
+        auto& board = engine.soundboard();
+        juce::TemporaryFile file (".wav");
+        expect (writeSineWavFile (file.getFile(), 24000, 0.25, 1000, 0.2f));
+        expect (board.load (0, file.getFile()));
+        expect (! board.load (0, juce::File()));
+        auto mix = engine.getMixerParams();
+        mix.softwareMonitorEnabled = false;
+        mix.cue[Cue::pads] = { false, -6.0206f };
+        engine.setMixerParams (mix);
+        juce::AudioBuffer<float> in (1, 4800), mon (2, 4800), out (2, 4800);
+        in.clear();
+        auto run = [&] { engine.processBlockForTesting (in, mon, out); };
+        run();
+        board.setRoute (0, Soundboard::both);
+        board.trigger (0);
+        run();
+        const auto reference = computeToneDb (out, 0, 48000, 1000);
+        expectGreaterThan (reference, -18.0f);
+        board.setRoute (0, Soundboard::monitor);
+        board.trigger (0);
+        run();
+        expectWithinAbsoluteError (computeToneDb (mon, 0, 48000, 1000), reference - 6.0206f, 0.3f);
+        expectLessThan (out.getMagnitude (0, 4800), 0.00001f);
+        board.stopAll();
+        run();
+        expect (! board.playing (0));
+        expectLessThan (mon.getMagnitude (1024, 3700), 0.00001f);
+        board.setRoute (0, Soundboard::stream);
+        board.setGain (0, -6.0206f);
+        board.trigger (0);
+        run();
+        expectWithinAbsoluteError (computeToneDb (out, 0, 48000, 1000), reference - 6.0206f, 0.3f);
+        expectLessThan (mon.getMagnitude (0, 4800), 0.00001f);
+        run();
+        expect (board.playing (0));
+        run();
+        expect (! board.playing (0));
+
+        beginTest ("Pads record to mix only and audition never writes to dry or wet stems");
+        const auto folder = file.getFile().getSiblingFile (juce::Uuid().toString());
+        auto& recorder = engine.getRecorder();
+        expect (recorder.startRecording (folder, { true, true, true }, 0));
+        board.trigger (0);
+        engine.setStreamPreview (true);
+        run();
+        expectGreaterThan (mon.getMagnitude (1024, 3700), 0.08f);
+        recorder.stopRecording();
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        for (auto stem : { "*_dry.wav", "*_wet.wav", "*_mix.wav" })
+        {
+            const auto files = recorder.getLastRecordingDirectory().findChildFiles (juce::File::findFiles, false, stem);
+            expectEquals (files.size(), 1);
+            if (files.isEmpty()) continue;
+            std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (files[0]));
+            expect (reader != nullptr);
+            if (! reader) continue;
+            expect (reader->read (&mon, 0, 4800, 0, true, true));
+            if (juce::String (stem).contains ("mix"))
+                expectGreaterThan (mon.getMagnitude (0, 4800), 0.08f);
+            else
+                expectLessThan (mon.getMagnitude (0, 4800), 1.0e-5f);
+        }
+        folder.deleteRecursively();
+
+        beginTest ("Pad assignments and mix restore without triggering playback or preview");
+        SessionState state;
+        state.snapshot = SceneManager::capture (engine);
+        state.snapshot.mixer.lowLatency = true;
+        state.pads = board.settings();
+        juce::TemporaryFile config (".json");
+        expect (state.save (config.getFile()));
+        SessionState loaded;
+        expect (loaded.load (config.getFile()));
+        expect (loaded.snapshot.mixer.lowLatency && ! loaded.snapshot.mixer.cue[Cue::pads].linked);
+        expectWithinAbsoluteError (loaded.snapshot.mixer.cue[Cue::pads].db, -6.0206f, 0.001f);
+        Soundboard second;
+        expect (second.restore (loaded.pads).isEmpty());
+        expect (second.settings()[0].path == file.getFile().getFullPathName());
+        expect (second.settings()[0].route == Soundboard::stream && ! second.playing (0));
+        expectWithinAbsoluteError (second.settings()[0].gainDb, -6.0206f, 0.001f);
+    }
+
+    void testPadChanges()
+    {
+        using namespace voxrack;
+        beginTest ("Missing pads stay silent and concurrent playback survives repeated replacement and stop");
+        Soundboard board;
+        auto settings = board.settings();
+        settings[0] = { "missing.wav", -4, Soundboard::monitor };
+        expectEquals (board.restore (settings).size(), 1);
+        expect (board.name (0).contains ("missing"));
+        expect (board.settings()[0].route == Soundboard::monitor);
+        juce::AudioBuffer<float> cue (2, 64), program (2, 64);
+        board.trigger (0);
+        board.render (cue, program);
+        expect (! board.playing (0));
+        expectEquals (cue.getMagnitude (0, 64), 0.0f);
+        juce::TemporaryFile file (".wav");
+        expect (writeSineWavFile (file.getFile(), 44100, 0.02, 440, 0.2f));
+        std::atomic<int> blocks { 0 };
+        std::atomic<bool> done { false }, finite { true };
+        std::thread audio ([&]
+        {
+            do
+            {
+                board.render (cue, program);
+                for (int n = 0; n < 64; ++n)
+                    if (! std::isfinite (cue.getSample (0, n) + program.getSample (0, n)))
+                        finite = false;
+                ++blocks;
+            } while (! done);
+        });
+        for (int i = 0; i < 128; ++i)
+        {
+            if (i % 2 == 0) board.useDefault (0);
+            else expect (board.load (0, file.getFile()));
+            board.trigger (0);
+            board.trigger (i % Soundboard::count);
+            if (i % 5 == 0) board.stopAll();
+            const int previous = blocks.load();
+            while (previous == blocks.load()) std::this_thread::yield();
+        }
+        done = true;
+        audio.join();
+        expect (finite.load());
+        board.stopAll();
+        for (int i = 0; i < 4; ++i) board.render (cue, program);
+        for (int i = 0; i < Soundboard::count; ++i) expect (! board.playing (i));
+        expectEquals (cue.getMagnitude (0, 64) + program.getMagnitude (0, 64), 0.0f);
+    }
+
     void testDynamicLatency()
     {
         beginTest ("Plugin latency changes reach PDC without republishing the chain");

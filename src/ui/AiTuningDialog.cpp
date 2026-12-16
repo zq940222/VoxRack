@@ -470,8 +470,8 @@ public:
     {
         const auto bounds = getLocalBounds().toFloat().reduced (0.5f);
 
-        juce::ColourGradient oledGrad (juce::Colour (0xff101520), bounds.getCentreX(), bounds.getY(),
-                                       juce::Colour (0xff07090e), bounds.getCentreX(), bounds.getBottom(), false);
+        juce::ColourGradient oledGrad (theme::kPanelElevated, bounds.getCentreX(), bounds.getY(),
+                                       theme::kControlBg, bounds.getCentreX(), bounds.getBottom(), false);
         g.setGradientFill (oledGrad);
         g.fillRoundedRectangle (bounds, 7.0f);
         g.setColour (theme::kBorderLight.withAlpha (0.7f));
@@ -1465,6 +1465,16 @@ void AiTuningContentComponent::handleStartOrCancelCapture()
                                     juce::dontSendNotification);
     diagnosisSummaryLabel_.setColour (juce::Label::textColourId, theme::kAccentCyan);
     updateTimerState();
+}
+
+void AiTuningContentComponent::setSingingReport (const VoiceAnalysisReport& report, const juce::String& goal)
+{
+    applyAnalysisReport (report);
+    const auto previous = customGoalEditor_.getText().trim();
+    const auto custom = singingGoal_.isNotEmpty() && previous.endsWith (singingGoal_)
+                      ? previous.dropLastCharacters (singingGoal_.length()).trim() : previous;
+    singingGoal_ = goal;
+    customGoalEditor_.setText (custom.isEmpty() ? goal : custom + "  " + goal, false);
 }
 
 void AiTuningContentComponent::applyAnalysisReport (const VoiceAnalysisReport& report)

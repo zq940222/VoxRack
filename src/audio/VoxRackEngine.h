@@ -5,6 +5,9 @@
 #include <juce_core/juce_core.h>
 
 #include "audio/BackingTrackPlayer.h"
+#include "audio/Soundboard.h"
+#include "audio/MixConsole.h"
+#include "audio/RecordingStudio.h"
 #include "audio/DriftCompensatedFifo.h"
 #include "audio/MultiStemRecorder.h"
 #include "dsp/AutoDucker.h"
@@ -13,6 +16,8 @@
 #include "dsp/VocalDspParams.h"
 #include "dsp/VocalFxBus.h"
 #include "dsp/VoiceAnalyzer.h"
+#include "dsp/LiveAnalysis.h"
+#include "dsp/Pitch.h"
 #include "hosting/PluginRack.h"
 
 #include <array>
@@ -22,6 +27,13 @@
 #include <vector>
 
 namespace voxrack {
+
+struct Cue
+{
+    enum Source : size_t { voice, backing, reverb, delay, effects, pads, count };
+    bool linked = true;
+    float db = 0;
+};
 
 struct MixerParams
 {
@@ -41,6 +53,18 @@ struct MixerParams
     float streamVolumeDb = 0.0f;
     bool streamLimiterEnabled = true;
     float streamLimiterCeilingDb = -1.0f;
+    float padFaderDb = 0;
+    bool lowLatency = false;
+    std::array<Cue, Cue::count> cue {};
+
+    static constexpr std::array<float MixerParams::*, Cue::count> levels {
+        &MixerParams::micFaderDb, &MixerParams::bgmFaderDb, &MixerParams::reverbSendDb,
+        &MixerParams::delaySendDb, &MixerParams::fxFaderDb, &MixerParams::padFaderDb
+    };
+    float monitorDb (size_t source) const noexcept
+    {
+        return cue[source].linked ? this->*levels[source] : cue[source].db;
+    }
 };
 
 struct MeterLevels
@@ -62,6 +86,10 @@ public:
     VoxRackEngine();
     ~VoxRackEngine() override;
 
+    void checkHeadphones() noexcept { if (! silenced() && ! showLocked()) toneRequest_ = 1; }
+    void cancelHeadphones() noexcept { toneRequest_ = -1; }
+    float takeInputPeak() noexcept { return rawPeak_.exchange (0.f); }
+    uint64_t invalidInputs() const noexcept { return invalid_.load(); }
     void prepareForTesting (double sampleRate, int blockSize);
     void processBlockForTesting (const juce::AudioBuffer<float>& micIn,
                                  juce::AudioBuffer<float>& monitorOut,
@@ -74,8 +102,17 @@ public:
                                       const juce::String& outputDeviceName);
     void disableSecondaryStreamOutput();
     bool isSecondaryStreamOutputEnabled() const noexcept;
+    juce::String getSecondaryStreamOutputDeviceType() const
+    {
+        const juce::ScopedLock sl (secondaryStateMutex_);
+        return secondaryOutputDeviceType_;
+    }
     juce::String getSecondaryStreamOutputDeviceName() const;
 
+    void lockShow (bool enable) noexcept { showLock_ = enable; }
+    bool showLocked() const noexcept { return showLock_.load(); }
+    void panic (bool) noexcept;
+    bool silenced() const noexcept { return panic_.load(); }
     void setMixerParams (const MixerParams& params);
     MixerParams getMixerParams() const;
 
@@ -93,6 +130,7 @@ public:
 
     double getCurrentSampleRate() const noexcept;
     int getCurrentBufferSize() const noexcept;
+    static int closestBufferSize (const juce::Array<int>& available, int target) noexcept;
 
     PluginRack& getPluginRack() noexcept;
     BackingTrackPlayer& getBackingTrackPlayer() noexcept;
@@ -100,6 +138,15 @@ public:
     VoiceAnalyzer& getVoiceAnalyzer() noexcept;
     const VoiceAnalyzer& getVoiceAnalyzer() const noexcept;
 
+    VocalTune& singing() noexcept { return singing_; }
+    StudioTransport& studio() noexcept { return studio_; }
+    MixConsole& console() noexcept { return console_; }
+    Soundboard& soundboard() noexcept { return board_; }
+    void setStreamPreview (bool enabled) noexcept { preview_.store (enabled); }
+    bool streamPreview() const noexcept { return preview_.load(); }
+    const VocalComparison& comparison() const noexcept { return comparison_; }
+    VocalChannelDsp::Meter moduleMeter (VocalChainParams::Module m) const { return vocalDsp_.meter (m); }
+    LiveAnalysis& analysis() noexcept { return analysis_; }
     MeterLevels getMeterLevels() const noexcept;
 
     // juce::AudioIODeviceCallback
@@ -113,6 +160,11 @@ public:
     void audioDeviceStopped() override;
 
 private:
+    std::atomic<int> toneRequest_ {};
+    int toneFrame_ = -1;
+    std::atomic<float> rawPeak_ {};
+    std::atomic<uint64_t> invalid_ {};
+    std::atomic<bool> showLock_ {}, panic_ {};
     friend class AgentTuningSession; // Serialize control-plane read/modify/write with UI setters.
     class SecondaryOutputCallback final : public juce::AudioIODeviceCallback
     {
@@ -132,9 +184,6 @@ private:
         VoxRackEngine& owner_;
         juce::AudioBuffer<float> monoDiscardScratch_;
     };
-
-    static constexpr size_t kPdcRingSize = 32768; // Power of 2 >= kMaxPdcSamples + 1
-    static constexpr size_t kPdcRingMask = kPdcRingSize - 1;
 
     void prepareInternal (double sampleRate, int blockSize);
     void quiescePrimaryStreamPushes() const noexcept;
@@ -170,7 +219,11 @@ private:
 
     // Subsystems
     VocalChannelDsp vocalDsp_;
-    VocalFxBus vocalFxBus_;
+    VocalFxBus vocalFxBus_, cueFx_;
+    Soundboard board_;
+    MixConsole console_;
+    StudioTransport studio_;
+    std::atomic<bool> preview_ { false };
     AutoDucker autoDucker_;
     MasterLimiter streamLimiter_;
     MasterLimiter monitorLimiter_;
@@ -178,6 +231,9 @@ private:
     BackingTrackPlayer backingTrackPlayer_;
     MultiStemRecorder recorder_;
     VoiceAnalyzer voiceAnalyzer_;
+    VocalTune singing_;
+    LiveAnalysis analysis_;
+    VocalComparison comparison_;
 
     // Lock-free triple buffer for MixerParams handoff to audio thread
     std::array<MixerParams, 3> mixerSlots_ {};
@@ -206,19 +262,18 @@ private:
     juce::AudioBuffer<float> fxBusBuf_;
     juce::AudioBuffer<float> vocalWetBuf_;
     juce::AudioBuffer<float> bgmBuf_;
-    juce::AudioBuffer<float> bgmDelayedBuf_;
+    juce::AudioBuffer<float> cueBackingBuf_;
     juce::AudioBuffer<float> monitorBuf_;
     juce::AudioBuffer<float> streamBuf_;
+    juce::AudioBuffer<float> cueFxBuf_, cuePadsBuf_, streamPadsBuf_;
 
     std::vector<float> revSendGains_;
     std::vector<float> dlySendGains_;
 
-    // Pre-allocated stereo BGM PDC delay ring buffer (allocated ONLY in prepareInternal)
-    std::vector<float> bgmPdcRingL_;
-    std::vector<float> bgmPdcRingR_;
-    size_t bgmPdcWritePos_ = 0;
-
     // 20 ms parameter smoothers (initialized in prepareInternal)
+    std::array<juce::SmoothedValue<float>, Cue::count> cueGains_;
+    juce::SmoothedValue<float> previewGain_, prefixGain_, padGain_;
+    float cueTarget (size_t index) const noexcept;
     juce::SmoothedValue<float> micGainSmoother_;
     juce::SmoothedValue<float> micFaderSmoother_;
     juce::SmoothedValue<float> reverbSendSmoother_;

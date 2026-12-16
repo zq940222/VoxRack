@@ -15,13 +15,23 @@ namespace voxrack {
 class TopBarComponent final : public juce::Component
 {
 public:
+    enum Panel { inspector, cue, pads, stage, professional, console, studio, singing, live, guide };
     TopBarComponent();
+    juce::Rectangle<int> workspaceBounds() const;
+    std::function<void()> onLayoutChange, onToggleEditor;
+    void setEditorVisible (bool);
+    void setConsoleActivity (bool capture, bool call);
+    void setSafety (bool locked, bool silent);
+    std::function<void()> onPanic;
+    void setLiveState (Panel, bool preview, bool fast);
+    std::function<void (Panel)> onPanel;
+    std::function<void (bool)> onPreview, onLowLatency;
     ~TopBarComponent() override = default;
 
     // Callbacks wired by MainComponent
     std::function<void (const juce::String& presetId)> onSelectScene;
     std::function<void (const juce::String& presetId)> onDeleteUserScene;
-    std::function<void()> onSaveSceneClicked;
+    std::function<void()> onManageScenes, onSaveSceneClicked;
     std::function<void()> onToggleRecordClicked;
     std::function<void()> onOpenRecordDirClicked;
     std::function<void (bool enabled)> onToggleMonitor;
@@ -41,6 +51,9 @@ public:
     RecordStemSelection getStemSelection() const noexcept;
 
     void setStatusMessage (const juce::String& message, bool isError = false);
+    enum UpdateStatus { idle, checking, available, upToDate, retry };
+    void setUpdateStatus (UpdateStatus);
+    bool hasUpgrade() const { return updatePillButton_.state == available; }
     void setAvailableUpdateVersion (const juce::String& latestVersion);
 
     void paint (juce::Graphics& g) override;
@@ -72,30 +85,16 @@ private:
         bool isUserPreset_ = false;
     };
 
-    class AiTuningButton final : public juce::TextButton
+    struct NavButton final : juce::TextButton
     {
-    public:
-        explicit AiTuningButton (const juce::String& text)
-            : juce::TextButton (text)
-        {
-        }
-
-        void paintButton (juce::Graphics& g,
-                          bool shouldDrawButtonAsHighlighted,
-                          bool shouldDrawButtonAsDown) override;
+        NavButton (int kind, const char* title) : TextButton (u8 (title)), glyph (kind) {}
+        void paintButton (juce::Graphics&, bool, bool) override;
+        int glyph;
     };
-
-    class UpdatePillButton final : public juce::TextButton
+    struct UpdatePillButton final : juce::TextButton
     {
-    public:
-        explicit UpdatePillButton (const juce::String& text = {})
-            : juce::TextButton (text)
-        {
-        }
-
-        void paintButton (juce::Graphics& g,
-                          bool shouldDrawButtonAsHighlighted,
-                          bool shouldDrawButtonAsDown) override;
+        UpdateStatus state = idle;
+        void paintButton (juce::Graphics&, bool, bool) override;
     };
 
     static juce::String formatTimeMmSs (double seconds);
@@ -104,20 +103,28 @@ private:
     juce::Label statusLabel_;
 
     std::vector<std::unique_ptr<ScenePillButton>> sceneButtons_;
-    juce::TextButton saveSceneButton_ { u8 ("+ 保存场景") };
+    NavButton rackButton_ { inspector, "机架" }, consoleButton_ { console, "混音台" }, guideButton_ { guide, "使用引导" },
+              liveButton_ { live, "现场控制" }, singingButton_ { singing, "智能演唱" }, studioButton_ { studio, "录音工作室" },
+              proButton_ { professional, "专业调音" }, stageButton_ { stage, "演唱工作台" };
+    juce::TextButton panicButton_ { u8 ("紧急静音") };
+    NavButton cueButton_ { cue, "双路混音" }, padButton_ { pads, "音效板" };
+    NavButton previewButton_ { 23, "试听直播" }, lowLatencyButton_ { 24, "低延迟" };
+    NavButton editorButton_ { 25, "效果编辑器" }, sidebarButton_ { 26, "侧边栏" };
+    bool collapsed_ = false;
+    void toggleSidebar();
+    juce::TextButton manageScenes_ { u8 ("场景库 ▾") };
+    juce::TextButton saveSceneButton_ { "+" };
 
     juce::TextButton recordButton_ { u8 ("● 录音") };
     juce::Label recordTimerLabel_;
     juce::ToggleButton dryStemToggle_ { u8 ("干声") };
     juce::ToggleButton wetStemToggle_ { u8 ("湿声") };
     juce::ToggleButton mixStemToggle_ { u8 ("混音") };
-    juce::TextButton openDirButton_ { u8 ("打开目录") };
-
+    NavButton openDirButton_ { 21, "打开录音目录" }, aiTuningButton_ { 22, "AI 调音" }, settingsButton_ { 20, "设置" };
     UpdatePillButton updatePillButton_;
-    AiTuningButton aiTuningButton_ { u8 ("✨ AI 调音") };
-    juce::TextButton monitorToggleButton_ { u8 ("耳返: 开") };
-    juce::TextButton settingsButton_ { u8 ("⚙ 设置") };
-
+    juce::TextButton monitorToggleButton_;
+    bool locked_ = false;
+    bool captureActive_ = false, returnActive_ = false;
     bool isRecording_ = false;
     bool monitorEnabled_ = true;
 

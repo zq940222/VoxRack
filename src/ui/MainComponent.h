@@ -12,6 +12,14 @@
 #include "ui/EffectInspectorComponent.h"
 #include "ui/SettingsDialog.h"
 #include "ui/TopBarComponent.h"
+#include "ui/LivePanels.h"
+#include "ui/LiveDesk.h"
+#include "ui/GuideComponent.h"
+#include "ui/StudioComponent.h"
+#include "ui/SingingComponent.h"
+#include "ui/StageComponent.h"
+#include "ui/ProfessionalChannel.h"
+#include "ui/ConsoleComponent.h"
 #include "ui/UpdateDialog.h"
 #include "ui/VoxRackLookAndFeel.h"
 #include "update/UpdateInstaller.h"
@@ -33,19 +41,39 @@ public:
     MainComponent();
     ~MainComponent() override;
 
+    bool protectedShow() const { return engine_.showLocked(); }
+    bool keyPressed (const juce::KeyPress&) override;
     void paint (juce::Graphics& g) override;
     void resized() override;
 
 private:
+    void togglePanic();
+    void setShowLock (bool);
     void timerCallback() override;
 
     void initializeAudioAndState();
-    void savePersistentState();
+    void performAction (GlobalHotkeys::Action);
+    void openSceneMenu();
+    void editScene (ScenePreset, bool activate);
+    void storeScene (const ScenePreset&, bool activate);
+    void transferScene (const ScenePreset*);
+    void savePersistentState (bool closing = false);
+    SessionState captureSession (bool plugins);
+    void monitorSession();
+    void reconnectAudio();
+    void restoreTone();
     void refreshSceneButtons();
     void syncAllUiFromEngine();
+    class ChannelWindow;
+    void toggleFloatingChannel();
+    void chooseChain (bool save);
+    void transferChain (const juce::File&, bool save);
+    void showPanel (TopBarComponent::Panel);
+    void toggleEditor();
+    bool editorHidden_ = false;
     void selectInspectorTarget (InspectorTarget target);
 
-    void handleSelectScene (const juce::String& presetId);
+    bool handleSelectScene (const juce::String& presetId, bool forSong = false);
     void handleSaveScene (const juce::String& suggestedName = {});
     void handleDeleteUserScene (const juce::String& presetId);
     void handleToggleRecord();
@@ -62,6 +90,13 @@ private:
     juce::File storageDir_;
     juce::File recordingDir_;
 
+    ReleaseSession release_ { storageDir_ };
+    std::atomic<int> checkpointResult_ {};
+    juce::ThreadPool saves_ { 1 };
+    int saveTicks_ = 0;
+    bool audioOnline_ = false, wasRecording_ = false;
+    juce::String preferredDevice_;
+    GlobalHotkeys hotkeys_;
     PluginManager pluginManager_;
     VoxRackEngine engine_;
     SceneManager sceneManager_;
@@ -70,13 +105,28 @@ private:
 
     std::vector<ScenePreset> factoryPresets_;
     juce::String activePresetId_;
+    juce::StringArray sceneOrder_;
+    std::unique_ptr<juce::FileChooser> sceneChooser_;
 
+    juce::TooltipWindow tooltips_ { this, 620 };
     TopBarComponent topBar_;
     MicChannelStrip micStrip_;
     BgmChannelStrip bgmStrip_;
     FxChannelStrip fxStrip_;
     MasterChannelStrip masterStrip_;
     EffectInspectorComponent inspector_;
+    CuePanel cuePanel_ { engine_ };
+    PadPanel padPanel_ { engine_.soundboard(), hotkeys_ };
+    ConsoleComponent console_ { engine_, pluginManager_ };
+    SingingComponent singing_ { engine_, storageDir_, recordingDir_ };
+    StudioComponent studio_ { engine_, pluginManager_, recordingDir_ };
+    StageComponent stage_ { engine_ };
+    GuideComponent guide_ { engine_, release_ };
+    LiveDesk live_ { engine_, stage_, storageDir_ };
+    std::optional<ScenePreset> checkpoint_;
+    ProfessionalChannel professional_ { engine_ };
+    std::unique_ptr<ChannelWindow> channelWindow_;
+    TopBarComponent::Panel panel_ = TopBarComponent::inspector;
 
     std::unique_ptr<SettingsDialogWindow> settingsWindow_;
     bool settingsClosePending_ = false;

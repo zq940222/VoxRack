@@ -80,6 +80,17 @@ juce::var mixerToVar (const MixerParams& m)
     obj->setProperty ("fxFaderDb", m.fxFaderDb);
     obj->setProperty ("fxMute", m.fxMute);
     obj->setProperty ("monitorVolumeDb", m.monitorVolumeDb);
+    obj->setProperty ("lowLatency", m.lowLatency);
+    obj->setProperty ("padFaderDb", m.padFaderDb);
+    juce::Array<juce::var> cue;
+    for (auto level : m.cue)
+    {
+        auto* channel = new juce::DynamicObject();
+        channel->setProperty ("linked", level.linked);
+        channel->setProperty ("db", level.db);
+        cue.add (juce::var (channel));
+    }
+    obj->setProperty ("cue", cue);
     obj->setProperty ("softwareMonitorEnabled", m.softwareMonitorEnabled);
     obj->setProperty ("streamVolumeDb", m.streamVolumeDb);
     obj->setProperty ("streamLimiterEnabled", m.streamLimiterEnabled);
@@ -106,6 +117,16 @@ MixerParams varToMixer (const juce::var& v)
     m.fxFaderDb = readFloatProp (obj, "fxFaderDb", m.fxFaderDb);
     m.fxMute = readBoolProp (obj, "fxMute", m.fxMute);
     m.monitorVolumeDb = readFloatProp (obj, "monitorVolumeDb", m.monitorVolumeDb);
+    m.lowLatency = readBoolProp (obj, "lowLatency", false);
+    m.padFaderDb = std::clamp (readFloatProp (obj, "padFaderDb", 0), -60.0f, 12.0f);
+    if (const auto* channels = obj->getProperty ("cue").getArray())
+        for (int i = 0; i < std::min (channels->size(), static_cast<int> (Cue::count)); ++i)
+        {
+            const auto* channel = channels->getReference (i).getDynamicObject();
+            auto& level = m.cue[static_cast<size_t> (i)];
+            level.linked = readBoolProp (channel, "linked", true);
+            level.db = std::clamp (readFloatProp (channel, "db", 0), -60.0f, 12.0f);
+        }
     m.softwareMonitorEnabled = readBoolProp (obj, "softwareMonitorEnabled", m.softwareMonitorEnabled);
     m.streamVolumeDb = readFloatProp (obj, "streamVolumeDb", m.streamVolumeDb);
     m.streamLimiterEnabled = readBoolProp (obj, "streamLimiterEnabled", m.streamLimiterEnabled);
@@ -150,6 +171,62 @@ juce::var vocalToVar (const VocalChainParams& p)
     root->setProperty ("eq", juce::var (eqObj));
     root->setProperty ("comp", juce::var (compObj));
     root->setProperty ("deEsser", juce::var (deEsserObj));
+    juce::Array<juce::var> order;
+    for (auto module : p.order) order.add (static_cast<int> (module));
+    root->setProperty ("order", order);
+    auto* tune = new juce::DynamicObject();
+    tune->setProperty ("enabled", p.tune.enabled);
+    tune->setProperty ("fast", p.tune.fast);
+    tune->setProperty ("preserve", p.tune.preserve);
+    tune->setProperty ("root", p.tune.root);
+    tune->setProperty ("scale", p.tune.scale);
+    tune->setProperty ("notes", p.tune.notes);
+    tune->setProperty ("speed", p.tune.speed);
+    tune->setProperty ("amount", p.tune.amount);
+    tune->setProperty ("humanize", p.tune.humanize);
+    tune->setProperty ("formant", p.tune.formant);
+    root->setProperty ("tune", juce::var (tune));
+    root->setProperty ("match", p.match);
+    root->setProperty ("bypass", p.bypass);
+    {
+        auto* obj = new juce::DynamicObject();
+        obj->setProperty ("enabled", p.dynamicEq.enabled);
+        juce::Array<juce::var> bands;
+        for (const auto& b : p.dynamicEq.bands)
+        {
+            auto* band = new juce::DynamicObject();
+            band->setProperty ("enabled", b.enabled);
+            band->setProperty ("freqHz", b.freqHz);
+            band->setProperty ("q", b.q);
+            band->setProperty ("thresholdDb", b.thresholdDb);
+            band->setProperty ("rangeDb", b.rangeDb);
+            band->setProperty ("attackMs", b.attackMs);
+            band->setProperty ("releaseMs", b.releaseMs);
+            bands.add (juce::var (band));
+        }
+        obj->setProperty ("bands", bands);
+        root->setProperty ("dynamicEq", juce::var (obj));
+    }
+    {
+        auto* obj = new juce::DynamicObject();
+        obj->setProperty ("enabled", p.multi.enabled);
+        obj->setProperty ("lowHz", p.multi.lowHz);
+        obj->setProperty ("highHz", p.multi.highHz);
+        juce::Array<juce::var> bands;
+        for (const auto& b : p.multi.bands)
+        {
+            auto* band = new juce::DynamicObject();
+            band->setProperty ("enabled", b.enabled);
+            band->setProperty ("thresholdDb", b.thresholdDb);
+            band->setProperty ("ratio", b.ratio);
+            band->setProperty ("attackMs", b.attackMs);
+            band->setProperty ("releaseMs", b.releaseMs);
+            band->setProperty ("makeupDb", b.makeupDb);
+            bands.add (juce::var (band));
+        }
+        obj->setProperty ("bands", bands);
+        root->setProperty ("multi", juce::var (obj));
+    }
     return juce::var (root);
 }
 
@@ -198,6 +275,78 @@ VocalChainParams varToVocal (const juce::var& v)
         p.deEsser.maxReductionDb = readFloatProp (deEsserObj, "maxReductionDb", p.deEsser.maxReductionDb);
     }
 
+    if (const auto* tune = root->getProperty ("tune").getDynamicObject())
+    {
+        p.tune.enabled = readBoolProp (tune, "enabled", p.tune.enabled);
+        p.tune.fast = readBoolProp (tune, "fast", p.tune.fast);
+        p.tune.preserve = readBoolProp (tune, "preserve", p.tune.preserve);
+        p.tune.root = static_cast<int> (tune->getProperty ("root"));
+        p.tune.scale = static_cast<int> (tune->getProperty ("scale"));
+        p.tune.notes = static_cast<int> (tune->getProperty ("notes"));
+        p.tune.speed = readFloatProp (tune, "speed", p.tune.speed);
+        p.tune.amount = readFloatProp (tune, "amount", p.tune.amount);
+        p.tune.humanize = readFloatProp (tune, "humanize", p.tune.humanize);
+        p.tune.formant = readFloatProp (tune, "formant", p.tune.formant);
+        p.tune.validate();
+    }
+    p.bypass = readBoolProp (root, "bypass", false);
+    p.match = readBoolProp (root, "match", false);
+    if (auto* order = root->getProperty ("order").getArray(); order && order->size() == VocalChainParams::count)
+    {
+        for (int i = 0; i < order->size(); ++i)
+        {
+            const auto& item = order->getReference (i);
+            const int index = static_cast<int> (item);
+            if (! item.isInt() || index < 0 || index >= VocalChainParams::count)
+            {
+                p.order = VocalChainParams::defaultOrder;
+                break;
+            }
+            p.order[static_cast<size_t> (i)] = static_cast<VocalChainParams::Module> (index);
+        }
+    }
+    if (const auto* obj = root->getProperty ("dynamicEq").getDynamicObject())
+    {
+        p.dynamicEq.enabled = readBoolProp (obj, "enabled", p.dynamicEq.enabled);
+        if (auto* bands = obj->getProperty ("bands").getArray())
+        {
+            for (int i = 0; i < std::min (3, bands->size()); ++i)
+            {
+                const auto* band = bands->getReference (i).getDynamicObject();
+                if (! band) continue;
+                auto& b = p.dynamicEq.bands[static_cast<size_t> (i)];
+                b.enabled = readBoolProp (band, "enabled", b.enabled);
+                b.freqHz = readFloatProp (band, "freqHz", b.freqHz);
+                b.q = readFloatProp (band, "q", b.q);
+                b.thresholdDb = readFloatProp (band, "thresholdDb", b.thresholdDb);
+                b.rangeDb = readFloatProp (band, "rangeDb", b.rangeDb);
+                b.attackMs = readFloatProp (band, "attackMs", b.attackMs);
+                b.releaseMs = readFloatProp (band, "releaseMs", b.releaseMs);
+            }
+        }
+    }
+    if (const auto* obj = root->getProperty ("multi").getDynamicObject())
+    {
+        p.multi.enabled = readBoolProp (obj, "enabled", p.multi.enabled);
+        p.multi.lowHz = readFloatProp (obj, "lowHz", p.multi.lowHz);
+        p.multi.highHz = readFloatProp (obj, "highHz", p.multi.highHz);
+        if (auto* bands = obj->getProperty ("bands").getArray())
+        {
+            for (int i = 0; i < std::min (3, bands->size()); ++i)
+            {
+                const auto* band = bands->getReference (i).getDynamicObject();
+                if (! band) continue;
+                auto& b = p.multi.bands[static_cast<size_t> (i)];
+                b.enabled = readBoolProp (band, "enabled", b.enabled);
+                b.thresholdDb = readFloatProp (band, "thresholdDb", b.thresholdDb);
+                b.ratio = readFloatProp (band, "ratio", b.ratio);
+                b.attackMs = readFloatProp (band, "attackMs", b.attackMs);
+                b.releaseMs = readFloatProp (band, "releaseMs", b.releaseMs);
+                b.makeupDb = readFloatProp (band, "makeupDb", b.makeupDb);
+            }
+        }
+    }
+    p.validate();
     return p;
 }
 
@@ -281,6 +430,9 @@ juce::var presetToVar (const ScenePreset& preset)
 {
     auto* obj = new juce::DynamicObject();
     obj->setProperty ("id", preset.id);
+    obj->setProperty ("recall", preset.recall);
+    obj->setProperty ("favorite", preset.favorite);
+    obj->setProperty ("category", preset.category);
     obj->setProperty ("name", preset.name);
     obj->setProperty ("isFactory", preset.isFactory);
     obj->setProperty ("mixer", mixerToVar (preset.mixer));
@@ -311,6 +463,14 @@ bool varToPreset (const juce::var& v, ScenePreset& out)
 
     ScenePreset p {};
     p.id = readStringProp (obj, "id");
+    p.category = readStringProp (obj, "category");
+    p.favorite = readBoolProp (obj, "favorite", false);
+    if (obj->hasProperty ("recall"))
+    {
+        p.recall = static_cast<int> (obj->getProperty ("recall"));
+        if (p.recall <= 0 || p.recall > ScenePreset::all)
+            return false;
+    }
     p.name = readStringProp (obj, "name");
     p.isFactory = readBoolProp (obj, "isFactory", false);
 
@@ -472,6 +632,103 @@ std::vector<ScenePreset> SceneManager::createFactoryPresets()
     return presets;
 }
 
+ScenePreset SceneManager::capture (VoxRackEngine& engine, bool includePlugins)
+{
+    ScenePreset p;
+    p.id = "session";
+    p.name = "Session";
+    p.mixer = engine.getMixerParams();
+    p.vocal = engine.getVocalChainParams();
+    p.reverb = engine.getReverbParams();
+    p.delay = engine.getDelayParams();
+    p.ducker = engine.getAutoDuckerParams();
+    if (includePlugins) p.plugins = engine.getPluginRack().captureSnapshots();
+    return p;
+}
+
+juce::var SceneManager::encode (const ScenePreset& p) { return presetToVar (p); }
+bool SceneManager::decode (const juce::var& json, ScenePreset& p) { return varToPreset (json, p); }
+
+bool SceneManager::exportScene (const juce::File& file, const ScenePreset& preset)
+{
+    return writeSceneFile (file, juce::JSON::toString (presetToVar (preset)));
+}
+
+bool SceneManager::importScene (const juce::File& file, ScenePreset& p)
+{
+    const auto json = juce::JSON::parse (file);
+    if (! json["mixer"].isObject() || ! json["vocal"].isObject() || ! varToPreset (json, p))
+        return false;
+    p.isFactory = false;
+    p.id = "user_" + juce::Uuid().toString();
+    return true;
+}
+
+bool SessionState::save (const juce::File& file) const
+{
+    juce::var root (new juce::DynamicObject());
+    auto& obj = *root.getDynamicObject();
+    obj.setProperty ("version", 1);
+    obj.setProperty ("snapshot", presetToVar (snapshot));
+    obj.setProperty ("activeId", activeId);
+    obj.setProperty ("deviceXml", deviceXml);
+    obj.setProperty ("secondaryType", secondaryType);
+    obj.setProperty ("secondaryName", secondaryName);
+    obj.setProperty ("trackPath", trackPath);
+    obj.setProperty ("position", position);
+    obj.setProperty ("loop", loop);
+    obj.setProperty ("protect", protect);
+    obj.setProperty ("keysEnabled", keysEnabled);
+    obj.setProperty ("hotkeys", hotkeys);
+    juce::Array<juce::var> slots;
+    for (const auto& pad : pads)
+    {
+        auto* slot = new juce::DynamicObject();
+        slot->setProperty ("path", pad.path);
+        slot->setProperty ("gainDb", pad.gainDb);
+        slot->setProperty ("route", static_cast<int> (pad.route));
+        slots.add (juce::var (slot));
+    }
+    obj.setProperty ("pads", slots);
+    obj.setProperty ("dry", stems.recordDry);
+    obj.setProperty ("wet", stems.recordWet);
+    obj.setProperty ("mix", stems.recordMix);
+    return writeSceneFile (file, juce::JSON::toString (root));
+}
+
+bool SessionState::load (const juce::File& file)
+{
+    const auto root = juce::JSON::parse (file);
+    if (static_cast<int> (root["version"]) != 1 || ! root["snapshot"]["mixer"].isObject()
+        || ! root["snapshot"]["vocal"].isObject() || ! varToPreset (root["snapshot"], snapshot))
+        return false;
+    snapshot.recall = ScenePreset::all;
+    activeId = root["activeId"].toString();
+    deviceXml = root["deviceXml"].toString();
+    secondaryType = root["secondaryType"].toString();
+    secondaryName = root["secondaryName"].toString();
+    trackPath = root["trackPath"].toString();
+    position = static_cast<double> (root["position"]);
+    loop = root["loop"];
+    protect = root["protect"];
+    keysEnabled = root["keysEnabled"];
+    hotkeys = root["hotkeys"].toString();
+    pads = {};
+    if (const auto* slots = root["pads"].getArray())
+        for (int i = 0; i < std::min (slots->size(), Soundboard::count); ++i)
+        {
+            auto& setting = pads[static_cast<size_t> (i)];
+            const auto& slot = slots->getReference (i);
+            setting.path = slot["path"].toString();
+            setting.gainDb = readFloatProp (slot.getDynamicObject(), "gainDb", 0);
+            const int route = slot["route"];
+            setting.route = route >= Soundboard::monitor && route <= Soundboard::both
+                                ? static_cast<Soundboard::Route> (route) : Soundboard::monitor;
+        }
+    stems = { static_cast<bool> (root["dry"]), static_cast<bool> (root["wet"]), static_cast<bool> (root["mix"]) };
+    return true;
+}
+
 juce::Result SceneManager::loadUserPresets (const juce::File& file)
 {
     loadFailed_ = true;
@@ -625,12 +882,14 @@ bool SceneManager::deleteUserPreset (const juce::String& id)
 bool SceneManager::applySceneToEngine (const ScenePreset& preset,
                                        VoxRackEngine& engine,
                                        PluginManager* pluginManager,
-                                       juce::String& errorOut)
+                                       juce::String& errorOut, bool requireAllPlugins)
 {
     errorOut.clear();
 
-    const auto currentSnapshots = engine.getPluginRack().captureSnapshots();
-    const bool pluginsDiffer = doPluginSnapshotsDiffer (currentSnapshots, preset.plugins);
+    const int groups = preset.recall & (protect_ ? (ScenePreset::voice | ScenePreset::effects | ScenePreset::rack)
+                                                  : ScenePreset::all);
+    const bool pluginsDiffer = (groups & ScenePreset::rack) != 0
+        && doPluginSnapshotsDiffer (engine.getPluginRack().captureSnapshots(), preset.plugins);
 
     if (engine.getRecorder().isRecording() && pluginsDiffer)
     {
@@ -638,14 +897,54 @@ bool SceneManager::applySceneToEngine (const ScenePreset& preset,
         return false;
     }
 
-    engine.setMixerParams (preset.mixer);
-    engine.setVocalChainParams (preset.vocal);
-    engine.setReverbParams (preset.reverb);
-    engine.setDelayParams (preset.delay);
-    engine.setAutoDuckerParams (preset.ducker);
+    if (pluginsDiffer && ! engine.getPluginRack().applySnapshots (preset.plugins, pluginManager, requireAllPlugins))
+    {
+        errorOut = juce::String::fromUTF8 ("插件缺失或无法恢复，已保留原效果链。请检查插件扫描结果。");
+        return false;
+    }
 
-    if (pluginsDiffer)
-        engine.getPluginRack().applySnapshots (preset.plugins, pluginManager);
+    auto mix = engine.getMixerParams();
+    const auto& target = preset.mixer;
+    if (groups & ScenePreset::input)
+    {
+        mix.micGainDb = target.micGainDb;
+        mix.micMonoToStereo = target.micMonoToStereo;
+        mix.micFaderDb = target.micFaderDb;
+    }
+    if (groups & ScenePreset::mute)
+    {
+        mix.micMute = target.micMute;
+        mix.micSolo = target.micSolo;
+    }
+    if (groups & ScenePreset::voice)
+        engine.setVocalChainParams (preset.vocal);
+    if (groups & ScenePreset::effects)
+    {
+        mix.reverbSendDb = target.reverbSendDb;
+        mix.delaySendDb = target.delaySendDb;
+        mix.fxFaderDb = target.fxFaderDb;
+        mix.fxMute = target.fxMute;
+        engine.setReverbParams (preset.reverb);
+        engine.setDelayParams (preset.delay);
+    }
+    if (groups & ScenePreset::backing)
+    {
+        mix.bgmFaderDb = target.bgmFaderDb;
+        mix.bgmMute = target.bgmMute;
+        engine.setAutoDuckerParams (preset.ducker);
+    }
+    if (groups & ScenePreset::outputs)
+    {
+        mix.monitorVolumeDb = target.monitorVolumeDb;
+        mix.cue = target.cue;
+        mix.padFaderDb = target.padFaderDb;
+        mix.lowLatency = target.lowLatency;
+        mix.softwareMonitorEnabled = target.softwareMonitorEnabled;
+        mix.streamVolumeDb = target.streamVolumeDb;
+        mix.streamLimiterEnabled = target.streamLimiterEnabled;
+        mix.streamLimiterCeilingDb = target.streamLimiterCeilingDb;
+    }
+    engine.setMixerParams (mix);
 
     return true;
 }

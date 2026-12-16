@@ -50,6 +50,14 @@ VoxRackLookAndFeel::VoxRackLookAndFeel()
     setColour (juce::ListBox::outlineColourId, theme::kBorder);
     setColour (juce::ScrollBar::thumbColourId, theme::kBorderLight);
 
+    setColour (juce::TooltipWindow::backgroundColourId, theme::kPanelElevated);
+    setColour (juce::TooltipWindow::textColourId, theme::kTextPrimary);
+    setColour (juce::TooltipWindow::outlineColourId, theme::kBorderLight);
+    setColour (juce::TextEditor::highlightColourId, theme::kAccentCyan.withAlpha (0.30f));
+    setColour (juce::TextEditor::highlightedTextColourId, theme::kTextPrimary);
+    setColour (juce::CaretComponent::caretColourId, theme::kAccentCyan);
+    setColour (juce::AlertWindow::backgroundColourId, theme::kPanelSurface);
+    setColour (juce::AlertWindow::textColourId, theme::kTextPrimary);
     setDefaultSansSerifTypefaceName (getPreferredFontName());
 }
 
@@ -67,30 +75,30 @@ juce::String VoxRackLookAndFeel::getPreferredFontName()
 juce::Font VoxRackLookAndFeel::makeFont (float height, bool bold)
 {
     return juce::Font (juce::FontOptions (getPreferredFontName(),
-                                          height,
+                                          height * 1.16f,
                                           bold ? juce::Font::bold : juce::Font::plain));
 }
 
 juce::Font VoxRackLookAndFeel::getTextButtonFont (juce::TextButton&, int buttonHeight)
 {
-    return makeFont (std::clamp (static_cast<float> (buttonHeight) * 0.46f, 11.0f, 14.0f), false);
+    return makeFont (std::clamp (static_cast<float> (buttonHeight) * 0.50f, 12.5f, 15.5f));
 }
 
 juce::Font VoxRackLookAndFeel::getLabelFont (juce::Label& label)
 {
     const float h = label.getFont().getHeight();
     const bool bold = label.getFont().isBold();
-    return makeFont (h > 1.0f ? h : 13.0f, bold);
+    return h > 1.0f ? label.getFont() : makeFont (13.0f, bold);
 }
 
 juce::Font VoxRackLookAndFeel::getComboBoxFont (juce::ComboBox&)
 {
-    return makeFont (13.0f, false);
+    return makeFont (14.5f);
 }
 
 juce::Font VoxRackLookAndFeel::getPopupMenuFont()
 {
-    return makeFont (13.0f, false);
+    return makeFont (14.5f);
 }
 
 void VoxRackLookAndFeel::drawRotarySlider (juce::Graphics& g,
@@ -107,104 +115,53 @@ void VoxRackLookAndFeel::drawRotarySlider (juce::Graphics& g,
                             .reduced (3.0f);
 
     const float diameter = std::min (bounds.getWidth(), bounds.getHeight());
-    if (diameter < 10.0f)
+    if (diameter < 9.0f)
         return;
 
     const float radius = diameter * 0.5f;
     const auto centre = bounds.getCentre();
-    const float arcRadius = radius - 3.0f;
+    const float arcRadius = radius - (diameter >= 40 ? 3.8f : 1.4f);
     const float angle = rotaryStartAngle + sliderPosProportional * (rotaryEndAngle - rotaryStartAngle);
     const auto accent = slider.findColour (juce::Slider::rotarySliderFillColourId);
 
-    // Subtle radial dial tick marks around the sweep
-    if (diameter >= 28.0f)
+    const bool hover = slider.isMouseOverOrDragging() && slider.isEnabled();
+    const auto colour = slider.isEnabled() ? accent : theme::kTextMuted;
+    const float thickness = std::clamp (diameter*.064f, 1.7f, 3.2f);
+    auto arc = [&] (float start, float end, juce::Colour c)
     {
-        constexpr int kNumTicks = 11;
-        for (int i = 0; i < kNumTicks; ++i)
+        juce::Path path;
+        path.addCentredArc (centre.x, centre.y, arcRadius, arcRadius, 0, start, end, true);
+        g.setColour (c);
+        g.strokePath (path,juce::PathStrokeType (thickness, juce::PathStrokeType::curved,juce::PathStrokeType::rounded));
+    };
+    if (diameter >= 40)
+    {
+        for (int i = 0; i <= 20; ++i)
         {
-            const float t = static_cast<float> (i) / static_cast<float> (kNumTicks - 1);
-            const float tickAngle = rotaryStartAngle + t * (rotaryEndAngle - rotaryStartAngle);
-            const float sA = std::sin (tickAngle);
-            const float cA = -std::cos (tickAngle);
-            const float r0 = arcRadius + 1.5f;
-            const float r1 = arcRadius + ((i == 0 || i == kNumTicks / 2 || i == kNumTicks - 1) ? 3.5f : 2.5f);
-            g.setColour (theme::kBorderLight.withAlpha (i == kNumTicks / 2 ? 0.85f : 0.45f));
-            g.drawLine (centre.x + sA * r0, centre.y + cA * r0,
-                        centre.x + sA * r1, centre.y + cA * r1, 1.0f);
+            const float a = rotaryStartAngle + (rotaryEndAngle - rotaryStartAngle) * static_cast<float> (i) / 20;
+            const juce::Point<float> v (std::sin (a), -std::cos (a));
+            g.setColour (i % 5 == 0 ? theme::kTextSecondary : theme::kBorderLight);
+            g.drawLine ({ centre + v * (radius - 1.2f), centre + v * (radius + (i % 5 == 0 ? 1.6f : .3f)) }, 1);
         }
     }
+    arc (rotaryStartAngle, rotaryEndAngle, theme::kBorderLight);
+    arc (rotaryStartAngle, angle, hover ? colour.brighter (.2f) : colour);
+    const auto r = std::max (2.f, arcRadius - thickness - .45f);
+    const auto disc = bounds.withSizeKeepingCentre (r*2,r*2);
+    g.setColour (juce::Colours::black.withAlpha (.65f));
+    g.fillEllipse (disc.expanded (1).translated (0,1.25f));
+    juce::ColourGradient rim (juce::Colour (0xffb4c6d9), disc.getX(), disc.getY(),
+                              juce::Colour (0xff516683), disc.getRight(), disc.getBottom(), false);
+    rim.addColour (.6, theme::kControlBg);
+    g.setGradientFill (rim);
+    g.fillEllipse (disc);
+    g.setGradientFill (juce::ColourGradient (hover ? theme::kBorderLight.brighter (.18f) : theme::kBorderLight,
+                       centre.x,disc.getY(),theme::kControlBg,centre.x,disc.getBottom(),false));
+    g.fillEllipse (disc.reduced (1.15f));
+    const juce::Point<float> direction (std::sin (angle), -std::cos (angle));
+    g.setColour (slider.isEnabled() ? theme::kTextPrimary : theme::kTextMuted);
+    g.drawLine ({centre + direction * (.32f*r), centre + direction * (.95f*r)}, 2.f);
 
-    // Recessed track arc
-    juce::Path bgArc;
-    bgArc.addCentredArc (centre.x, centre.y, arcRadius, arcRadius, 0.0f,
-                         rotaryStartAngle, rotaryEndAngle, true);
-    g.setColour (theme::kControlBg);
-    g.strokePath (bgArc, juce::PathStrokeType (3.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    g.setColour (theme::kBorderLight.withAlpha (0.55f));
-    g.strokePath (bgArc, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-
-    // Luminous active value arc with soft bloom
-    if (slider.isEnabled() && sliderPosProportional > 0.002f)
-    {
-        juce::Path valArc;
-        valArc.addCentredArc (centre.x, centre.y, arcRadius, arcRadius, 0.0f,
-                              rotaryStartAngle, angle, true);
-        g.setColour (accent.withAlpha (0.20f));
-        g.strokePath (valArc, juce::PathStrokeType (5.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setColour (accent);
-        g.strokePath (valArc, juce::PathStrokeType (2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    }
-
-    // Machined metallic knob cap with cast shadow
-    const float bodyRadius = std::max (5.0f, radius - 6.8f);
-    const auto bodyRect = juce::Rectangle<float> (centre.x - bodyRadius, centre.y - bodyRadius,
-                                                  bodyRadius * 2.0f, bodyRadius * 2.0f);
-
-    g.setColour (juce::Colours::black.withAlpha (0.55f));
-    g.fillEllipse (bodyRect.translated (0.0f, 2.0f).expanded (0.5f));
-
-    juce::ColourGradient capGrad (juce::Colour (0xff343c4e), centre.x, bodyRect.getY(),
-                                  juce::Colour (0xff151922), centre.x, bodyRect.getBottom(), false);
-    capGrad.addColour (0.45, juce::Colour (0xff232836));
-    g.setGradientFill (capGrad);
-    g.fillEllipse (bodyRect);
-
-    // Subtle specular top bezel & recessed inner face
-    juce::ColourGradient rimGrad (juce::Colours::white.withAlpha (0.18f), centre.x, bodyRect.getY(),
-                                  juce::Colours::black.withAlpha (0.55f), centre.x, bodyRect.getBottom(), false);
-    g.setGradientFill (rimGrad);
-    g.drawEllipse (bodyRect.reduced (0.5f), 1.1f);
-
-    if (bodyRadius >= 9.0f)
-    {
-        const auto innerRect = bodyRect.reduced (2.8f);
-        juce::ColourGradient innerGrad (juce::Colour (0xff1c202c), centre.x, innerRect.getY(),
-                                        juce::Colour (0xff2a3040), centre.x, innerRect.getBottom(), false);
-        g.setGradientFill (innerGrad);
-        g.fillEllipse (innerRect);
-    }
-
-    // Illuminated pointer notch
-    const float sinA = std::sin (angle);
-    const float cosA = -std::cos (angle);
-    const float pStart = bodyRadius * 0.22f;
-    const float pEnd = bodyRadius * 0.78f;
-    juce::Line<float> pointer (centre.x + sinA * pStart,
-                               centre.y + cosA * pStart,
-                               centre.x + sinA * pEnd,
-                               centre.y + cosA * pEnd);
-    if (slider.isEnabled())
-    {
-        g.setColour (accent.withAlpha (0.35f));
-        g.drawLine (pointer, 4.0f);
-        g.setColour (accent.brighter (0.25f));
-        g.drawLine (pointer, 1.9f);
-    }
-    else
-    {
-        g.setColour (theme::kTextMuted);
-        g.drawLine (pointer, 1.8f);
-    }
 }
 
 void VoxRackLookAndFeel::drawLinearSlider (juce::Graphics& g,
@@ -220,84 +177,57 @@ void VoxRackLookAndFeel::drawLinearSlider (juce::Graphics& g,
     if (style == juce::Slider::LinearVertical)
     {
         const float cx = static_cast<float> (x) + static_cast<float> (width) * 0.5f;
-        const float trackW = 5.0f;
-        const auto trackRect = juce::Rectangle<float> (cx - trackW * 0.5f,
-                                                       static_cast<float> (y) + 8.0f,
-                                                       trackW,
-                                                       std::max (8.0f, static_cast<float> (height) - 16.0f));
-
-        // Console dB graduation ticks along both sides of the fader slot
-        if (width >= 34)
+        const auto top = static_cast<float> (y), bottom = top + static_cast<float> (height);
+        const float pos = std::clamp (sliderPos, top, bottom);
+        const auto tint = slider.isEnabled() ? accent : theme::kTextMuted;
+        g.setColour (theme::kControlBg);
+        g.fillRoundedRectangle (cx-3,top,6,bottom-top,3);
+        g.setColour (tint.withAlpha (slider.isEnabled() ? .8f : .3f));
+        g.fillRoundedRectangle (cx-1.5f,pos,3,bottom-pos,1.5f);
+        const bool channel = slider.getProperties().contains ("channelFader");
+        const bool numbered = channel && width >= 64 && height >= 180;
+        const float span = static_cast<float> (width);
+        if (channel && height >= 80)
         {
-            const float tickSpan = std::min (18.0f, static_cast<float> (width) * 0.42f);
-            constexpr int kTicks = 9;
-            for (int i = 0; i < kTicks; ++i)
+            g.setFont (makeFont (11.8f));
+            for (int db : { 12, 6, 0, -6, -12, -18, -24, -36, -48, -60 })
             {
-                const float norm = static_cast<float> (i) / static_cast<float> (kTicks - 1);
-                const float ty = trackRect.getY() + norm * trackRect.getHeight();
-                const bool isUnity = (i == 2); // approx 0 dB position for -60..+12 skewed range
-                g.setColour (isUnity ? accent.withAlpha (0.55f) : theme::kBorderLight.withAlpha (0.40f));
-                const float len = isUnity ? 7.0f : 4.0f;
-                g.drawHorizontalLine (static_cast<int> (std::round (ty)), cx - tickSpan, cx - tickSpan + len);
-                g.drawHorizontalLine (static_cast<int> (std::round (ty)), cx + tickSpan - len, cx + tickSpan);
+                const auto at = bottom - (bottom - top) * static_cast<float> (slider.valueToProportionOfLength (db));
+                g.setColour (db == 0 ? theme::kWarningAmber : theme::kTextMuted);
+                if (numbered && (db != -48 || height >= 360))
+                    g.drawFittedText (juce::String (db), x, juce::roundToInt (at)-7, width/2-16, 14,
+                                      juce::Justification::centredRight, 1, .72f);
+                else if (! numbered) g.drawLine (cx-17,at,cx-9,at,1);
+                g.drawLine (cx+9,at,cx+(db == 0 ? 22.f : 17.f),at,db == 0 ? 1.6f : 1.f);
             }
         }
-
-        // Deep recessed fader slot
-        g.setColour (juce::Colour (0xff06080c));
-        g.fillRoundedRectangle (trackRect, 2.5f);
-        g.setColour (theme::kBorder.withAlpha (0.85f));
-        g.drawRoundedRectangle (trackRect, 2.5f, 1.0f);
-
-        // Glowing active level strip below cap
-        const float clampedPos = std::clamp (sliderPos, trackRect.getY(), trackRect.getBottom());
-        const auto fillRect = juce::Rectangle<float> (trackRect.getX() + 1.0f,
-                                                      clampedPos,
-                                                      trackRect.getWidth() - 2.0f,
-                                                      std::max (0.0f, trackRect.getBottom() - clampedPos - 1.0f));
-        if (fillRect.getHeight() > 0.5f)
+        else if (width >= 32 && height > 36)
         {
-            juce::ColourGradient fillGrad (accent.withAlpha (slider.isEnabled() ? 0.90f : 0.30f),
-                                           fillRect.getX(), fillRect.getY(),
-                                           accent.darker (0.4f).withAlpha (slider.isEnabled() ? 0.55f : 0.20f),
-                                           fillRect.getX(), fillRect.getBottom(), false);
-            g.setGradientFill (fillGrad);
-            g.fillRoundedRectangle (fillRect, 1.5f);
+            g.setColour (theme::kBorderLight);
+            for (int i = 0; i <= 8; ++i)
+            {
+                const auto at = top + (bottom-top)*static_cast<float> (i)/8;
+                for (float side : {-1.f,1.f}) g.drawLine (cx+side*9,at,cx+side*16,at,1);
+            }
         }
-
-        // Sculpted 3D metallic console fader cap
-        const float capW = std::min (static_cast<float> (width) - 4.0f, 30.0f);
-        const float capH = 20.0f;
-        const auto capRect = juce::Rectangle<float> (cx - capW * 0.5f,
-                                                     clampedPos - capH * 0.5f,
-                                                     capW, capH);
-
-        // Soft cast shadow
-        g.setColour (juce::Colours::black.withAlpha (0.65f));
-        g.fillRoundedRectangle (capRect.translated (0.0f, 2.5f).expanded (0.5f, 0.5f), 4.0f);
-
-        // Concave saddle gradient (top slope -> center trough -> bottom bevel)
-        juce::ColourGradient capGrad (juce::Colour (0xff566176), capRect.getX(), capRect.getY(),
-                                      juce::Colour (0xff171b24), capRect.getX(), capRect.getBottom(), false);
-        capGrad.addColour (0.28, juce::Colour (0xff313847));
-        capGrad.addColour (0.50, juce::Colour (0xff212633));
-        capGrad.addColour (0.72, juce::Colour (0xff303747));
-        g.setGradientFill (capGrad);
-        g.fillRoundedRectangle (capRect, 3.5f);
-
-        // Metallic edge highlight
-        juce::ColourGradient capBorder (juce::Colours::white.withAlpha (0.24f), capRect.getX(), capRect.getY(),
-                                        juce::Colours::black.withAlpha (0.65f), capRect.getX(), capRect.getBottom(), false);
-        g.setGradientFill (capBorder);
-        g.drawRoundedRectangle (capRect.reduced (0.4f), 3.5f, 1.0f);
-
-        // Recessed luminous center hairline
-        g.setColour (juce::Colours::black.withAlpha (0.55f));
-        g.drawHorizontalLine (static_cast<int> (std::round (clampedPos)) + 1,
-                              capRect.getX() + 3.0f, capRect.getRight() - 3.0f);
-        g.setColour (slider.isEnabled() ? accent.brighter (0.35f) : theme::kTextMuted);
-        g.drawHorizontalLine (static_cast<int> (std::round (clampedPos)),
-                              capRect.getX() + 3.0f, capRect.getRight() - 3.0f);
+        const auto cap = juce::Rectangle<float> (std::clamp (span-3.f, 6.f, 25.f), channel ? 23.f : 16.f)
+                            .withCentre ({cx,pos});
+        g.setColour (juce::Colours::black.withAlpha (.65f));
+        g.fillRoundedRectangle (cap.expanded (1.3f).translated (0,2),4);
+        juce::ColourGradient aluminium (juce::Colour (0xfff4f9ff), cx, cap.getY(),
+                                         juce::Colour (0xff546581), cx, cap.getBottom(), false);
+        aluminium.addColour (.15, juce::Colour (0xffb4c4d9));
+        aluminium.addColour (.42, juce::Colour (0xff798ba3));
+        aluminium.addColour (.64, juce::Colour (0xffc8d7e7));
+        aluminium.addColour (.88, juce::Colour (0xffa5b8cc));
+        g.setGradientFill (aluminium);
+        g.fillRoundedRectangle (cap,3);
+        g.setColour (theme::kBackground);
+        g.fillRect (cap.withSizeKeepingCentre (cap.getWidth(),5));
+        g.setColour (tint);
+        g.fillRoundedRectangle (cap.withSizeKeepingCentre (cap.getWidth()-4,2),1);
+        g.setColour (slider.isMouseOverOrDragging() || slider.hasKeyboardFocus (true) ? tint : theme::kGlassRim);
+        g.drawRoundedRectangle (cap,3,1.2f);
         return;
     }
 
@@ -336,43 +266,93 @@ void VoxRackLookAndFeel::drawLinearSlider (juce::Graphics& g,
     LookAndFeel_V4::drawLinearSlider (g, x, y, width, height, sliderPos, 0.0f, 0.0f, style, slider);
 }
 
-void VoxRackLookAndFeel::drawButtonBackground (juce::Graphics& g,
-                                               juce::Button& button,
-                                               const juce::Colour& backgroundColour,
-                                               bool shouldDrawButtonAsHighlighted,
-                                               bool shouldDrawButtonAsDown)
+juce::Label* VoxRackLookAndFeel::createSliderTextBox (juce::Slider& s)
 {
-    const auto bounds = button.getLocalBounds().toFloat().reduced (0.8f);
-    auto fill = backgroundColour;
+    auto* label = LookAndFeel_V4::createSliderTextBox (s);
+    label->setBorderSize (juce::BorderSize<int> (0));
+    label->setRepaintsOnMouseActivity (true);
+    return label;
+}
 
-    if (! button.isEnabled())
-        fill = fill.withAlpha (0.40f);
-    else if (shouldDrawButtonAsDown)
-        fill = fill.darker (0.18f);
-    else if (shouldDrawButtonAsHighlighted)
-        fill = fill.brighter (0.12f);
-
-    // Soft outer glow for active/accented buttons
-    if (button.isEnabled() && (button.getToggleState() || fill.getSaturation() > 0.35f))
+void VoxRackLookAndFeel::drawLabel (juce::Graphics& g, juce::Label& label)
+{
+    if (dynamic_cast<juce::Slider*> (label.getParentComponent()) == nullptr)
+        return LookAndFeel_V4::drawLabel (g,label);
+    if (label.isBeingEdited()) return;
+    const auto r = label.getLocalBounds().toFloat().reduced (.5f);
+    const bool hover = label.isEnabled() && label.isMouseOver();
+    g.setColour (hover ? theme::kSelected : theme::kControlBg.withAlpha (.52f));
+    g.fillRoundedRectangle (r,4);
+    if (hover || label.hasKeyboardFocus (true))
     {
-        g.setColour (fill.withAlpha (0.18f));
-        g.fillRoundedRectangle (bounds.expanded (1.2f), 6.5f);
+        g.setColour (theme::kAccentCyan);
+        g.drawRoundedRectangle (r,4,1);
     }
+    g.setFont (makeFont (label.getHeight() < 18 ? 12.8f : 14.f));
+    g.setColour (label.isEnabled() ? theme::kAccentCyan : theme::kTextMuted);
+    g.drawFittedText (label.getText(),label.getLocalBounds().reduced (2,0),juce::Justification::centred,1,.78f);
+}
 
-    juce::ColourGradient grad (fill.brighter (0.08f), bounds.getX(), bounds.getY(),
-                               fill.darker (0.10f), bounds.getX(), bounds.getBottom(), false);
-    g.setGradientFill (grad);
-    g.fillRoundedRectangle (bounds, 5.5f);
+void VoxRackLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b,
+                                               const juce::Colour& colour, bool hover, bool down)
+{
+    const auto r = b.getLocalBounds().toFloat().reduced (.65f);
+    const float radius = std::min (9.f,r.getHeight()*.28f);
+    const bool on = b.getToggleState();
+    const bool quiet = b.getProperties().contains ("quiet");
+    auto fill = on ? theme::kPanelSurface.interpolatedWith (colour,.17f) : colour;
+    if (quiet && ! on) fill = theme::kToolbar;
+    if (! b.isEnabled()) fill = fill.interpolatedWith (theme::kPanelSurface,.65f);
+    else if (down) fill = fill.darker (.22f);
+    else if (hover) fill = fill.interpolatedWith (theme::kTextPrimary,.085f);
+    if (! quiet && ! on && b.isEnabled())
+        g.setGradientFill (juce::ColourGradient (fill.brighter (.05f), 0, 0, fill.darker (.12f), 0, r.getHeight(), false));
+    else g.setColour (fill);
+    g.fillRoundedRectangle (r,radius);
+    const bool focus = b.hasKeyboardFocus (true);
+    g.setColour (focus ? theme::kAccentCyan : ! b.isEnabled() ? theme::kBorder.withAlpha (.5f)
+        : on ? colour.withAlpha (.6f) : hover ? theme::kTextMuted.withAlpha (.7f)
+        : quiet ? juce::Colours::transparentBlack : theme::kGlassRim.withAlpha (.08f));
+    g.drawRoundedRectangle (r,radius,focus ? 1.4f : 1.f);
+}
 
-    // Subtle top specular hairline
-    g.setColour (juce::Colours::white.withAlpha (button.isEnabled() ? 0.10f : 0.03f));
-    g.drawHorizontalLine (static_cast<int> (bounds.getY()) + 1, bounds.getX() + 4.0f, bounds.getRight() - 4.0f);
+void VoxRackLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool down)
+{
+    const bool on = b.getToggleState();
+    const auto base = b.findColour (juce::TextButton::buttonColourId);
+    auto c = on ? b.findColour (juce::TextButton::buttonOnColourId)
+                : b.findColour (juce::TextButton::textColourOffId);
+    if (! on && base.getPerceivedBrightness() > .58f) c = theme::kControlBg;
+    if (on && c.getPerceivedBrightness() < .45f) c = theme::kTextPrimary;
+    if (auto* step = b.getProperties().getVarPointer ("step"))
+    {
+        auto area = b.getLocalBounds().withSizeKeepingCentre (120, b.getHeight());
+        auto badge = area.removeFromLeft (24).withSizeKeepingCentre (24, 24);
+        g.setColour (on ? theme::kAccentCyan : theme::kBorder);
+        g.fillEllipse (badge.toFloat());
+        g.setFont (makeFont (14, true));
+        g.setColour (on ? theme::kControlBg : theme::kTextSecondary);
+        g.drawText (step->toString(), badge, juce::Justification::centred);
+        g.setColour (on ? theme::kAccentCyan : theme::kTextSecondary);
+        g.setFont (makeFont (16, on));
+        g.drawText (b.getButtonText(), area.withTrimmedLeft (12), juce::Justification::centredLeft);
+        return;
+    }
+    g.setColour (b.isEnabled() ? c : theme::kTextMuted.withAlpha (.80f));
+    g.setFont (getTextButtonFont (b,b.getHeight()));
+    g.drawFittedText (b.getButtonText(),b.getLocalBounds().reduced (4,0).translated (0,down ? 1 : 0),
+                      juce::Justification::centred,1,.76f);
+}
 
-    const auto borderColour = button.getToggleState()
-                                  ? fill.brighter (0.30f)
-                                  : theme::kBorderLight.withAlpha (shouldDrawButtonAsHighlighted ? 0.95f : 0.70f);
-    g.setColour (borderColour);
-    g.drawRoundedRectangle (bounds, 5.5f, 1.0f);
+void VoxRackLookAndFeel::drawTabButton (juce::TabBarButton& b, juce::Graphics& g, bool hover, bool down)
+{
+    const auto r = b.getActiveArea();
+    g.setColour (down || hover ? theme::kPanelElevated : theme::kToolbar);
+    g.fillRect (r);
+    g.setColour (b.getToggleState() ? theme::kAccentCyan : theme::kTextSecondary);
+    g.setFont (makeFont (15,b.getToggleState()));
+    g.drawFittedText (b.getButtonText(),r.reduced (4,0),juce::Justification::centred,1);
+    if (b.getToggleState()) g.fillRect (r.withTrimmedTop (r.getHeight()-2));
 }
 
 void VoxRackLookAndFeel::drawToggleButton (juce::Graphics& g,
@@ -381,6 +361,38 @@ void VoxRackLookAndFeel::drawToggleButton (juce::Graphics& g,
                                            bool /*shouldDrawButtonAsDown*/)
 {
     const auto bounds = button.getLocalBounds().toFloat();
+    if (button.hasKeyboardFocus (true))
+    {
+        g.setColour (theme::kAccentCyan);
+        g.drawRoundedRectangle (bounds.reduced (.5f), 4, 1);
+    }
+    const bool on = button.getToggleState();
+    if (button.getProperties().contains ("stem"))
+    {
+        const auto segment = bounds.reduced (1,3);
+        if (on || shouldDrawButtonAsHighlighted)
+        {
+            g.setColour (on ? theme::kSelected : theme::kPanelElevated);
+            g.fillRoundedRectangle (segment, 6);
+        }
+        g.setColour (on ? theme::kAccentCyan : theme::kTextMuted);
+        g.setFont (makeFont (14.5f, on));
+        g.drawText (button.getButtonText(), segment, juce::Justification::centred);
+        return;
+    }
+    if (button.getProperties().contains ("switch"))
+    {
+        const auto rail = bounds.withWidth (28).withSizeKeepingCentre (25, 15);
+        g.setColour (on ? theme::kAccentCyanDim.brighter (.10f)
+                        : shouldDrawButtonAsHighlighted ? theme::kTextMuted : theme::kBorderLight);
+        g.fillRoundedRectangle (rail, 7.5f);
+        g.setColour (button.isEnabled() ? theme::kTextPrimary : theme::kTextMuted);
+        g.fillEllipse (rail.getX() + (on ? 11.5f : 1.5f), rail.getY()+1.5f, 12, 12);
+        g.setFont (makeFont (14.f));
+        g.drawFittedText (button.getButtonText(), button.getLocalBounds().withTrimmedLeft (33),
+                          juce::Justification::centredLeft, 1, .76f);
+        return;
+    }
     const float boxSize = 14.0f;
     const auto boxRect = juce::Rectangle<float> (bounds.getX() + 2.0f,
                                                  bounds.getCentreY() - boxSize * 0.5f,
@@ -404,8 +416,8 @@ void VoxRackLookAndFeel::drawToggleButton (juce::Graphics& g,
         g.strokePath (tick, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 
-    g.setColour (button.isEnabled() ? theme::kTextPrimary : theme::kTextMuted);
-    g.setFont (makeFont (12.0f, false));
+    g.setColour (button.isEnabled() ? button.findColour (juce::ToggleButton::textColourId) : theme::kTextMuted);
+    g.setFont (makeFont (13.3f));
     const auto textArea = bounds.withTrimmedLeft (boxSize + 7.0f);
     g.drawFittedText (button.getButtonText(), textArea.toNearestInt(), juce::Justification::centredLeft, 1);
 }
@@ -419,9 +431,9 @@ void VoxRackLookAndFeel::drawComboBox (juce::Graphics& g,
     const auto bounds = juce::Rectangle<float> (0.0f, 0.0f, static_cast<float> (width), static_cast<float> (height))
                             .reduced (0.5f);
     g.setColour (box.findColour (juce::ComboBox::backgroundColourId));
-    g.fillRoundedRectangle (bounds, 4.0f);
-    g.setColour (box.findColour (juce::ComboBox::outlineColourId));
-    g.drawRoundedRectangle (bounds, 4.0f, 1.0f);
+    g.fillRoundedRectangle (bounds, 6.0f);
+    g.setColour (box.hasKeyboardFocus (true) ? theme::kAccentCyan : box.isMouseOver (true) ? theme::kTextMuted : theme::kBorderLight);
+    g.drawRoundedRectangle (bounds, 6.0f, 1.0f);
 
     // Arrow
     const float arrowSize = 5.0f;
@@ -555,7 +567,7 @@ void PeakMeterComponent::drawBar (juce::Graphics& g,
         }
         else
         {
-            g.setColour (ledCol.withAlpha (0.09f));
+            g.setColour (ledCol.withAlpha (0.14f));
             g.fillRoundedRectangle (inner.getX(), segY, inner.getWidth(), segH, 0.8f);
         }
     }
@@ -643,7 +655,7 @@ LabeledKnob::LabeledKnob (const juce::String& title, const juce::String& suffix)
 {
     titleLabel_.setText (title, juce::dontSendNotification);
     titleLabel_.setJustificationType (juce::Justification::centred);
-    titleLabel_.setFont (VoxRackLookAndFeel::makeFont (11.0f, false));
+    titleLabel_.setFont (VoxRackLookAndFeel::makeFont (12.4f));
     titleLabel_.setColour (juce::Label::textColourId, theme::kTextSecondary);
     addAndMakeVisible (titleLabel_);
 

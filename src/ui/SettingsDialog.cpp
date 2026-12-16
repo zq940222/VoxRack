@@ -17,7 +17,7 @@ public:
     explicit AudioRoutingTab (VoxRackEngine& engine)
         : engine_ (engine),
           deviceSelector_ (engine.getPrimaryDeviceManager(),
-                           0, 4,   // min/max input channels
+                           0, 32,  // min/max input channels
                            0, 8,   // min/max output channels
                            false,  // showMidiInputOptions
                            false,  // showMidiOutputSelector
@@ -60,7 +60,7 @@ public:
         addAndMakeVisible (guideLabel_);
 
         populateSecondaryDevices();
-        updateLatencyReadout();
+        timerCallback();
         startTimerHz (2);
     }
 
@@ -109,6 +109,10 @@ public:
 private:
     void timerCallback() override
     {
+        const bool editable = ! engine_.getRecorder().isRecording() && ! engine_.showLocked();
+        deviceSelector_.setEnabled (editable);
+        secondaryDeviceCombo_.setEnabled (editable);
+        refreshDevicesButton_.setEnabled (editable);
         updateLatencyReadout();
     }
 
@@ -147,6 +151,7 @@ private:
 
     void onSecondarySelectionChanged()
     {
+        if (engine_.getRecorder().isRecording() || engine_.showLocked()) return;
         const int selectedId = secondaryDeviceCombo_.getSelectedId();
         if (selectedId <= 1)
         {
@@ -172,14 +177,15 @@ private:
     {
         const double sr = std::max (8000.0, engine_.getCurrentSampleRate());
         const int bs = engine_.getCurrentBufferSize();
-        const int pluginLat = engine_.getPluginRack().getTotalLatencySamples();
+        const int pluginLat = engine_.singing().latency() + (engine_.getMixerParams().lowLatency && ! engine_.streamPreview()
+            ? 0 : engine_.getPluginRack().getTotalLatencySamples());
 
         int deviceLatSamples = bs * 2;
         if (auto* dev = engine_.getPrimaryDeviceManager().getCurrentAudioDevice())
             deviceLatSamples = dev->getInputLatencyInSamples() + dev->getOutputLatencyInSamples();
 
         const double totalMs = (static_cast<double> (deviceLatSamples + pluginLat) / sr) * 1000.0;
-        const auto text = u8 ("实时估算延迟: ") + juce::String (totalMs, 1)
+        const auto text = u8 ("耳机估算延迟: ") + juce::String (totalMs, 1)
                           + u8 (" ms (") + juce::String (sr / 1000.0, 1)
                           + u8 (" kHz / ") + juce::String (bs)
                           + u8 (" smp, 插件 +") + juce::String (pluginLat)
@@ -685,7 +691,236 @@ private:
 // SettingsContentComponent
 // =============================================================================
 
-SettingsContentComponent::SettingsContentComponent (VoxRackEngine& engine,
+class PerformanceTab final : public juce::Component, private juce::Timer
+{
+public:
+    explicit PerformanceTab (VoxRackEngine& e) : engine (e)
+    {
+        for (size_t i = 0; i < presets.size(); ++i)
+        {
+            addAndMakeVisible (presets[i]);
+            presets[i].onClick = [this, i] { applyBuffer (targets[i]); };
+        }
+        refreshButtons();
+        startTimerHz (4);
+    }
+
+    void resized() override
+    {
+        auto row = getLocalBounds().reduced (20, 14).removeFromBottom (32);
+        for (size_t i = 0; i < presets.size(); ++i)
+            presets[i].setBounds (row.removeFromLeft (row.getWidth() / static_cast<int> (presets.size() - i)).reduced (3, 0));
+    }
+
+    void timerCallback() override
+    {
+        if (! isShowing()) return;
+        refreshButtons();
+        repaint();
+    }
+    void paint (juce::Graphics& g) override
+    {
+        auto area = getLocalBounds().reduced (22, 18);
+        auto& deviceManager = engine.getPrimaryDeviceManager();
+        auto& rack = engine.getPluginRack();
+        const auto rate = engine.getCurrentSampleRate();
+        auto* device = deviceManager.getCurrentAudioDevice();
+        const auto millis = [rate] (int samples) { return juce::String (samples * 1000.0 / rate, 2) + " ms"; };
+        const auto text = [&] (juce::Rectangle<int> bounds, const juce::String& value, juce::Colour colour)
+        {
+            g.setColour (colour);
+            g.drawFittedText (value, bounds, juce::Justification::centredLeft, 1);
+        };
+        g.setFont (VoxRackLookAndFeel::makeFont (15, true));
+        text (area.removeFromTop (30), u8 ("实时音频负载   ") + juce::String (deviceManager.getCpuUsage() * 100, 1)
+              + "%     " + juce::String (rate / 1000, 1) + " kHz   /   " + juce::String (engine.getCurrentBufferSize())
+              + u8 (" 采样"), theme::kAccentCyan);
+        g.setFont (VoxRackLookAndFeel::makeFont (13, false));
+        const int delay = rack.getTotalLatencySamples();
+        const bool fast = engine.getMixerParams().lowLatency && ! engine.streamPreview();
+        const int io = device ? device->getInputLatencyInSamples() + device->getOutputLatencyInSamples() : 0;
+        text (area.removeFromTop (26), device ? u8 ("设备往返  ") + millis (io) + u8 ("      插件  ") + millis (delay)
+              + u8 ("      耳机估算  ") + millis (io + (fast ? 0 : delay)) : u8 ("设备未连接"), theme::kTextPrimary);
+        text (area.removeFromTop (26), u8 ("音频掉块  ") + juce::String (deviceManager.getXRunCount())
+              + u8 ("      录音丢失采样  ") + juce::String (engine.getRecorder().getDroppedSamples()), theme::kTextSecondary);
+        area.removeFromTop (12);
+        const auto row = [&] (const juce::String& name, const juce::String& load,
+                              const juce::String& latency, juce::Colour colour)
+        {
+            auto bounds = area.removeFromTop (36);
+            g.setColour (theme::kPanelSurface);
+            g.fillRoundedRectangle (bounds.reduced (0, 1).toFloat(), 5);
+            bounds.reduce (10, 0);
+            text (bounds.removeFromRight (110), latency, colour);
+            text (bounds.removeFromRight (146), load, colour);
+            text (bounds, name, colour);
+        };
+        row (u8 ("插槽 / 插件"), u8 ("音频块耗时占比"), u8 ("附加延迟"), theme::kTextSecondary);
+        bool skipped = false;
+        for (int i = 0; i < rack.getNumSlots(); ++i)
+        {
+            const auto stats = rack.performance (i);
+            const bool active = rack.isSlotOccupied (i) && ! rack.isSlotBypassed (i);
+            const auto name = rack.isSlotOccupied (i) ? rack.getSlotDisplayName (i) : u8 ("空");
+            skipped = skipped || (fast && active && stats.latency > 0);
+            row (juce::String (i + 1) + "    " + (skipped && active ? u8 ("[仅直播及录音] ") : juce::String()) + name,
+                 active && device ? juce::String (stats.loadPercent, 2) + " %" : (rack.slotFailed (i) ? u8 ("异常旁通") : rack.isSlotBypassed (i) ? u8 ("旁通") : "--"),
+                 active ? millis (stats.latency) : "--", active ? theme::kTextPrimary : theme::kTextMuted);
+        }
+        area.removeFromTop (10);
+        text (area.removeFromTop (24), u8 ("耗时占比按插件处理时间与音频块时长计算，数值越高，留给其他处理的时间越少。"),
+              theme::kTextSecondary);
+        if (area.getHeight() >= 120)
+            text (area.removeFromTop (24), u8 ("可在主界面的机架逐个旁通插件，观察负载和延迟变化。"), theme::kTextSecondary);
+        auto info = getLocalBounds().reduced (22, 14);
+        info.removeFromBottom (36);
+        const auto hint = engine.getRecorder().isRecording() ? u8 ("录音期间不可更改缓冲大小")
+            : ! device ? u8 ("连接主设备后可选择缓冲大小")
+            : u8 ("缓冲大小按设备支持的采样数匹配。切换会短暂中断声音，请在开播前设置。");
+        const auto message = info.removeFromBottom (22);
+        text (info.removeFromBottom (22), hint, theme::kTextSecondary);
+        text (message, result, failed ? theme::kRecordCrimson : theme::kAccentEmerald);
+    }
+private:
+    void refreshButtons()
+    {
+        constexpr const char* labels[] = { "演唱", "直播", "录音" };
+        auto* device = engine.getPrimaryDeviceManager().getCurrentAudioDevice();
+        const auto sizes = device ? device->getAvailableBufferSizes() : juce::Array<int>();
+        for (size_t i = 0; i < presets.size(); ++i)
+        {
+            const int size = VoxRackEngine::closestBufferSize (sizes, targets[i]);
+            auto& button = presets[i];
+            button.setButtonText (u8 (labels[i]) + "   " + juce::String (size > 0 ? size : targets[i]) + u8 (" 采样"));
+            button.setEnabled (size > 0 && ! engine.getRecorder().isRecording());
+            button.setToggleState (size == engine.getCurrentBufferSize(), juce::dontSendNotification);
+        }
+    }
+
+    void applyBuffer (int target)
+    {
+        auto& manager = engine.getPrimaryDeviceManager();
+        auto* device = manager.getCurrentAudioDevice();
+        if (! device || engine.getRecorder().isRecording()) return;
+        const auto previous = manager.getAudioDeviceSetup();
+        auto setup = previous;
+        setup.bufferSize = VoxRackEngine::closestBufferSize (device->getAvailableBufferSizes(), target);
+        if (setup.bufferSize <= 0) return;
+        const bool streaming = engine.isSecondaryStreamOutputEnabled();
+        const auto error = setup.bufferSize == device->getCurrentBufferSizeSamples()
+            ? juce::String() : manager.setAudioDeviceSetup (setup, true);
+        failed = error.isNotEmpty() || ! manager.getCurrentAudioDevice();
+        if (failed)
+        {
+            const auto rollback = manager.setAudioDeviceSetup (previous, true);
+            result = rollback.isEmpty() ? u8 ("切换失败，已恢复原设备设置。") : u8 ("切换失败，请检查音频设备与路由。");
+        }
+        else
+            result = u8 ("当前缓冲大小  ") + juce::String (engine.getCurrentBufferSize()) + u8 (" 采样");
+        if (streaming && ! engine.isSecondaryStreamOutputEnabled())
+        {
+            failed = true;
+            result = u8 ("直播第二输出未能重新连接，请检查音频设备与路由。");
+        }
+        refreshButtons();
+        repaint();
+    }
+
+    VoxRackEngine& engine;
+    static constexpr std::array<int, 3> targets { 128, 256, 512 };
+    std::array<juce::TextButton, 3> presets;
+    juce::String result;
+    bool failed = false;
+};
+
+class HotkeyTab final : public juce::Component
+{
+public:
+    explicit HotkeyTab (GlobalHotkeys& h) : keys (h)
+    {
+        const char* names[] = { "麦克风静音", "开始 / 停止录音", "播放 / 暂停伴奏", "软件耳返", "人声混响",
+                                "下一场景", "上一场景", "场景 1", "场景 2", "场景 3", "场景 4",
+                                "音效 1", "音效 2", "音效 3", "音效 4", "音效 5", "音效 6", "音效 7", "音效 8", "停止全部音效" };
+        addAndMakeVisible (enable);
+        enable.setToggleState (keys.enabled(), juce::dontSendNotification);
+        for (size_t i = 0; i < boxes.size(); ++i)
+        {
+            labels[i].setText (u8 (names[i]), juce::dontSendNotification);
+            addAndMakeVisible (labels[i]);
+            auto& box = boxes[i];
+            box.addItem (u8 ("停用"), 1);
+            int id = 2;
+            for (const auto key : juce::String (GlobalHotkeys::alphabet))
+                box.addItem (juce::String::charToString (key), id++);
+            addAndMakeVisible (box);
+        }
+        select (keys.bindings());
+        addAndMakeVisible (apply);
+        addAndMakeVisible (reset);
+        addAndMakeVisible (status);
+        reset.onClick = [this] { select (GlobalHotkeys::defaults); };
+        apply.onClick = [this]
+        {
+            juce::String selected;
+            for (auto& box : boxes)
+                selected += box.getSelectedId() == 1 ? "-" : box.getText();
+            if (! keys.configure (enable.getToggleState(), selected))
+            {
+                status.setText (u8 ("有重复的按键，原配置仍然有效。"), juce::dontSendNotification);
+                return;
+            }
+            showResult();
+        };
+        showResult();
+    }
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced (22, 12);
+        enable.setBounds (area.removeFromTop (30));
+        area.removeFromTop (58);
+        auto bottom = area.removeFromBottom (34);
+        apply.setBounds (bottom.removeFromRight (90));
+        reset.setBounds (bottom.removeFromRight (110).reduced (6, 0));
+        status.setBounds (bottom);
+        const auto w = area.getWidth() / 2;
+        const auto h = std::min (42, area.getHeight() / 10);
+        for (int i = 0; i < GlobalHotkeys::count; ++i)
+        {
+            auto r = juce::Rectangle<int> (area.getX() + (i / 10) * w, area.getY() + (i % 10) * h, w, h).reduced (10, 2);
+            boxes[static_cast<size_t> (i)].setBounds (r.removeFromRight (92));
+            labels[static_cast<size_t> (i)].setBounds (r);
+        }
+    }
+    void paint (juce::Graphics& g) override
+    {
+        g.setColour (theme::kTextSecondary);
+        g.setFont (VoxRackLookAndFeel::makeFont (13, false));
+        g.drawText (u8 ("组合键为 Ctrl + Alt (Option) + Shift + 下方按键。切换到其他应用时仍生效。"),
+                    24, 44, getWidth() - 48, 22, juce::Justification::centredLeft);
+        g.drawText (u8 ("场景 1–4 对应顶部从左到右的前四个场景，收藏优先。"), 24, 66,
+                    getWidth() - 48, 22, juce::Justification::centredLeft);
+    }
+private:
+    void select (const juce::String& value)
+    {
+        for (int i = 0; i < GlobalHotkeys::count; ++i)
+            boxes[static_cast<size_t> (i)].setSelectedId (2 + juce::String (GlobalHotkeys::alphabet).indexOfChar (value[i]),
+                                                          juce::dontSendNotification);
+    }
+    void showResult()
+    {
+        status.setText (keys.conflicts().isNotEmpty() ? u8 ("注册失败，请换键  ") + keys.conflicts()
+                        : keys.enabled() ? u8 ("已启用") : u8 ("未启用"), juce::dontSendNotification);
+    }
+    GlobalHotkeys& keys;
+    juce::ToggleButton enable { u8 ("启用全局快捷键") };
+    juce::TextButton apply { u8 ("应用") }, reset { u8 ("恢复默认") };
+    juce::Label status;
+    std::array<juce::ComboBox, GlobalHotkeys::count> boxes;
+    std::array<juce::Label, GlobalHotkeys::count> labels;
+};
+
+SettingsContentComponent::SettingsContentComponent (VoxRackEngine& engine, GlobalHotkeys& hotkeys,
                                                     PluginManager& pluginManager,
                                                     const juce::File& storageDir,
                                                     int initialTabIndex,
@@ -707,7 +942,9 @@ SettingsContentComponent::SettingsContentComponent (VoxRackEngine& engine,
     tabs_.addTab (u8 ("版本与更新"), theme::kBackground,
                   versionTab.release(), true);
 
-    tabs_.setCurrentTabIndex (std::clamp (initialTabIndex, 0, 2));
+    tabs_.addTab (u8 ("性能监控"), theme::kBackground, new PerformanceTab (engine), true);
+    tabs_.addTab (u8 ("快捷键"), theme::kBackground, new HotkeyTab (hotkeys), true);
+    tabs_.setCurrentTabIndex (std::clamp (initialTabIndex, 0, 4));
     addAndMakeVisible (tabs_);
 
     setSize (740, 560);
@@ -715,7 +952,7 @@ SettingsContentComponent::SettingsContentComponent (VoxRackEngine& engine,
 
 void SettingsContentComponent::setCurrentTabIndex (int tabIndex)
 {
-    tabs_.setCurrentTabIndex (std::clamp (tabIndex, 0, 2));
+    tabs_.setCurrentTabIndex (std::clamp (tabIndex, 0, 4));
 }
 
 void SettingsContentComponent::setKnownUpdateResult (const UpdateCheckResult& checkResult)
@@ -733,7 +970,7 @@ void SettingsContentComponent::resized()
 // SettingsDialogWindow
 // =============================================================================
 
-SettingsDialogWindow::SettingsDialogWindow (VoxRackEngine& engine,
+SettingsDialogWindow::SettingsDialogWindow (VoxRackEngine& engine, GlobalHotkeys& hotkeys,
                                             PluginManager& pluginManager,
                                             const juce::File& storageDir,
                                             int initialTabIndex,
@@ -745,7 +982,7 @@ SettingsDialogWindow::SettingsDialogWindow (VoxRackEngine& engine,
       onCloseCallback_ (std::move (onCloseCallback))
 {
     auto content = std::make_unique<SettingsContentComponent> (
-        engine,
+        engine, hotkeys,
         pluginManager,
         storageDir,
         initialTabIndex,

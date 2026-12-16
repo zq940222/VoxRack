@@ -45,7 +45,8 @@ public:
     ~PluginRack();
 
     void prepare (double sampleRate, int maxBlockSize);
-    void process (juce::AudioBuffer<float>& buffer) noexcept;
+    // Copies the zero-latency prefix before the first delayed insert, if present.
+    bool process (juce::AudioBuffer<float>& buffer, juce::AudioBuffer<float>* prefix = nullptr) noexcept;
 
     void setSlotInstance (int slotIndex,
                           std::unique_ptr<juce::AudioPluginInstance> instance,
@@ -55,11 +56,14 @@ public:
     void setSlotBypassed (int slotIndex, bool bypassed);
     bool moveSlot (int fromIndex, int toIndex);
 
+    struct Performance { float loadPercent = 0; int latency = 0; float inputDb = -100, outputDb = -100; };
+    Performance performance (int slotIndex) const;
     int getTotalLatencySamples() const noexcept;
 
     std::vector<PluginSlotSnapshot> captureSnapshots() const;
     bool restoreSlotState (int slotIndex, const juce::String& stateBase64);
-    void applySnapshots (const std::vector<PluginSlotSnapshot>& snapshots, PluginManager* pluginManager);
+    bool applySnapshots (const std::vector<PluginSlotSnapshot>& snapshots, PluginManager* pluginManager,
+                         bool requireAll = false);
 
     void openEditorWindow (int slotIndex);
     void closeAllEditorWindows();
@@ -68,6 +72,8 @@ public:
     int getNumSlots() const noexcept;
     bool isSlotOccupied (int slotIndex) const;
     bool isSlotBypassed (int slotIndex) const;
+    bool slotFailed (int slotIndex) const;
+    bool takeFault() noexcept { return fault_.exchange (false); }
     juce::String getSlotDisplayName (int slotIndex) const;
     juce::String getSlotIdentifier (int slotIndex) const;
 
@@ -122,6 +128,8 @@ private:
     bool prepared_ = false;
 
     // Audio-thread-only state (never touched outside process())
+    std::atomic<bool> fault_ {};
+    juce::AudioBuffer<float> beforeSlot_;
     juce::MidiBuffer emptyMidiBuffer_;
     std::array<float, static_cast<size_t> (kMaxFadeChannels)> lastOutputSamples_ {};
     std::array<float, static_cast<size_t> (kMaxFadeChannels)> fadeStartSamples_ {};

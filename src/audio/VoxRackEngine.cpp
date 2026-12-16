@@ -1,4 +1,5 @@
 #include "audio/VoxRackEngine.h"
+#include "audio/ConsoleLinks.h"
 
 #include <algorithm>
 #include <cmath>
@@ -61,6 +62,9 @@ void VoxRackEngine::SecondaryOutputCallback::audioDeviceIOCallbackWithContext (
             offset += chunk;
         }
     }
+    if (owner_.silenced())
+        for (int ch = 0; ch < numOutputChannels; ++ch)
+            if (outputChannelData[ch]) juce::FloatVectorOperations::clear (outputChannelData[ch], numSamples);
 }
 
 void VoxRackEngine::SecondaryOutputCallback::audioDeviceAboutToStart (juce::AudioIODevice* device)
@@ -189,6 +193,9 @@ void VoxRackEngine::prepareInternal (double sampleRate, int blockSize)
     currentSampleRate_.store (safeRate, std::memory_order_release);
     currentBufferSize_.store (safeBlockSize, std::memory_order_release);
     preparedBlockSize_ = safeBlockSize;
+    rawPeak_ = 0;
+    toneFrame_ = -1;
+    toneRequest_ = 0;
 
     // Pre-allocate all stereo scratch buffers (zero allocations during audio callbacks)
     micBuf_.setSize (2, preparedBlockSize_, false, true, false);
@@ -198,20 +205,24 @@ void VoxRackEngine::prepareInternal (double sampleRate, int blockSize)
     fxBusBuf_.setSize (2, preparedBlockSize_, false, true, false);
     vocalWetBuf_.setSize (2, preparedBlockSize_, false, true, false);
     bgmBuf_.setSize (2, preparedBlockSize_, false, true, false);
-    bgmDelayedBuf_.setSize (2, preparedBlockSize_, false, true, false);
+    cueBackingBuf_.setSize (2, preparedBlockSize_, false, true, false);
     monitorBuf_.setSize (2, preparedBlockSize_, false, true, false);
     streamBuf_.setSize (2, preparedBlockSize_, false, true, false);
+    for (auto* b : { &cueFxBuf_, &cuePadsBuf_, &streamPadsBuf_ })
+        b->setSize (2, preparedBlockSize_, false, true, false);
+    board_.prepare (safeRate);
 
     revSendGains_.assign (static_cast<size_t> (preparedBlockSize_), 0.0f);
     dlySendGains_.assign (static_cast<size_t> (preparedBlockSize_), 0.0f);
 
-    bgmPdcRingL_.assign (kPdcRingSize, 0.0f);
-    bgmPdcRingR_.assign (kPdcRingSize, 0.0f);
-    bgmPdcWritePos_ = 0;
 
     vocalDsp_.prepare (safeRate, preparedBlockSize_, 2);
     vocalFxBus_.prepare (safeRate, preparedBlockSize_);
+    cueFx_.prepare (safeRate, preparedBlockSize_);
     autoDucker_.prepare (safeRate, preparedBlockSize_);
+    studio_.prepare (safeRate);
+    singing_.prepare (safeRate);
+    console_.prepare (safeRate, preparedBlockSize_);
     streamLimiter_.prepare (safeRate, preparedBlockSize_, 2);
     monitorLimiter_.prepare (safeRate, preparedBlockSize_, 2);
     monitorLimiter_.setParams (true, kMonitorLimiterCeilingDb, kLimiterReleaseMs);
@@ -220,6 +231,8 @@ void VoxRackEngine::prepareInternal (double sampleRate, int blockSize)
     backingTrackPlayer_.prepare (safeRate, preparedBlockSize_);
     recorder_.prepare (safeRate, preparedBlockSize_);
     voiceAnalyzer_.prepare (safeRate);
+    analysis_.prepare (safeRate);
+    comparison_.prepare (safeRate, preparedBlockSize_, kMaxPdcSamples);
 
     const int fifoCapacity = std::max (16384, preparedBlockSize_ * 16);
     const int fifoTargetFill = std::max (1024, preparedBlockSize_ * 2);
@@ -252,7 +265,7 @@ void VoxRackEngine::processBlockForTesting (const juce::AudioBuffer<float>& micI
     if (totalSamples <= 0)
         return;
 
-    const int numMicChannels = std::min (micIn.getNumChannels(), 2);
+    const int numMicChannels = std::min (micIn.getNumChannels(), 32);
     const int numMonChannels = monitorOut.getNumChannels();
     const int numStrChannels = streamOut.getNumChannels();
 
@@ -261,11 +274,9 @@ void VoxRackEngine::processBlockForTesting (const juce::AudioBuffer<float>& micI
     {
         const int chunk = std::min (totalSamples - offset, preparedBlockSize_);
 
-        const float* inPtrs[2] = {
-            (numMicChannels >= 1) ? micIn.getReadPointer (0, offset) : nullptr,
-            (numMicChannels >= 2) ? micIn.getReadPointer (1, offset) : nullptr
-        };
-
+        const float* inPtrs[32] {};
+        for (int ch = 0; ch < numMicChannels; ++ch)
+            inPtrs[ch] = micIn.getReadPointer (ch, offset);
         processChunk (inPtrs, numMicChannels, chunk);
 
         for (int ch = 0; ch < numMonChannels; ++ch)
@@ -346,15 +357,33 @@ juce::String VoxRackEngine::getSecondaryStreamOutputDeviceName() const
     return secondaryOutputDeviceName_;
 }
 
-void VoxRackEngine::setMixerParams (const MixerParams& params)
+void VoxRackEngine::panic (bool on) noexcept
+{
+    panic_ = on;
+    console_.links().silence (on);
+    if (on) { cancelHeadphones(); board_.stopAll(); }
+}
+
+void VoxRackEngine::setMixerParams (const MixerParams& requested)
 {
     const juce::ScopedLock sl (paramMutex_);
+    auto params = requested;
+    if (showLocked())
+    {
+        params.micGainDb = uiMixerParams_.micGainDb;
+        params.micMonoToStereo = uiMixerParams_.micMonoToStereo;
+        params.monitorVolumeDb = uiMixerParams_.monitorVolumeDb;
+        params.streamVolumeDb = uiMixerParams_.streamVolumeDb;
+        params.streamLimiterEnabled = uiMixerParams_.streamLimiterEnabled;
+        params.streamLimiterCeilingDb = uiMixerParams_.streamLimiterCeilingDb;
+    }
     uiMixerParams_ = params;
 
     mixerSlots_[static_cast<size_t> (mixerWriteSlot_)] = params;
     const int prev = mixerSharedState_.exchange (mixerWriteSlot_ | 0x4, std::memory_order_acq_rel);
     mixerWriteSlot_ = prev & 0x3;
 
+    console_.setLimiter (params.streamLimiterEnabled, params.streamLimiterCeilingDb);
     streamLimiter_.setParams (params.streamLimiterEnabled,
                               params.streamLimiterCeilingDb,
                               kLimiterReleaseMs);
@@ -370,7 +399,8 @@ void VoxRackEngine::setVocalChainParams (const VocalChainParams& params)
 {
     const juce::ScopedLock sl (paramMutex_);
     uiVocalParams_ = params;
-    vocalDsp_.setParams (params);
+    uiVocalParams_.validate();
+    vocalDsp_.setParams (uiVocalParams_);
 }
 
 VocalChainParams VoxRackEngine::getVocalChainParams() const
@@ -384,6 +414,7 @@ void VoxRackEngine::setReverbParams (const ReverbParams& params)
     const juce::ScopedLock sl (paramMutex_);
     uiReverbParams_ = params;
     vocalFxBus_.setReverbParams (params);
+    cueFx_.setReverbParams (params);
 }
 
 ReverbParams VoxRackEngine::getReverbParams() const
@@ -397,6 +428,7 @@ void VoxRackEngine::setDelayParams (const DelayParams& params)
     const juce::ScopedLock sl (paramMutex_);
     uiDelayParams_ = params;
     vocalFxBus_.setDelayParams (params);
+    cueFx_.setDelayParams (params);
 }
 
 DelayParams VoxRackEngine::getDelayParams() const
@@ -466,6 +498,18 @@ MeterLevels VoxRackEngine::getMeterLevels() const noexcept
     return levels;
 }
 
+int VoxRackEngine::closestBufferSize (const juce::Array<int>& available, int target) noexcept
+{
+    // For equal distance prefer the larger block for more processing headroom.
+    int best = 0;
+    if (target <= 0) return best;
+    for (const int size : available)
+        if (size > 0 && (best == 0 || std::abs (size - target) < std::abs (best - target)
+            || (std::abs (size - target) == std::abs (best - target) && size > best)))
+            best = size;
+    return best;
+}
+
 void VoxRackEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
     {
@@ -480,6 +524,8 @@ void VoxRackEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 
 void VoxRackEngine::audioDeviceStopped()
 {
+    studio_.stop();
+    setStreamPreview (false);
     {
         const juce::ScopedLock lock (primaryDeviceInfoMutex_);
         primaryDeviceName_.clear();
@@ -504,24 +550,29 @@ void VoxRackEngine::audioDeviceIOCallbackWithContext (
     if (numSamples <= 0)
         return;
 
-    const int safeInChannels = (inputChannelData != nullptr) ? std::min (numInputChannels, 2) : 0;
+    const int safeInChannels = (inputChannelData != nullptr) ? std::min (numInputChannels, 32) : 0;
 
     int offset = 0;
     while (offset < numSamples)
     {
         const int chunk = std::min (numSamples - offset, preparedBlockSize_);
 
-        const float* inPtrs[2] = {
-            (safeInChannels >= 1 && inputChannelData[0] != nullptr) ? (inputChannelData[0] + offset) : nullptr,
-            (safeInChannels >= 2 && inputChannelData[1] != nullptr) ? (inputChannelData[1] + offset) : nullptr
-        };
-
+        const float* inPtrs[32] {};
+        for (int ch = 0; ch < safeInChannels; ++ch)
+            if (inputChannelData[ch]) inPtrs[ch] = inputChannelData[ch] + offset;
         processChunk (inPtrs, safeInChannels, chunk);
 
         // Route Monitor -> primary Ch 0-1
         if (outputChannelData != nullptr)
         {
-            if (numOutputChannels >= 1 && outputChannelData[0] != nullptr)
+            if (numOutputChannels == 1 && outputChannelData[0] != nullptr)
+            {
+                auto* mono = outputChannelData[0] + offset;
+                const auto* l = monitorBuf_.getReadPointer (0);
+                const auto* r = monitorBuf_.getReadPointer (1);
+                for (int i = 0; i < chunk; ++i) mono[i] = (l[i]+r[i]) * 0.5f;
+            }
+            else if (numOutputChannels >= 2 && outputChannelData[0] != nullptr)
                 juce::FloatVectorOperations::copy (outputChannelData[0] + offset,
                                                    monitorBuf_.getReadPointer (0),
                                                    chunk);
@@ -542,47 +593,31 @@ void VoxRackEngine::audioDeviceIOCallbackWithContext (
         }
         inFlightStreamPushes_.fetch_sub (1, std::memory_order_release);
 
-        if (useSecondary)
+        const bool physicalReturn = numOutputChannels >= 6 && ! console_.links().separateReturn();
+        for (int ch = 2; outputChannelData && ch < numOutputChannels; ++ch)
         {
-            if (outputChannelData != nullptr)
-            {
-                for (int ch = 2; ch < numOutputChannels; ++ch)
-                {
-                    if (outputChannelData[ch] != nullptr)
-                        juce::FloatVectorOperations::clear (outputChannelData[ch] + offset, chunk);
-                }
-            }
-        }
-        else if (outputChannelData != nullptr)
-        {
-            if (numOutputChannels >= 4)
-            {
-                if (outputChannelData[2] != nullptr)
-                    juce::FloatVectorOperations::copy (outputChannelData[2] + offset,
-                                                       streamBuf_.getReadPointer (0),
-                                                       chunk);
-                if (outputChannelData[3] != nullptr)
-                    juce::FloatVectorOperations::copy (outputChannelData[3] + offset,
-                                                       streamBuf_.getReadPointer (1),
-                                                       chunk);
-                for (int ch = 4; ch < numOutputChannels; ++ch)
-                {
-                    if (outputChannelData[ch] != nullptr)
-                        juce::FloatVectorOperations::clear (outputChannelData[ch] + offset, chunk);
-                }
-            }
-            else
-            {
-                for (int ch = 2; ch < numOutputChannels; ++ch)
-                {
-                    if (outputChannelData[ch] != nullptr)
-                        juce::FloatVectorOperations::clear (outputChannelData[ch] + offset, chunk);
-                }
-            }
+            if (! outputChannelData[ch]) continue;
+            auto* dest = outputChannelData[ch] + offset;
+            if (ch < 4 && numOutputChannels >= 4 && ! useSecondary)
+                juce::FloatVectorOperations::copy (dest, streamBuf_.getReadPointer (ch - 2), chunk);
+            else if (ch >= 4 && ch < 6 && physicalReturn)
+                juce::FloatVectorOperations::copy (dest, console_.returnBus().getReadPointer (ch - 4), chunk);
+            else juce::FloatVectorOperations::clear (dest, chunk);
         }
 
         offset += chunk;
     }
+}
+
+float VoxRackEngine::cueTarget (size_t source) const noexcept
+{
+    const auto& m = activeMixer_;
+    if ((source == Cue::backing && (m.bgmMute || m.micSolo))
+        || (source == Cue::effects && m.fxMute)
+        || ((source == Cue::voice || source == Cue::reverb || source == Cue::delay) && m.micMute)
+        || (source == Cue::pads && m.micSolo))
+        return 0;
+    return dbToGainOrZero (m.monitorDb (source));
 }
 
 void VoxRackEngine::resetSmoothersFromActiveMixer (double sampleRate) noexcept
@@ -594,6 +629,11 @@ void VoxRackEngine::resetSmoothersFromActiveMixer (double sampleRate) noexcept
     };
 
     const bool micActive = ! activeMixer_.micMute;
+    for (size_t i = 0; i < cueGains_.size(); ++i)
+        initSmoother (cueGains_[i], cueTarget (i));
+    initSmoother (padGain_, activeMixer_.micSolo ? 0 : dbToGainOrZero (activeMixer_.padFaderDb));
+    initSmoother (previewGain_, streamPreview() ? 1.0f : 0.0f);
+    initSmoother (prefixGain_, activeMixer_.lowLatency ? 1.0f : 0.0f);
     initSmoother (micGainSmoother_, dbToLinear (activeMixer_.micGainDb));
     initSmoother (micFaderSmoother_, micActive ? dbToGainOrZero (activeMixer_.micFaderDb) : 0.0f);
     initSmoother (reverbSendSmoother_, micActive ? dbToGainOrZero (activeMixer_.reverbSendDb) : 0.0f);
@@ -623,6 +663,11 @@ void VoxRackEngine::processChunk (const float* const* micInputChannelData,
     pullLatestMixerParams();
 
     const bool micActive = ! activeMixer_.micMute;
+    for (size_t i = 0; i < cueGains_.size(); ++i)
+        cueGains_[i].setTargetValue (cueTarget (i));
+    padGain_.setTargetValue (activeMixer_.micSolo ? 0 : dbToGainOrZero (activeMixer_.padFaderDb));
+    previewGain_.setTargetValue (streamPreview() ? 1.0f : 0.0f);
+    prefixGain_.setTargetValue (activeMixer_.lowLatency ? 1.0f : 0.0f);
     micGainSmoother_.setTargetValue (dbToLinear (activeMixer_.micGainDb));
     micFaderSmoother_.setTargetValue (micActive ? dbToGainOrZero (activeMixer_.micFaderDb) : 0.0f);
     reverbSendSmoother_.setTargetValue (micActive ? dbToGainOrZero (activeMixer_.reverbSendDb) : 0.0f);
@@ -642,7 +687,6 @@ void VoxRackEngine::processChunk (const float* const* micInputChannelData,
     float* fxPtrs[2] = { fxBusBuf_.getWritePointer (0), fxBusBuf_.getWritePointer (1) };
     float* wetPtrs[2] = { vocalWetBuf_.getWritePointer (0), vocalWetBuf_.getWritePointer (1) };
     float* bgmPtrs[2] = { bgmBuf_.getWritePointer (0), bgmBuf_.getWritePointer (1) };
-    float* bgmDelayedPtrs[2] = { bgmDelayedBuf_.getWritePointer (0), bgmDelayedBuf_.getWritePointer (1) };
     float* monPtrs[2] = { monitorBuf_.getWritePointer (0), monitorBuf_.getWritePointer (1) };
     float* strPtrs[2] = { streamBuf_.getWritePointer (0), streamBuf_.getWritePointer (1) };
 
@@ -656,16 +700,29 @@ void VoxRackEngine::processChunk (const float* const* micInputChannelData,
     juce::AudioBuffer<float> streamView (strPtrs, 2, chunkSamples);
 
     // 1. Mic input + mono-to-stereo + smoothed preamp gain
-    micView.clear();
-    if (numMicInputChannels >= 1 && micInputChannelData != nullptr && micInputChannelData[0] != nullptr)
+    const auto* left = numMicInputChannels > 0 && micInputChannelData ? micInputChannelData[0] : nullptr;
+    const auto* right = numMicInputChannels > 1 && micInputChannelData ? micInputChannelData[1] : nullptr;
+    if (! left) left = right;
+    if (activeMixer_.micMonoToStereo || ! right) right = left;
+    float peak = 0;
+    unsigned bad = 0;
+    auto copyInput = [&] (const float* source, float* output)
     {
-        micView.copyFrom (0, 0, micInputChannelData[0], chunkSamples);
-
-        if (activeMixer_.micMonoToStereo)
-            micView.copyFrom (1, 0, micInputChannelData[0], chunkSamples);
-        else if (numMicInputChannels >= 2 && micInputChannelData[1] != nullptr)
-            micView.copyFrom (1, 0, micInputChannelData[1], chunkSamples);
-    }
+        if (! source) { juce::FloatVectorOperations::clear (output, chunkSamples); return; }
+        for (int i = 0; i < chunkSamples; ++i)
+        {
+            float x = source[i];
+            if (! std::isfinite (x)) { x = 0; ++bad; }
+            output[i] = x;
+            peak = std::max (peak, std::abs (x));
+        }
+    };
+    copyInput (left, micPtrs[0]);
+    if (left == right) juce::FloatVectorOperations::copy (micPtrs[1], micPtrs[0], chunkSamples);
+    else copyInput (right, micPtrs[1]);
+    if (bad) invalid_.fetch_add (bad, std::memory_order_relaxed);
+    auto held = rawPeak_.load (std::memory_order_relaxed);
+    while (peak > held && ! rawPeak_.compare_exchange_weak (held, peak, std::memory_order_relaxed)) {}
 
     micGainSmoother_.applyGain (micView, chunkSamples);
 
@@ -675,8 +732,30 @@ void VoxRackEngine::processChunk (const float* const* micInputChannelData,
     voiceAnalyzer_.pushDryStereoBlock (dryTapView);
 
     // 3. Built-in Vocal DSP chain -> VST3/AU Plugin Rack
-    vocalDsp_.process (micView);
-    pluginRack_.process (micView);
+    vocalDsp_.process (micView, &analysis_, &singing_);
+    // Tap only once per block. Stateful plug-ins always process the program exactly once.
+    const bool prefix = pluginRack_.process (micView,
+        activeMixer_.lowLatency || prefixGain_.isSmoothing() ? &monitorView : nullptr);
+    const int delaySamples = std::clamp (pluginRack_.getTotalLatencySamples(), 0, kMaxPdcSamples - singing_.latency()) + singing_.latency();
+    const auto& voice = vocalDsp_.audioParams();
+    comparison_.process (dryTapView, micView, prefix ? &monitorView : nullptr, delaySamples, voice.bypass, voice.match);
+    for (int i = 0; i < chunkSamples; ++i)
+    {
+        const auto fast = prefixGain_.getNextValue();
+        for (int ch = 0; ch < 2; ++ch)
+            monPtrs[ch][i] = prefix ? std::lerp (micPtrs[ch][i], monPtrs[ch][i], fast) : micPtrs[ch][i];
+        revSendGains_[static_cast<size_t> (i)] = cueGains_[Cue::reverb].getNextValue();
+        dlySendGains_[static_cast<size_t> (i)] = cueGains_[Cue::delay].getNextValue();
+    }
+    // Each bus owns its tails. Changing a cue send cannot change the recorded vocal.
+    juce::AudioBuffer<float> cueFx (cueFxBuf_.getArrayOfWritePointers(), 2, chunkSamples);
+    cueFx_.processSend (monitorView, revSendGains_.data(), dlySendGains_.data(), cueFx);
+    comparison_.scaleReturns (cueFx);
+    cueGains_[Cue::effects].applyGain (cueFx, chunkSamples);
+    cueGains_[Cue::voice].applyGain (monitorView, chunkSamples);
+    for (int ch = 0; ch < 2; ++ch)
+        monitorView.addFrom (ch, 0, cueFx, ch, 0, chunkSamples);
+    monitorVocalGateSmoother_.applyGain (monitorView, chunkSamples);
 
     // 4. FX Send Bus (Reverb + Stereo Delay) with smoothed sends & FX fader
     for (int i = 0; i < chunkSamples; ++i)
@@ -685,6 +764,7 @@ void VoxRackEngine::processChunk (const float* const* micInputChannelData,
         dlySendGains_[static_cast<size_t> (i)] = delaySendSmoother_.getNextValue();
     }
     vocalFxBus_.processSend (micView, revSendGains_.data(), dlySendGains_.data(), fxView);
+    comparison_.scaleReturns (fxView);
     fxFaderSmoother_.applyGain (fxView, chunkSamples);
 
     // 5. Vocal Wet = Mic (smoothed post-fader/mute) + FX Bus
@@ -698,44 +778,81 @@ void VoxRackEngine::processChunk (const float* const* micInputChannelData,
     bgmView.clear();
     backingTrackPlayer_.renderNextBlock (bgmView);
     autoDucker_.process (bgmView, activeMixer_.micMute ? zeroSidechainView : dryTapView);
+    juce::AudioBuffer<float> cuePads (cuePadsBuf_.getArrayOfWritePointers(), 2, chunkSamples);
+    juce::AudioBuffer<float> streamPads (streamPadsBuf_.getArrayOfWritePointers(), 2, chunkSamples);
+    if (silenced()) board_.stopAll();
+    board_.render (cuePads, streamPads);
+    cueGains_[Cue::pads].applyGain (cuePads, chunkSamples);
+    padGain_.applyGain (streamPads, chunkSamples);
+    juce::AudioBuffer<float> cueBacking (cueBackingBuf_.getArrayOfWritePointers(), 2, chunkSamples);
+    for (int ch = 0; ch < 2; ++ch) cueBacking.copyFrom (ch, 0, bgmView, ch, 0, chunkSamples);
+    cueGains_[Cue::backing].applyGain (cueBacking, chunkSamples);
     bgmFaderSmoother_.applyGain (bgmView, chunkSamples);
 
-    // 6b. Delay BGM into bgmDelayedBuf_ by PluginRack PDC latency for Stream Bus alignment
-    //     (Monitor Bus continues to use un-delayed bgmView for zero added performer latency)
-    const size_t pdcLatencySamples = static_cast<size_t> (
-        std::clamp (pluginRack_.getTotalLatencySamples(), 0, kMaxPdcSamples));
-    for (int i = 0; i < chunkSamples; ++i)
-    {
-        bgmPdcRingL_[bgmPdcWritePos_] = bgmPtrs[0][i];
-        bgmPdcRingR_[bgmPdcWritePos_] = bgmPtrs[1][i];
+    singing_.compareMix (vocalWetView, bgmView);
 
-        const size_t readPos = (bgmPdcWritePos_ - pdcLatencySamples) & kPdcRingMask;
-        bgmDelayedPtrs[0][i] = bgmPdcRingL_[readPos];
-        bgmDelayedPtrs[1][i] = bgmPdcRingR_[readPos];
-
-        bgmPdcWritePos_ = (bgmPdcWritePos_ + 1) & kPdcRingMask;
-    }
-
-    // 7. Stream Bus = (Vocal Wet + PDC-aligned BGM) * smoothed streamVolume -> Stream Limiter
-    for (int ch = 0; ch < 2; ++ch)
-    {
-        juce::FloatVectorOperations::copy (strPtrs[ch], wetPtrs[ch], chunkSamples);
-        juce::FloatVectorOperations::add (strPtrs[ch], bgmDelayedPtrs[ch], chunkSamples);
-    }
+    // 7. Keep the original cue/program taps and align all program sources to the longest insert path.
+    const int pdcLatencySamples = console_.process (micInputChannelData, numMicInputChannels, monitorView,
+        vocalWetView, cueBacking, bgmView, cuePads, streamPads, streamView, delaySamples, activeMixer_.micSolo,
+        ! activeMixer_.micMonoToStereo);
+    juce::AudioBuffer<float> recordView (console_.record().getArrayOfWritePointers(), 2, chunkSamples);
+    auto recordTrim = streamVolSmoother_;
+    recordTrim.applyGain (recordView, chunkSamples);
+    console_.masterRecording (recordView);
     streamVolSmoother_.applyGain (streamView, chunkSamples);
     streamLimiter_.process (streamView);
+    analysis_.measure (streamView);
 
-    // 8. Monitor Bus = (Vocal Wet * smoothed monitorVocalGate + un-delayed BGM) * smoothed monitorVolume -> Monitor Limiter
-    for (int ch = 0; ch < 2; ++ch)
-        juce::FloatVectorOperations::copy (monPtrs[ch], wetPtrs[ch], chunkSamples);
-    monitorVocalGateSmoother_.applyGain (monitorView, chunkSamples);
-    for (int ch = 0; ch < 2; ++ch)
-        juce::FloatVectorOperations::add (monPtrs[ch], bgmPtrs[ch], chunkSamples);
-    monitorVolSmoother_.applyGain (monitorView, chunkSamples);
+    // Raised-cosine edges. This check is downstream of all recording and
+    // streaming taps, but still goes through the headphone trim and limiter.
+    if (const auto request = toneRequest_.exchange (0)) toneFrame_ = request > 0 ? 0 : -1;
+    if (toneFrame_ >= 0)
+    {
+        const auto rate = getCurrentSampleRate();
+        const int length = std::max (2, juce::roundToInt (rate * .6));
+        for (int i = 0; i < chunkSamples; ++i)
+        {
+            const int channel = toneFrame_ / length;
+            const double t = static_cast<double> (toneFrame_ % length) / length;
+            const double edge = std::min ({ 1., t*20, (1.-t)*20 });
+            const double envelope = .025 * (1 - std::cos (juce::MathConstants<double>::pi * edge));
+            monPtrs[channel][i] += static_cast<float> (envelope * std::sin (juce::MathConstants<double>::twoPi * 440 * toneFrame_ / rate));
+            if (++toneFrame_ >= 2 * length) { toneFrame_ = -1; break; }
+        }
+    }
+
+    // 8. Keep the normal cue limiter warm, but never apply its makeup gain to
+    // the already mastered program. Reuse the now idle send scratch for trim.
+    for (int i = 0; i < chunkSamples; ++i)
+    {
+        const auto trim = monitorVolSmoother_.getNextValue();
+        revSendGains_[static_cast<size_t> (i)] = trim;
+        for (auto* channel : monPtrs) channel[i] *= trim;
+    }
     monitorLimiter_.process (monitorView);
+    const auto ceiling = dbToLinear (kMonitorLimiterCeilingDb);
+    for (int i = 0; i < chunkSamples; ++i)
+    {
+        const auto preview = previewGain_.getNextValue();
+        const auto trim = revSendGains_[static_cast<size_t> (i)];
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const auto sample = std::clamp (strPtrs[ch][i] * trim, -ceiling, ceiling);
+            monPtrs[ch][i] = std::lerp (monPtrs[ch][i], sample, preview);
+        }
+    }
+
+    // Studio audition replaces only the headphone mix, downstream of all sends.
+    studio_.monitor (monitorView, revSendGains_.data(), ceiling);
+    if (silenced())
+    {
+        monitorView.clear();
+        streamView.clear();
+        console_.returnBus().clear (0, chunkSamples);
+    }
 
     // 9. Multi-Stem Recorder tap (Dry, Wet Vocal, Full Stream Mix)
-    recorder_.pushAudioBlock (dryTapView, vocalWetView, streamView, static_cast<int> (pdcLatencySamples));
+    recorder_.pushAudioBlock (dryTapView, vocalWetView, recordView, pdcLatencySamples);
 
     // 10. Lock-free metering updates
     const float micPeak = micView.getMagnitude (0, chunkSamples) * micFaderSmoother_.getCurrentValue();

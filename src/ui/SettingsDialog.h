@@ -4,6 +4,7 @@
 #include <juce_gui_extra/juce_gui_extra.h>
 
 #include "audio/VoxRackEngine.h"
+#include "ui/GlobalHotkeys.h"
 #include "hosting/PluginManager.h"
 #include "update/UpdateManager.h"
 
@@ -18,7 +19,7 @@ public:
     using ManualCheckUpdateCallback = std::function<void (std::function<void (const UpdateCheckResult&)>)>;
     using OpenUpdateDialogCallback = std::function<void (const UpdateCheckResult&)>;
 
-    SettingsContentComponent (VoxRackEngine& engine,
+    SettingsContentComponent (VoxRackEngine& engine, GlobalHotkeys& hotkeys,
                               PluginManager& pluginManager,
                               const juce::File& storageDir,
                               int initialTabIndex = 0,
@@ -45,7 +46,7 @@ private:
 class SettingsDialogWindow final : public juce::DialogWindow
 {
 public:
-    SettingsDialogWindow (VoxRackEngine& engine,
+    SettingsDialogWindow (VoxRackEngine& engine, GlobalHotkeys& hotkeys,
                           PluginManager& pluginManager,
                           const juce::File& storageDir,
                           int initialTabIndex,
