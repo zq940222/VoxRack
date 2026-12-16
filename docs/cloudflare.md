@@ -1,6 +1,6 @@
 # VoxRack 官网与下载发布
 
-主站为 [voxrack.pages.dev](https://voxrack.pages.dev/)，[GitHub Pages](https://zq940222.github.io/VoxRack/) 保留备用。主站的版本清单和安装包与网页同域。Pages 每次部署只包含 GitHub 最新正式版，历史版本请从 [Releases](https://github.com/zq940222/VoxRack/releases) 下载。对外分享请用 [下载页](https://voxrack.pages.dev/#download)，版本直链可能随下次发版失效。
+主站为 [voxrack.qzai.org](https://voxrack.qzai.org/)，[Cloudflare Pages 默认域名](https://voxrack.pages.dev/) 和 [GitHub Pages](https://zq940222.github.io/VoxRack/) 保留备用。主站的版本清单和安装包与网页同域。Pages 每次部署只包含 GitHub 最新正式版，历史版本请从 [Releases](https://github.com/zq940222/VoxRack/releases) 下载。对外分享请用 [下载页](https://voxrack.qzai.org/#download)，版本直链可能随下次发版失效。
 
 ## 自动发布
 
@@ -13,7 +13,7 @@
 
 脚本校验两个安装包和 SHA256SUMS.txt 后，生成 /downloads/latest.json。浏览器测试通过后整体部署。失败时保留上一次部署，在 Actions 查看失败步骤后重试。可在 Cloudflare Pages 的 Deployments 中回滚官网和下载。回滚前请核对目标部署包含的版本。
 
-客户端默认访问该清单，按版本号拼接同域下载路径，校验安装包 SHA256。镜像不可用时使用 GitHub。旧客户端须升级到包含此改动的版本才能使用新地址。自行构建可传 `-DVOXRACK_SITE_ORIGIN=` 仅使用 GitHub。
+客户端默认通过 `https://voxrack.pages.dev/downloads/latest.json` 访问同一份清单，按版本号拼接同域下载路径，校验安装包 SHA256。镜像不可用时使用 GitHub。旧客户端须升级到包含此改动的版本才能使用新地址。自行构建可传 `-DVOXRACK_SITE_ORIGIN=` 仅使用 GitHub。
 
 ## 从本机部署
 

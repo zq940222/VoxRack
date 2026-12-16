@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run from website/. Fetch published bits, never a local development build.
 set -euo pipefail
-export VITE_SITE_ORIGIN=https://voxrack.pages.dev
+export VITE_SITE_ORIGIN=https://voxrack.qzai.org
 release_dir=$(mktemp -d)
 trap 'rm -rf "$release_dir"' EXIT
 fetch_release() {
