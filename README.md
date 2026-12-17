@@ -448,7 +448,11 @@ voxrack-cli scene save "我的专属直播人声"
 - **官方网站与正式版发布**：访问 [**VoxRack 官方网站**](https://voxrack.qzai.org/) 或 [**GitHub Releases**](https://github.com/zq940222/VoxRack/releases) 下载最新正式版安装包（每次发版均附带 `SHA256SUMS.txt` 完整性校验清单，软件内置自动检测更新与一键安全升级）：
   - **macOS (13.0+ · Apple Silicon & Intel Universal)**：`VoxRack-macOS.dmg`
   - **Windows (10/11 x64)** 推荐下载 `VoxRack-Setup.exe`，也可选择 `VoxRack-Windows-x64.zip` 免安装版。
-- **开发分支最新构建 (CI Artifacts)**：每次提交均由 GitHub Actions 自动编译并运行全套单元测试，可在仓库 [**Actions**](https://github.com/zq940222/VoxRack/actions) 最新成功任务的 **Artifacts** 中下载 `VoxRack-macOS-dmg`（`.dmg` 安装镜像，内置 `VoxRack.app/Contents/MacOS/voxrack-cli`）、`VoxRack-Windows-Setup`（安装程序）与 `VoxRack-Windows-x64`（免安装 `.zip`，内置 `VoxRack.exe` 与 `voxrack-cli.exe`）。
+- **开发分支最新构建 (CI Artifacts)**：在 [**Build and Test**](https://github.com/zq940222/VoxRack/actions/workflows/build.yml) 最近一次成功运行的 **Artifacts** 中下载 `VoxRack-macOS-dmg`（`.dmg` 安装镜像，内置 `VoxRack.app/Contents/MacOS/voxrack-cli`）、`VoxRack-Windows-Setup`（安装程序）与 `VoxRack-Windows-x64`（免安装 `.zip`，内置 `VoxRack.exe` 与 `voxrack-cli.exe`）。
+
+推送到 `main`、`feat/**` 或向 `main` 提交 PR 时，仅涉及官网、官网部署工作流或文档的改动会跳过客户端构建。混合提交仍会编译和测试客户端。推送 `v*` 标签时始终执行完整发布流程。
+
+macOS CI 使用 3 个并行任务编译 Apple Silicon 和 Intel 双架构版本，并通过 ccache 复用编译结果。可在任务摘要查看缓存命中率。首次构建或更换 Xcode 版本时需要重新填充缓存。
 
 ### 安装和校验
 
