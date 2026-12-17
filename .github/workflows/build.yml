@@ -4,8 +4,21 @@ on:
   push:
     branches: [main, "feat/**"]
     tags: ["v*"]
+    # Tag pushes always run. Mixed changes still build the desktop apps.
+    paths-ignore:
+      - "website/**"
+      - "docs/**"
+      - "**/*.md"
+      - ".github/workflows/cloudflare.yml"
+      - ".github/workflows/deploy-website.yml"
   pull_request:
     branches: [main]
+    paths-ignore:
+      - "website/**"
+      - "docs/**"
+      - "**/*.md"
+      - ".github/workflows/cloudflare.yml"
+      - ".github/workflows/deploy-website.yml"
 
 permissions:
   contents: read
@@ -21,23 +34,61 @@ jobs:
           - os: macos-latest
             artifact_name: VoxRack-macOS-dmg
             artifact_path: dist/VoxRack-macOS.dmg
-            cmake_args: '-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"'
+            cmake_args: >-
+              -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache
+              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+              -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
+            build_args: --parallel 3
             test_binary: ./build/VoxRackTests_artefacts/Release/VoxRackTests
           - os: windows-latest
             artifact_name: VoxRack-Windows-x64
             artifact_path: dist/VoxRack-Windows-x64.zip
             cmake_args: ''
+            build_args: --parallel
             test_binary: ./build/VoxRackTests_artefacts/Release/VoxRackTests.exe
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up macOS compiler cache
+        if: runner.os == 'macOS'
+        id: ccache
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          command -v ccache || brew install ccache
+          ccache --version
+          echo "xcode=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
+          # Also bound the nested juceaide build during CMake configuration.
+          echo "CMAKE_BUILD_PARALLEL_LEVEL=3" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=1G" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+
+      - name: Restore macOS compiler cache
+        if: runner.os == 'macOS'
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.ccache.outputs.xcode }}-${{ github.sha }}
+          restore-keys: |
+            ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.ccache.outputs.xcode }}-
+
+      - name: Reset macOS cache counters
+        if: runner.os == 'macOS'
+        run: ccache --zero-stats
+
       - name: Configure CMake (Release)
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake_args }}
 
       - name: Build VoxRack, VoxRackCLI and VoxRackTests
-        run: cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --parallel
+        run: cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack ${{ matrix.build_args }}
+
+      - name: Show macOS compiler cache statistics
+        if: runner.os == 'macOS' && !cancelled() && steps.ccache.outcome == 'success'
+        run: ccache --show-stats --verbose | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Run VoxRackTests
         shell: bash
