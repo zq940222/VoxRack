@@ -128,6 +128,7 @@ private:
     std::unique_ptr<ChannelWindow> channelWindow_;
     TopBarComponent::Panel panel_ = TopBarComponent::inspector;
 
+    FeedbackPanel feedback_;
     std::unique_ptr<SettingsDialogWindow> settingsWindow_;
     bool settingsClosePending_ = false;
     uint64_t settingsCloseGeneration_ = 0;

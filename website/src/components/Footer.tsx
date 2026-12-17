@@ -1,11 +1,14 @@
 import { ArrowUp, ArrowUpRight } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import type { ReleaseDownloads } from '../utils/platform';
+import { currentPage, siteFile } from '../utils/routes';
 import { Brand } from './Navbar';
 
 export function Footer({ downloads }: { downloads: ReleaseDownloads }) {
   const { lang, t: { footer: info } } = useI18n();
+  const home = currentPage().guide ? siteFile(lang + '/') : '';
   const links = [
+    [lang === 'zh' ? '用户反馈' : 'Feedback', home + '#feedback'],
     [info.links.releases, downloads.releasesPageUrl],
     [info.links.actions, downloads.actionsPageUrl],
     [info.links.sourceCode, downloads.repoUrl],

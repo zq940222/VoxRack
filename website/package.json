@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test": "vitest run && node --test scripts/check-mirror.mjs",
+    "test": "vitest run && node --test scripts/check-mirror.mjs scripts/check-feedback.mjs",
     "preview": "vite preview",
     "test:browser": "node scripts/browser.mjs",
     "prepare:pages": "bash scripts/prepare-pages.sh",

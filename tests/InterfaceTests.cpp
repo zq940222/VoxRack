@@ -1,4 +1,6 @@
 #include "ui/TopBarComponent.h"
+#include "ui/FeedbackPanel.h"
+#include "VoxRackVersion.h"
 
 namespace voxrack {
 namespace {
@@ -13,8 +15,13 @@ struct InterfaceTests final : juce::UnitTest
         auto* update = dynamic_cast<juce::TextButton*> (bar.findChildWithID ("update"));
         auto* home = dynamic_cast<juce::TextButton*> (bar.findChildWithID ("rack"));
         auto* panic = bar.findChildWithID ("panic");
-        expect (update && home && panic);
-        if (! update || ! home || ! panic) return;
+        auto* feedback = dynamic_cast<juce::TextButton*> (bar.findChildWithID ("feedback"));
+        expect (update && home && panic && feedback);
+        if (! update || ! home || ! panic || ! feedback) return;
+        bool opened = false;
+        bar.onOpenFeedbackClicked = [&] { opened = true; };
+        feedback->onClick();
+        expect (opened);
         int clicks = 0;
         bar.onOpenUpdateClicked = [&] { ++clicks; };
         update->onClick();
@@ -33,6 +40,7 @@ struct InterfaceTests final : juce::UnitTest
                 expect (version.isEmpty() ? update->getBounds().isEmpty()
                                           : update->getWidth() >= 72 && update->getHeight() >= 28);
                 expect (panic->isVisible() && ! panic->getBounds().isEmpty());
+                expect (feedback->isVisible() && feedback->getWidth() == 32);
                 bool fits = true;
                 for (auto* child : bar.getChildren())
                 {
@@ -63,7 +71,7 @@ struct InterfaceTests final : juce::UnitTest
         expect (update->getTooltip().contains ("v1.2.3"));
         const int panicX = panic->getX();
         bar.setSafety (true, false);
-        expect (! update->isEnabled() && panic->isEnabled());
+        expect (! update->isEnabled() && ! feedback->isEnabled() && panic->isEnabled());
         update->onClick();
         expectEquals (clicks, 0);
         bar.setSafety (false, false);
@@ -80,6 +88,35 @@ struct InterfaceTests final : juce::UnitTest
         bar.onPanel = [&] (auto p) { bar.setLiveState (p, false, false); };
         home->onClick();
         expect (home->getToggleState());
+
+        beginTest ("Feedback fits small settings windows, pre-fills the environment and requires a description");
+        FeedbackPanel form;
+        form.setSize (610, 414);
+        juce::TextButton* submit = nullptr;
+        juce::Label* status = nullptr;
+        bool version = false;
+        for (auto* child : form.getChildren())
+        {
+            expect (! child->getBounds().isEmpty() && form.getLocalBounds().contains (child->getBounds()));
+            for (auto* other : form.getChildren())
+                if (child != other) expect (! child->getBounds().intersects (other->getBounds()));
+            if (auto* button = dynamic_cast<juce::TextButton*> (child))
+            {
+                if (button->getButtonText() == u8 ("提交反馈")) submit = button;
+                if (button->getButtonText() == u8 ("功能需求"))
+                {
+                    button->onClick();
+                    expect (button->getToggleState());
+                }
+            }
+            if (auto* field = dynamic_cast<juce::TextEditor*> (child))
+                version |= field->getText().contains (getAppVersion()) && ! field->isReadOnly();
+            if (auto* label = dynamic_cast<juce::Label*> (child)) status = label;
+        }
+        expect (version && submit && status);
+        if (! submit || ! status) return;
+        submit->onClick();
+        expect (submit->isEnabled() && status->getText().contains (u8 ("请填写")));
     }
 };
 static InterfaceTests tests;

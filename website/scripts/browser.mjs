@@ -152,6 +152,22 @@ try {
   await page.waitForFunction(
     () => document.querySelector('#build').getBoundingClientRect().top < innerHeight
   );
+  await page.locator('footer a[href$="#feedback"]').click();
+  await page.waitForURL('**/en/#feedback');
+  await page.waitForFunction(() => document.querySelector('#feedback')?.getBoundingClientRect().top < 160);
+  const feedback = page.locator('#feedback');
+  await feedback.getByRole('button', { name: 'Request a feature' }).click();
+  await feedback.getByLabel('Title').fill('Mixer');
+  await feedback.getByLabel('Description').fill('Please add a shortcut.');
+  let submission;
+  await page.route('**/api/feedback', route => {
+    submission = route.request().postDataJSON();
+    return route.fulfill({ json: { id: 'ABCDEF0123456789' } });
+  });
+  await feedback.getByRole('button', { name: 'Send feedback' }).click();
+  await feedback.getByText('ABCDEF0123456789').waitFor();
+  assert.equal(submission.category, 'feature');
+  assert.equal(submission.source, 'website');
   assert.deepEqual(issues, []);
   console.log('Responsive layout, locale pages, deep links and audio playback passed.');
 } finally {

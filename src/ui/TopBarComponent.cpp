@@ -120,6 +120,11 @@ void icon (juce::Graphics& g, int id, float x, float y)
             g.drawRoundedRectangle (.5f,1.5f,15,13,2.5f,1.5f);
             line (6,2,6,14); line (2.5f,5,4,5); line (2.5f,8,4,8);
             break;
+        case 27:
+            g.drawRoundedRectangle (1,1,14,11,2,1.4f);
+            line (4,12,4,15); line (4,15,8,12);
+            line (4,5,12,5); line (4,8,9,8);
+            break;
         default: break;
     }
 }
@@ -325,6 +330,10 @@ TopBarComponent::TopBarComponent()
             onOpenSettingsClicked();
     };
     addAndMakeVisible (settingsButton_);
+    feedbackButton_.setComponentID ("feedback");
+    feedbackButton_.setTooltip (u8 ("报告 Bug、提交功能需求或意见建议"));
+    feedbackButton_.onClick = [this] { if (onOpenFeedbackClicked) onOpenFeedbackClicked(); };
+    addAndMakeVisible (feedbackButton_);
 }
 
 void TopBarComponent::setConsoleActivity (bool capture, bool call)
@@ -348,6 +357,7 @@ void TopBarComponent::setSafety (bool locked, bool silent)
     panicButton_.setButtonText (silent ? u8 ("恢复输出") : u8 ("紧急静音"));
     liveButton_.setButtonText (locked ? u8 ("演出锁定") : u8 ("现场控制"));
     settingsButton_.setEnabled (! locked);
+    feedbackButton_.setEnabled (! locked);
     aiTuningButton_.setEnabled (! locked);
     updatePillButton_.setEnabled (! locked);
 }
@@ -635,6 +645,7 @@ void TopBarComponent::resized()
     else updatePillButton_.setBounds ({});
     put (settingsButton_,32);
     put (guideButton_,32);
+    put (feedbackButton_,32);
     put (panicButton_,compact ? 77 : 92);
     put (monitorToggleButton_,compact ? 73 : 82);
     put (aiTuningButton_, compact ? 34 : 92);

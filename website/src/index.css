@@ -558,3 +558,40 @@ footer a:hover { color:var(--ice); }
   .hero-actions .action { font-size:13px; padding-inline:10px; }
   .more-links { font-size:11px; gap:2px 7px; }
 }
+
+/* Private feedback */
+#feedback { display:grid; grid-template-columns:1fr 1.65fr; gap:6%; border-top:1px solid var(--line); }
+#feedback h2 { margin:0; }
+.feedback-privacy { margin-top:22px; display:flex; align-items:flex-start; gap:9px; font-size:14px; line-height:1.7; color:var(--secondary); }
+.feedback-privacy svg { flex:none; margin-top:3px; color:var(--ice); }
+#feedback .studio-panel { min-width:0; padding:clamp(16px, 2.5vw, 30px); border-radius:20px; }
+#feedback fieldset { min-width:0; display:grid; gap:18px; font-size:14px; }
+.feedback-categories, .feedback-extras { display:grid; gap:10px; grid-template-columns:repeat(3, 1fr); }
+.feedback-categories button { display:flex; gap:7px; justify-content:center; align-items:center; padding:10px 4px; color:var(--secondary); border:1px solid var(--line); border-radius:10px; }
+.feedback-categories button[aria-pressed=true] { color:var(--ice); border-color:#8bcfff80; background:#94d9ff12; }
+.feedback-categories button:hover { border-color:var(--ice); }
+.feedback-extras { grid-template-columns:1fr 1fr; gap:16px; }
+#feedback label { min-width:0; display:grid; gap:7px; border-radius:6px; }
+#feedback :is(input, textarea) { width:100%; min-width:0; padding:11px 12px; border-radius:9px; border:1px solid #c3d9ff33; background:#080f1a; font-size:16px; line-height:1.6; }
+#feedback :is(input, textarea)::placeholder { color:#899bb4; font-size:14px; }
+#feedback :is(input, textarea):focus { outline:none; border-color:var(--ice); }
+#feedback textarea { resize:vertical; min-height:110px; }
+#feedback fieldset:disabled { opacity:.65; }
+#feedback [role=alert] { color:#ffb1b9; }
+#feedback .primary { justify-self:end; }
+.feedback-receipt { display:grid; justify-items:start; align-content:center; gap:16px; }
+.feedback-receipt svg { color:#6ee7b7; }
+.feedback-receipt h3 { font-size:22px; }
+.feedback-receipt p { color:var(--secondary); overflow-wrap:anywhere; }
+@media(max-width:1120px) {
+  .header-row nav { gap:16px; }
+}
+@media(max-width:1000px) {
+  #feedback { grid-template-columns:1fr; gap:24px; }
+}
+@media(max-width:620px) {
+  .feedback-categories { gap:6px; }
+  .feedback-categories button { flex-direction:column; font-size:13px; }
+  .feedback-extras { grid-template-columns:1fr; }
+  #feedback .primary { width:100%; }
+}

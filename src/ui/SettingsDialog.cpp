@@ -920,7 +920,7 @@ private:
     std::array<juce::Label, GlobalHotkeys::count> labels;
 };
 
-SettingsContentComponent::SettingsContentComponent (VoxRackEngine& engine, GlobalHotkeys& hotkeys,
+SettingsContentComponent::SettingsContentComponent (VoxRackEngine& engine, GlobalHotkeys& hotkeys, FeedbackPanel& feedback,
                                                     PluginManager& pluginManager,
                                                     const juce::File& storageDir,
                                                     int initialTabIndex,
@@ -944,7 +944,8 @@ SettingsContentComponent::SettingsContentComponent (VoxRackEngine& engine, Globa
 
     tabs_.addTab (u8 ("性能监控"), theme::kBackground, new PerformanceTab (engine), true);
     tabs_.addTab (u8 ("快捷键"), theme::kBackground, new HotkeyTab (hotkeys), true);
-    tabs_.setCurrentTabIndex (std::clamp (initialTabIndex, 0, 4));
+    tabs_.addTab (u8 ("用户反馈"), theme::kBackground, &feedback, false);
+    setCurrentTabIndex (initialTabIndex);
     addAndMakeVisible (tabs_);
 
     setSize (740, 560);
@@ -952,7 +953,7 @@ SettingsContentComponent::SettingsContentComponent (VoxRackEngine& engine, Globa
 
 void SettingsContentComponent::setCurrentTabIndex (int tabIndex)
 {
-    tabs_.setCurrentTabIndex (std::clamp (tabIndex, 0, 4));
+    tabs_.setCurrentTabIndex (std::clamp (tabIndex, 0, tabs_.getNumTabs() - 1));
 }
 
 void SettingsContentComponent::setKnownUpdateResult (const UpdateCheckResult& checkResult)
@@ -970,7 +971,7 @@ void SettingsContentComponent::resized()
 // SettingsDialogWindow
 // =============================================================================
 
-SettingsDialogWindow::SettingsDialogWindow (VoxRackEngine& engine, GlobalHotkeys& hotkeys,
+SettingsDialogWindow::SettingsDialogWindow (VoxRackEngine& engine, GlobalHotkeys& hotkeys, FeedbackPanel& feedback,
                                             PluginManager& pluginManager,
                                             const juce::File& storageDir,
                                             int initialTabIndex,
@@ -982,7 +983,7 @@ SettingsDialogWindow::SettingsDialogWindow (VoxRackEngine& engine, GlobalHotkeys
       onCloseCallback_ (std::move (onCloseCallback))
 {
     auto content = std::make_unique<SettingsContentComponent> (
-        engine, hotkeys,
+        engine, hotkeys, feedback,
         pluginManager,
         storageDir,
         initialTabIndex,

@@ -14,3 +14,11 @@
   Content-Disposition: attachment; filename="VoxRack-Setup.exe"
   Content-Type: application/octet-stream
   X-Content-Type-Options: nosniff
+
+/admin/*
+  Cache-Control: private, no-store
+  Content-Security-Policy: default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  X-Robots-Tag: noindex, nofollow
+  Referrer-Policy: no-referrer

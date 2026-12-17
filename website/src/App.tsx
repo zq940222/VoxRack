@@ -3,6 +3,7 @@ import { AiIntro } from './components/AiIntro';
 import { BentoFeatures } from './components/BentoFeatures';
 import { DownloadSection } from './components/DownloadSection';
 import { FaqSection } from './components/FaqSection';
+import { FeedbackSection } from './components/FeedbackSection';
 import { Footer } from './components/Footer';
 import { HeroSection } from './components/HeroSection';
 import { ListeningRoom } from './components/ListeningRoom';
@@ -49,6 +50,7 @@ export function App() {
               <AiIntro />
               <DownloadSection visitorOs={visitorOs} downloads={downloads} />
               <FaqSection />
+              <FeedbackSection />
             </>
           )}
         </main>

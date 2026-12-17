@@ -1016,7 +1016,7 @@ cmake --build build --config Release --target VoxRackTests VoxRackCLI VoxRack --
         releases: '发行版下载 (Releases)',
         actions: 'CI 自动构建 (Actions)',
         sourceCode: 'GitHub 源码仓库',
-        issues: '问题反馈 (Issues)',
+        issues: '公开讨论 (GitHub Issues)',
         license: 'AGPLv3 许可证',
       },
       copyright: '© 2026 VoxRack Contributors. Open-Source Pro-Audio Software.',

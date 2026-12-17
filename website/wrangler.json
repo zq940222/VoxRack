@@ -1,5 +1,17 @@
 {
   "name": "voxrack",
   "pages_build_output_dir": "./dist",
-  "compatibility_date": "2026-06-01"
+  "compatibility_date": "2026-06-01",
+  "d1_databases": [
+    {
+      "binding": "FEEDBACK",
+      "database_name": "voxrack-feedback",
+      "database_id": "f1e79e7e-852e-4805-a7eb-8ea2e4a6abe8"
+    }
+  ],
+  "env": {
+    "preview": {
+      "d1_databases": []
+    }
+  }
 }

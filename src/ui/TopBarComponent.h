@@ -37,7 +37,7 @@ public:
     std::function<void (bool enabled)> onToggleMonitor;
     std::function<void()> onOpenAiTuningClicked;
     std::function<void()> onOpenUpdateClicked;
-    std::function<void()> onOpenSettingsClicked;
+    std::function<void()> onOpenSettingsClicked, onOpenFeedbackClicked;
 
     void setScenes (const std::vector<ScenePreset>& factoryPresets,
                     const std::vector<ScenePreset>& userPresets,
@@ -118,6 +118,7 @@ private:
     juce::ToggleButton wetStemToggle_ { u8 ("湿声") };
     juce::ToggleButton mixStemToggle_ { u8 ("混音") };
     NavButton openDirButton_ { 21, "打开录音目录" }, aiTuningButton_ { 22, "AI 调音" }, settingsButton_ { 20, "设置" };
+    NavButton feedbackButton_ { 27, "用户反馈" };
     UpdatePillButton updatePillButton_;
     juce::TextButton monitorToggleButton_;
     bool captureActive_ = false, returnActive_ = false;

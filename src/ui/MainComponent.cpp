@@ -181,6 +181,7 @@ MainComponent::MainComponent()
         if (! protectedShow() && latestUpdateResult_.ok && latestUpdateResult_.updateAvailable)
             openUpdateDialog (latestUpdateResult_);
     };
+    topBar_.onOpenFeedbackClicked = [this] { openSettingsWindow (SettingsContentComponent::feedbackTab); };
     topBar_.onOpenSettingsClicked = [this] { openSettingsWindow (0); };
 
     // Wire ChannelStrip & Inspector cross-sync callbacks
@@ -1135,7 +1136,7 @@ void MainComponent::openSettingsWindow (int tabIndex)
     settingsClosePending_ = false;
     juce::Component::SafePointer<MainComponent> safeThis (this);
     settingsWindow_ = std::make_unique<SettingsDialogWindow> (
-        engine_, hotkeys_,
+        engine_, hotkeys_, feedback_,
         pluginManager_,
         storageDir_,
         tabIndex,

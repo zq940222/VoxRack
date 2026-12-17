@@ -40,6 +40,8 @@ export function Navbar({ downloads }: { downloads: ReleaseDownloads }) {
     ['#faq', t.nav.faq],
   ];
 
+  links.push([(guide ? home : '') + '#feedback', zh ? '反馈' : 'Feedback']);
+
   useEffect(() => {
     const observe = () => {
       const sections = document.querySelectorAll('main > section[id]');

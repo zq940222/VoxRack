@@ -202,6 +202,7 @@ target_sources(VoxRack
         src/ui/VoxRackLookAndFeel.cpp
         src/ui/TopBarComponent.h
         src/ui/TopBarComponent.cpp
+        src/ui/FeedbackPanel.cpp
         src/ui/ChannelStripComponents.h
         src/ui/ChannelStripComponents.cpp
         src/ui/EffectInspectorComponent.h
@@ -297,6 +298,7 @@ target_sources(VoxRackTests
         tests/ReleaseTests.cpp
         tests/InterfaceTests.cpp
         src/ui/TopBarComponent.cpp
+        src/ui/FeedbackPanel.cpp
         src/ui/ChannelStripComponents.cpp
         tests/ConsoleTests.cpp
         tests/WorkflowTests.cpp
