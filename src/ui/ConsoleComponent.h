@@ -14,6 +14,7 @@ public:
     void restore (const juce::File&, bool safeStart = false);
     void save();
     void tick();
+    void checkPluginFaults();
     bool returnEnabled() const { return p_.returnEnabled; }
     void paint (juce::Graphics&) override;
     void resized() override;

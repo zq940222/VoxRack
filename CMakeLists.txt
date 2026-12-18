@@ -83,6 +83,12 @@ add_library(VoxRackCore STATIC
     src/dsp/Pitch.cpp
     src/dsp/Singing.cpp
     src/dsp/LiveAnalysis.cpp
+    src/hosting/PluginIsolation.h
+    src/hosting/PluginIsolation.cpp
+    src/hosting/PluginProtocol.h
+    src/hosting/PluginWake.h
+    src/hosting/RackSchedule.h
+    src/hosting/PluginWorker.cpp
     src/hosting/PluginManager.h
     src/hosting/PluginManager.cpp
     src/hosting/PluginRack.h
@@ -135,8 +141,8 @@ target_compile_definitions(VoxRackCore
 
 if(APPLE)
     target_compile_definitions(VoxRackCore PUBLIC JUCE_PLUGINHOST_AU=1)
-    target_sources(VoxRackCore PRIVATE src/audio/DesktopCapture_mac.mm)
-    set_source_files_properties(src/audio/DesktopCapture_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_sources(VoxRackCore PRIVATE src/audio/DesktopCapture_mac.mm src/audio/AudioPower_mac.mm)
+    set_source_files_properties(src/audio/DesktopCapture_mac.mm src/audio/AudioPower_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(VoxRackCore PUBLIC "-framework Carbon" "-framework ScreenCaptureKit" "-framework CoreMedia")
 elseif(WIN32)
     target_sources(VoxRackCore PRIVATE src/audio/DesktopCapture_win.cpp)
@@ -273,12 +279,16 @@ foreach(dep vrstretch vrlinear)
 endforeach()
 
 if(APPLE)
-    add_dependencies(VoxRack VoxRackCLI)
+    target_sources(VoxRackCLI PRIVATE src/cli/PluginWorker_mac.mm)
+    target_sources(VoxRack PRIVATE src/ui/MacMenuBar.h src/ui/MacMenuBar.mm)
+    set_source_files_properties(src/ui/MacMenuBar.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     add_custom_command(TARGET VoxRack POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "$<TARGET_FILE:VoxRackCLI>"
             "$<TARGET_BUNDLE_DIR:VoxRack>/Contents/MacOS/voxrack-cli"
-        COMMENT "Copying voxrack-cli into VoxRack.app/Contents/MacOS"
+        # Signal bundle changes to Launch Services even when only files inside Contents changed.
+        COMMAND ${CMAKE_COMMAND} -E touch_nocreate "$<TARGET_BUNDLE_DIR:VoxRack>"
+        COMMENT "Bundling voxrack-cli and refreshing VoxRack.app metadata"
     )
 endif()
 
@@ -326,3 +336,37 @@ target_link_libraries(VoxRackTests
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags
 )
+
+# The signed CLI doubles as the isolated plug-in host. Keep local builds,
+# tests and the Windows staging layout in sync even on CLI-only relinks.
+foreach(host VoxRack VoxRackTests)
+    add_dependencies(${host} VoxRackCLI)
+    set_property(TARGET ${host} APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:VoxRackCLI>")
+    if(NOT APPLE OR host STREQUAL "VoxRackTests")
+        add_custom_command(TARGET ${host} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:VoxRackCLI>" "$<TARGET_FILE_DIR:${host}>")
+    endif()
+endforeach()
+
+# Local-only fault injection. Never bundled, installed or copied to the user's plug-in folders.
+juce_add_plugin(VoxRackTestEffect
+    COMPANY_NAME VoxRack
+    PLUGIN_MANUFACTURER_CODE VxRk
+    PLUGIN_CODE VrTe
+    FORMATS VST3
+    COPY_PLUGIN_AFTER_BUILD FALSE
+    VST3_AUTO_MANIFEST FALSE)
+target_sources(VoxRackTestEffect PRIVATE tests/IsolationEffect.cpp)
+target_compile_definitions(VoxRackTestEffect PUBLIC
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+target_link_libraries(VoxRackTestEffect PRIVATE juce::juce_audio_processors)
+add_dependencies(VoxRackTests VoxRackTestEffect_VST3)
+target_sources(VoxRackTests PRIVATE tests/PluginIsolationTests.cpp)
+if(APPLE)
+    target_sources(VoxRackTests PRIVATE tests/CoreAudioSoak_mac.mm)
+    target_link_libraries(VoxRackTests PRIVATE "-framework AVFoundation")
+    set_source_files_properties(tests/CoreAudioSoak_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+endif()
+set_source_files_properties(tests/PluginIsolationTests.cpp tests/CoreAudioSoak_mac.mm PROPERTIES
+    COMPILE_DEFINITIONS "VR_TEST_EFFECT=\"$<GENEX_EVAL:$<TARGET_PROPERTY:VoxRackTestEffect_VST3,JUCE_PLUGIN_ARTEFACT_FILE>>\"")

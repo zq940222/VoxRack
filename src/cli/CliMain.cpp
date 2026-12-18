@@ -2,6 +2,7 @@
 #include <juce_events/juce_events.h>
 
 #include "cli/CliRunner.h"
+#include "hosting/PluginIsolation.h"
 
 #include <iostream>
 
@@ -14,6 +15,13 @@
 
 int main (int argc, char* argv[])
 {
+   #if JUCE_MAC
+    if (argc == 3 && std::strcmp (argv[1], "--plugin-worker") == 0)
+    {
+        extern void initialisePluginWorkerApp();
+        initialisePluginWorkerApp();
+    }
+   #endif
     juce::ScopedJuceInitialiser_GUI juceInit;
 
     juce::StringArray args;
@@ -59,6 +67,9 @@ int main (int argc, char* argv[])
     for (int i = 1; i < argc; ++i)
         args.add (juce::String::fromUTF8 (argv[i]));
    #endif
+
+    if (args.size() == 2 && args[0] == "--plugin-worker")
+        return voxrack::runPluginWorker (args[1]);
 
     const juce::File selfExe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
     const juce::File storageDir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)

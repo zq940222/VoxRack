@@ -5,6 +5,7 @@
 
 namespace voxrack {
 class VoxRackEngine;
+struct ScenePreset;
 enum class LiveAction
 {
     vocal, backing, reverb, delay, fx, pads, tune, monitor, stream,
@@ -77,8 +78,14 @@ public:
     std::function<void (juce::String)> scene;
     bool run (VoxRackEngine&, const Automation&, double);
     bool stop (VoxRackEngine&);
+    void excludeFrom (ScenePreset&) const;
 private:
-    struct Track { bool active = false; float before = 0, last = 0; };
+    struct Track
+    {
+        bool active = false;
+        float before = 0, last = 0;
+        bool owns (float value) const { return active && juce::approximatelyEqual (value, last); }
+    };
     std::array<Track, static_cast<size_t> (LiveAction::tune)+1> tracks_ {};
     juce::String lastScene_;
     double sceneTime_ = -1, previous_ = -1;

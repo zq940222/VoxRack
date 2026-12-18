@@ -1,4 +1,5 @@
 #include "state/LiveControl.h"
+#include "state/SceneManager.h"
 #include "audio/VoxRackEngine.h"
 #include <algorithm>
 
@@ -227,7 +228,7 @@ bool AutomationPlayer::run (VoxRackEngine& engine, const Automation& data, doubl
         }
         else if (track.active)
         {
-            if (juce::approximatelyEqual (current, track.last)) changed |= Control::set (engine, action, track.before);
+            if (track.owns (current)) changed |= Control::set (engine, action, track.before);
             track = {};
         }
     }
@@ -242,10 +243,20 @@ bool AutomationPlayer::stop (VoxRackEngine& engine)
     {
         auto& track = tracks_[i];
         const auto a = static_cast<A> (i);
-        if (track.active && juce::approximatelyEqual (Control::read (engine, a), track.last))
+        if (track.active && track.owns (Control::read (engine, a)))
             changed |= Control::set (engine, a, track.before);
         track = {};
     }
     return changed;
+}
+
+void AutomationPlayer::excludeFrom (ScenePreset& preset) const
+{
+    for (size_t i = 0; i < tracks_.size(); ++i)
+    {
+        const auto& track = tracks_[i];
+        auto& value = static_cast<A> (i) == A::tune ? preset.vocal.tune.amount : preset.mixer.*members[i];
+        if (track.owns (value)) value = track.before;
+    }
 }
 }

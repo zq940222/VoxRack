@@ -329,6 +329,13 @@ void StageComponent::changeTrim()
     talk_.setButtonText (talking_ ? u8 ("恢复伴奏") : u8 ("说话模式"));
 }
 
+void StageComponent::excludeSongOverrides (ScenePreset& preset) const
+{
+    // Automation can sit on top of a song-specific send. Unwind in reverse order.
+    automation_.excludeFrom (preset);
+    excludeSongReverb (preset);
+}
+
 // Restore only the two fields the song actually changed. Manual updates to
 // the live rack take precedence, and a temporary send never becomes the default.
 void StageComponent::excludeSongReverb (ScenePreset& preset) const
@@ -395,6 +402,16 @@ void StageComponent::toggleAB()
         auto opts = s->options;
         opts.ab = ! opts.ab;
         applyOptions (opts);
+    }
+}
+
+void StageComponent::seek (double seconds)
+{
+    if (! player_.setPositionSeconds (seconds)) return;
+    if (auto* song = set_.active(); song && song->options.ab && ! player_.options().ab)
+    {
+        song->options.ab = false;
+        refresh();
     }
 }
 
@@ -562,6 +579,7 @@ void StageComponent::choose (int action)
         {
             Setlist next;
             if (! next.load (file)) { self->status (u8 ("无法读取歌单，当前列表已保留"), true); return; }
+            self->releaseAutomation();
             self->releaseReverb();
             self->player_.unload();
             self->talking_ = false;
@@ -681,7 +699,7 @@ void StageComponent::markMenu()
                 o.b = i + 1 < song->markers.size() ? song->markers[i + 1].time : self->player_.getLengthSeconds();
             }
             self->applyOptions (o);
-            self->player_.setPositionSeconds (song->markers[i].time);
+            self->seek (song->markers[i].time);
         });
 }
 
@@ -900,9 +918,7 @@ void StageComponent::mouseUp (const juce::MouseEvent& e)
 {
     if (! wave_.contains (e.getPosition()) || ! set_.active()) return;
     const double pos = player_.getLengthSeconds() * (e.x - wave_.getX()) / (wave_.getWidth() - 1);
-    const auto& o = set_.active()->options;
-    if (o.ab && (pos < o.a || pos >= o.b)) toggleAB();
-    player_.setPositionSeconds (pos);
+    seek (pos);
 }
 
 void StageComponent::paint (juce::Graphics& g)
@@ -952,7 +968,9 @@ void StageComponent::paint (juce::Graphics& g)
         const auto secondary = engine_.getSecondaryStreamOutputDeviceName();
         text (g, row.removeFromLeft (row.getWidth() / 2),
               u8 ("耳机    ") + (primary.isEmpty() ? u8 ("未连接") : primary), 14, kAccentCyan);
-        text (g, row, u8 ("直播第二输出    ") + (secondary.isEmpty() ? u8 ("未启用") : secondary), 14, kAccentEmerald);
+        const bool offline = secondary.isNotEmpty() && ! engine_.secondaryStreamOnline();
+        text (g, row, u8 ("直播第二输出    ") + (offline ? u8 ("已断开") : secondary.isEmpty() ? u8 ("未启用") : secondary),
+              14, offline ? kWarningAmber : kAccentEmerald);
         text (g, area, u8 ("人声  ") + juce::String (meters.micPeakDb, 1) + u8 (" dB     伴奏  ")
               + juce::String (meters.bgmPeakDb, 1) + u8 (" dB     耳机  ") + juce::String (meters.monitorPeakDb, 1)
               + u8 (" dB     直播  ") + juce::String (meters.streamPeakDb, 1) + " dB", 14, kTextPrimary);

@@ -679,6 +679,7 @@ bool SessionState::save (const juce::File& file) const
     obj.setProperty ("loop", loop);
     obj.setProperty ("protect", protect);
     obj.setProperty ("keysEnabled", keysEnabled);
+    obj.setProperty ("stablePlugins", stablePlugins);
     obj.setProperty ("hotkeys", hotkeys);
     juce::Array<juce::var> slots;
     for (const auto& pad : pads)
@@ -712,6 +713,7 @@ bool SessionState::load (const juce::File& file)
     loop = root["loop"];
     protect = root["protect"];
     keysEnabled = root["keysEnabled"];
+    stablePlugins = root["stablePlugins"];
     hotkeys = root["hotkeys"].toString();
     pads = {};
     if (const auto* slots = root["pads"].getArray())

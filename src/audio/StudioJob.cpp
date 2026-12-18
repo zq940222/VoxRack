@@ -197,6 +197,7 @@ Result StudioJob::prepareChain (const ScenePreset& scene, double rate, PluginMan
     next->fx.prepare (rate, block);
     next->mixer = scene.mixer;
     next->match = scene.vocal.match;
+    next->rack.setOffline();
     next->rack.prepare (rate, block);
     if (! next->rack.applySnapshots (scene.plugins, manager, true))
         return fail ("插件缺失或状态无法恢复，请重新扫描或选择其他效果链");
@@ -237,7 +238,7 @@ Result StudioJob::reprocess (StudioTake t, const File& target)
         if (! original.read (before, pos, n)) return fail ("读取干声失败");
         for (int ch = 0; ch < 2; ++ch) after.copyFrom (ch, 0, before, ch, 0, n);
         c.vocal.process (after, nullptr, &c.tune);
-        c.rack.process (after);
+        if (! c.rack.processOffline (after)) return fail ("插件进程异常或超时，已停止重调");
         if (c.rack.getTotalLatencySamples() != pluginDelay) return fail ("插件延迟在渲染中发生变化，请重试");
         c.comparison.process (before, after, nullptr, delay, false, c.match);
         if (! c.mixer.fxMute)

@@ -1,5 +1,6 @@
 #include "hosting/PluginRack.h"
 #include "hosting/PluginManager.h"
+#include "hosting/PluginIsolation.h"
 
 #include <algorithm>
 #include <cmath>
@@ -13,6 +14,12 @@ namespace voxrack {
 namespace {
 
 constexpr double kSwapFadeDurationSeconds = 0.020;
+
+void releasePlugin (juce::AudioPluginInstance& instance) noexcept
+{
+    try { instance.releaseResources(); }
+    catch (...) { juce::Logger::writeToLog ("VoxRack: plug-in threw during releaseResources"); }
+}
 
 bool decodeBase64Strict (const juce::String& base64Text, juce::MemoryBlock& outBlock)
 {
@@ -93,6 +100,204 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (EditorWindow)
 };
 
+struct PluginRack::Pending
+{
+    std::shared_ptr<IsolatedRack> candidate;
+    std::function<bool()> mayPublish;
+    std::function<void (bool)> finished;
+    uint64_t revision, sequence;
+    bool replacingFailed;
+};
+
+void PluginRack::insertAsync (int index, const juce::PluginDescription& desc,
+                              std::function<bool()> mayPublish, std::function<void (bool)> finished)
+{
+    if (! isValidSlotIndex (index)) return;
+    std::unique_ptr<Pending> superseded;
+    {
+        const juce::ScopedLock lock (stateMutex_);
+        const bool replacingFailed = remote_ && remote_->status() == IsolatedRack::Status::failed;
+        auto plan = remote_ ? remote_->capture (true) : RackPlan (static_cast<size_t> (numSlots_));
+        if (replacingFailed)
+            for (auto& s : plan)
+                if (s.snapshot.identifierString.isNotEmpty()) s.snapshot.bypassed = true;
+        plan[static_cast<size_t> (index)] = { desc, { desc.createIdentifierString(), desc.name, false, {} } };
+        auto candidate = std::make_shared<IsolatedRack> (std::move (plan), sampleRate_, maxBlockSize_, buffering_);
+        superseded = std::move (pending_);
+        pending_ = std::make_unique<Pending> (Pending { std::move (candidate), std::move (mayPublish),
+                                                        std::move (finished), planRevision_, ++insertSequence_, replacingFailed });
+        startTimer (20);
+    }
+    // The previous job will no longer be visited by the timer. Complete it
+    // once, outside the lock, with the replacement already registered.
+    if (superseded) superseded->finished (false);
+}
+
+void PluginRack::timerCallback()
+{
+    const auto alive = aliveToken_;
+    std::unique_ptr<Pending> job;
+    const auto current = [this] (const Pending& p)
+    {
+        // A newer request can finish (even fail) during a nested UI loop.
+        // In that case pending_ is empty again but the older job is obsolete.
+        return p.sequence == insertSequence_ && p.revision == planRevision_
+            && (! remote_ || p.replacingFailed || remote_->status() != IsolatedRack::Status::failed);
+    };
+    const auto eligible = [&]
+    {
+        return current (*job) && job->candidate->status() == IsolatedRack::Status::ready;
+    };
+    bool check = false;
+    {
+        const juce::ScopedLock lock (stateMutex_);
+        if (! pending_) return;
+        if (current (*pending_) && pending_->candidate->status() == IsolatedRack::Status::loading) return;
+        stopTimer();
+        job = std::move (pending_);
+        check = eligible();
+    }
+
+    // UI code can change the console graph or remove this rack. Never keep
+    // its mutex locked across that callback or touch a deleted rack.
+    const bool permitted = check && job->mayPublish();
+    if (! alive->load (std::memory_order_acquire)) return;
+    bool success = false;
+    if (permitted)
+    {
+        const juce::ScopedLock lock (stateMutex_);
+        if (eligible())
+        {
+            job->candidate->setBuffering (buffering_);
+            installRemoteLocked (std::move (job->candidate));
+            success = true;
+        }
+    }
+    job->finished (success);
+}
+
+void PluginRack::installRemoteLocked (std::shared_ptr<IsolatedRack> candidate)
+{
+    decltype (slots_) retired;
+    std::swap (retired, slots_);
+    remote_ = std::move (candidate);
+    if (remote_)
+    {
+        const auto plan = remote_->capture (false);
+        for (size_t i = 0; i < plan.size(); ++i)
+        {
+            slots_[i].displayName = plan[i].snapshot.name;
+            slots_[i].identifier = plan[i].snapshot.identifierString;
+            slots_[i].bypassed = plan[i].snapshot.bypassed;
+        }
+    }
+    publishChainLocked();
+    for (auto& s : retired)
+    {
+        s.editorWindow.reset();
+        if (s.instance) releasePlugin (*s.instance);
+    }
+}
+
+bool PluginRack::editRemoteLocked (RackPlan plan)
+{
+    // Rearranging the remaining slots is not consent to retry a crashed rack.
+    // Keep the same dry delay line running until retry or removal of the last slot.
+    if (remote_->status() == IsolatedRack::Status::failed
+        && std::any_of (plan.begin(), plan.end(), [] (const auto& s) { return s.snapshot.identifierString.isNotEmpty(); }))
+    {
+        for (size_t i = 0; i < plan.size(); ++i)
+        {
+            slots_[i].displayName = plan[i].snapshot.name;
+            slots_[i].identifier = plan[i].snapshot.identifierString;
+            slots_[i].bypassed = plan[i].snapshot.bypassed;
+        }
+        remote_->editFailedPlan (std::move (plan));
+        ++planRevision_;
+        return true;
+    }
+    return replaceRemoteLocked (std::move (plan), ReplaceMode::edit);
+}
+
+bool PluginRack::replaceRemoteLocked (RackPlan plan, ReplaceMode mode)
+{
+    std::shared_ptr<IsolatedRack> next;
+    if (std::any_of (plan.begin(), plan.end(), [] (const auto& s) { return s.snapshot.identifierString.isNotEmpty(); }))
+    {
+        next = std::make_shared<IsolatedRack> (std::move (plan), sampleRate_, maxBlockSize_, buffering_);
+        if (mode != ReplaceMode::prepare && ! next->waitUntilReady()) return false;
+        // A synchronous slot edit can also outlive the active process.
+        if (mode == ReplaceMode::edit && remote_->status() == IsolatedRack::Status::failed) return false;
+    }
+    installRemoteLocked (std::move (next));
+    return true;
+}
+
+void PluginRack::setStableBuffering (bool stable)
+{
+    const juce::ScopedLock lock (stateMutex_);
+    const int blocks = stable ? 2 : 1;
+    if (buffering_ == blocks) return;
+    buffering_ = blocks;
+    if (pending_) pending_->candidate->setBuffering (blocks);
+    if (remote_)
+    {
+        remote_->setBuffering (blocks);
+        publishChainLocked (false);
+    }
+}
+
+void PluginRack::setSystemSleeping (bool sleeping)
+{
+    const juce::ScopedLock lock (stateMutex_);
+    if (remote_) remote_->setSystemSleeping (sleeping);
+    if (pending_) pending_->candidate->setSystemSleeping (sleeping);
+}
+
+int PluginRack::workerProcessId() const
+{
+    const juce::ScopedLock lock (stateMutex_);
+    return remote_ ? remote_->processId() : 0;
+}
+
+PluginRack::LateBlocks PluginRack::lateBlocks() const
+{
+    const juce::ScopedLock lock (stateMutex_);
+    return remote_ ? remote_->lateBlocks() : LateBlocks {};
+}
+
+uint64_t PluginRack::missedBlocks() const { return lateBlocks().total(); }
+
+bool PluginRack::takeFault() noexcept
+{
+    // Also called by the worker before publishing each completed packet.
+    // A slow state save or editor must never hold up this hand-off.
+    inFlightReaders_.fetch_add (1, std::memory_order_seq_cst);
+    const auto* chain = activeChain_.load (std::memory_order_seq_cst);
+    const bool remoteFault = chain && chain->remote && chain->remote->takeFault();
+    inFlightReaders_.fetch_sub (1, std::memory_order_release);
+    return fault_.exchange (false) || remoteFault;
+}
+
+bool PluginRack::takeSnapshotError() noexcept
+{
+    const juce::ScopedLock lock (stateMutex_);
+    return snapshotError_.exchange (false) || (remote_ && remote_->takeSnapshotError());
+}
+
+bool PluginRack::processOffline (juce::AudioBuffer<float>& buffer)
+{
+    const juce::ScopedLock lock (stateMutex_);
+    if (remote_)
+    {
+        if (buffering_ != 0 || rendering_.test_and_set()) return false;
+        const juce::ScopeGuard release { [this] { rendering_.clear (std::memory_order_release); } };
+        return remote_->renderOffline (buffer);
+    }
+    process (buffer);
+    return ! takeFault();
+}
+
 PluginRack::PluginRack (int numSlots)
     : numSlots_ (juce::jlimit (1, kMaxSlots, numSlots))
 {
@@ -102,6 +307,8 @@ PluginRack::PluginRack (int numSlots)
 
 PluginRack::~PluginRack()
 {
+    stopTimer();
+    pending_.reset();
     aliveToken_->store (false, std::memory_order_release);
     closeAllEditorWindows();
 
@@ -118,7 +325,7 @@ PluginRack::~PluginRack()
         slot.editorWindow.reset();
         if (slot.instance != nullptr)
         {
-            slot.instance->releaseResources();
+            releasePlugin (*slot.instance);
             slot.instance.reset();
         }
         slot.displayName.clear();
@@ -134,15 +341,18 @@ bool PluginRack::isValidSlotIndex (int slotIndex) const noexcept
 
 void PluginRack::drainAudioThread() const noexcept
 {
-    while (inFlightProcess_.load (std::memory_order_seq_cst) > 0)
+    while (rendering_.test() || inFlightReaders_.load (std::memory_order_seq_cst) > 0)
         std::this_thread::yield();
 }
 
-void PluginRack::publishChainLocked()
+void PluginRack::publishChainLocked (bool planChanged)
 {
     auto nextChain = std::make_unique<ActiveChain>();
     nextChain->numSlots = numSlots_;
-    nextChain->generation = ++generationCounter_;
+    nextChain->remote = remote_;
+    // A buffering change starts an audio fade but leaves the slot plan valid.
+    if (planChanged) ++planRevision_;
+    nextChain->generation = currentChainOwner_ ? currentChainOwner_->generation + 1 : 1;
 
     for (int i = 0; i < numSlots_; ++i)
     {
@@ -173,6 +383,23 @@ void PluginRack::publishChainLocked()
     oldChain.reset();
 }
 
+bool PluginRack::prepareInstance (juce::AudioPluginInstance& instance) const noexcept
+{
+    try
+    {
+        instance.setPlayConfigDetails (2, 2, sampleRate_, maxBlockSize_);
+        instance.prepareToPlay (sampleRate_, maxBlockSize_);
+        return true;
+    }
+    catch (...) { return false; }
+}
+
+void PluginRack::failSlotLocked (int slotIndex)
+{
+    currentChainOwner_->slots[static_cast<size_t> (slotIndex)].latency->failed = true;
+    fault_ = true;
+}
+
 void PluginRack::prepare (double sampleRate, int maxBlockSize)
 {
     const juce::ScopedLock lock (stateMutex_);
@@ -191,31 +418,33 @@ void PluginRack::prepare (double sampleRate, int maxBlockSize)
     for (int i = 0; i < numSlots_; ++i)
     {
         auto& slot = slots_[static_cast<size_t> (i)];
-        if (slot.instance != nullptr)
-        {
-            slot.instance->setPlayConfigDetails (2, 2, sampleRate_, maxBlockSize_);
-            slot.instance->prepareToPlay (sampleRate_, maxBlockSize_);
-        }
+        if (slot.instance && ! slotFailed (i) && ! prepareInstance (*slot.instance))
+            failSlotLocked (i);
     }
 
-    publishChainLocked();
+    if (remote_ && remote_->status() != IsolatedRack::Status::failed)
+        replaceRemoteLocked (remote_->capture (false), ReplaceMode::prepare);
+    else
+    {
+        if (remote_) remote_->resetFailed (maxBlockSize_, buffering_);
+        publishChainLocked();
+    }
     audioSuspended_.store (false, std::memory_order_release);
 }
 
-bool PluginRack::process (juce::AudioBuffer<float>& buffer, juce::AudioBuffer<float>* prefix) noexcept
+bool PluginRack::process (juce::AudioBuffer<float>& buffer, juce::AudioBuffer<float>* prefix,
+                          int latencyBudget, RackSchedule* schedule, WorkerJob* job) noexcept
 {
     const int numChannels = buffer.getNumChannels();
     const int numSamples = buffer.getNumSamples();
     if (numChannels <= 0 || numSamples <= 0)
         return false;
 
-    inFlightProcess_.fetch_add (1, std::memory_order_seq_cst);
-
-    if (audioSuspended_.load (std::memory_order_seq_cst))
-    {
-        inFlightProcess_.fetch_sub (1, std::memory_order_release);
-        return false;
-    }
+    // The timeline, scratch buffers and IPC ring have exactly one producer.
+    // Keep the SC handshake with drainAudioThread separate from read-only users.
+    if (rendering_.test_and_set()) return false;
+    const juce::ScopeGuard release { [this] { rendering_.clear (std::memory_order_release); } };
+    if (audioSuspended_.load (std::memory_order_seq_cst)) return false;
 
     if (prefix && (prefix->getNumChannels() < numChannels || prefix->getNumSamples() < numSamples))
         prefix = nullptr;
@@ -244,16 +473,35 @@ bool PluginRack::process (juce::AudioBuffer<float>& buffer, juce::AudioBuffer<fl
             hasProcessedOnce_ = true;
         }
 
-        for (int i = 0; i < chain->numSlots; ++i)
+        if (chain->remote)
+        {
+            if (prefix)
+            {
+                for (int ch = 0; ch < numChannels; ++ch)
+                    prefix->copyFrom (ch, 0, buffer, ch, 0, numSamples);
+                tapped = true;
+            }
+            chain->remote->render (buffer, latencyBudget, schedule, *this);
+        }
+
+        for (int i = 0; ! chain->remote && i < chain->numSlots; ++i)
         {
             const auto& slot = chain->slots[static_cast<size_t> (i)];
-            if (slot.instance != nullptr && ! slot.bypassed && ! slot.latency->failed.load (std::memory_order_relaxed))
+            if (slot.instance != nullptr && ! slot.bypassed && ! slot.latency->failed.load (std::memory_order_acquire))
             {
-                if (prefix && ! tapped && slot.latency->samples.load (std::memory_order_relaxed) > 0)
+                // Finish a single late render to preserve the delay line.
+                // Once the next packet has also expired a gap is inevitable.
+                // Never interrupt a plug-in or publish a partial chain.
+                if (job && job->sequence + 1 < job->discardThrough.load (std::memory_order_relaxed))
+                {
+                    job->truncated = true;
+                    return false;
+                }
+                const bool tapHere = prefix && ! tapped && slot.latency->samples.load (std::memory_order_relaxed) > 0;
+                if (tapHere)
                 {
                     for (int ch = 0; ch < numChannels; ++ch)
                         prefix->copyFrom (ch, 0, buffer, ch, 0, numSamples);
-                    tapped = true;
                 }
                 emptyMidiBuffer_.clear();
                 slot.latency->inputDb.store (juce::Decibels::gainToDecibels (buffer.getMagnitude (0, numSamples)), std::memory_order_relaxed);
@@ -280,6 +528,7 @@ bool PluginRack::process (juce::AudioBuffer<float>& buffer, juce::AudioBuffer<fl
                     else buffer.clear();
                     continue;
                 }
+                if (tapHere) tapped = true;
                 const auto ticks = juce::Time::getHighResolutionTicks() - start;
                 slot.latency->outputDb.store (juce::Decibels::gainToDecibels (buffer.getMagnitude (0, numSamples)), std::memory_order_relaxed);
                 const auto fraction = juce::Time::highResolutionTicksToSeconds (ticks) * sampleRate_ / numSamples;
@@ -336,35 +585,36 @@ bool PluginRack::process (juce::AudioBuffer<float>& buffer, juce::AudioBuffer<fl
             lastOutputSamples_[static_cast<size_t> (ch)] = buffer.getReadPointer (ch)[numSamples - 1];
     }
 
-    inFlightProcess_.fetch_sub (1, std::memory_order_release);
     return tapped;
 }
 
-void PluginRack::setSlotInstance (int slotIndex,
+bool PluginRack::setSlotInstance (int slotIndex,
                                   std::unique_ptr<juce::AudioPluginInstance> instance,
                                   const juce::String& displayName,
                                   const juce::String& identifier)
 {
     if (! isValidSlotIndex (slotIndex))
-        return;
+        return false;
 
     std::unique_ptr<EditorWindow> oldEditorWindow;
     std::unique_ptr<juce::AudioPluginInstance> oldInstance;
 
     {
         const juce::ScopedLock lock (stateMutex_);
+        if (remote_) return false;
         auto& slot = slots_[static_cast<size_t> (slotIndex)];
+
+        // A rejected replacement must leave the current processor and editor intact.
+        if (instance && prepared_ && ! prepareInstance (*instance))
+        {
+            releasePlugin (*instance);
+            return false;
+        }
 
         // Detach any open editor window; destroy it outside stateMutex_ before oldInstance
         slot.editorClosePending = false;
         ++slot.editorCloseGeneration;
         oldEditorWindow = std::move (slot.editorWindow);
-
-        if (instance != nullptr && prepared_)
-        {
-            instance->setPlayConfigDetails (2, 2, sampleRate_, maxBlockSize_);
-            instance->prepareToPlay (sampleRate_, maxBlockSize_);
-        }
 
         oldInstance = std::move (slot.instance);
         slot.instance = std::move (instance);
@@ -377,7 +627,8 @@ void PluginRack::setSlotInstance (int slotIndex,
 
     oldEditorWindow.reset();
     if (oldInstance != nullptr)
-        oldInstance->releaseResources();
+        releasePlugin (*oldInstance);
+    return true;
 }
 
 void PluginRack::clearSlot (int slotIndex)
@@ -390,6 +641,13 @@ void PluginRack::clearSlot (int slotIndex)
 
     {
         const juce::ScopedLock lock (stateMutex_);
+        if (remote_)
+        {
+            auto plan = remote_->capture (true);
+            plan[static_cast<size_t> (slotIndex)] = {};
+            if (! editRemoteLocked (std::move (plan))) fault_ = true;
+            return;
+        }
         auto& slot = slots_[static_cast<size_t> (slotIndex)];
 
         slot.editorClosePending = false;
@@ -405,7 +663,7 @@ void PluginRack::clearSlot (int slotIndex)
 
     oldEditorWindow.reset();
     if (oldInstance != nullptr)
-        oldInstance->releaseResources();
+        releasePlugin (*oldInstance);
 }
 
 void PluginRack::setSlotBypassed (int slotIndex, bool bypassed)
@@ -415,9 +673,33 @@ void PluginRack::setSlotBypassed (int slotIndex, bool bypassed)
 
     const juce::ScopedLock lock (stateMutex_);
     auto& slot = slots_[static_cast<size_t> (slotIndex)];
-    if (! bypassed && currentChainOwner_)
-        if (auto& tracker = currentChainOwner_->slots[static_cast<size_t> (slotIndex)].latency)
-            tracker->failed.store (false);
+    if (remote_)
+    {
+        if (slot.identifier.isEmpty()) return;
+        if (! bypassed && slotFailed (slotIndex))
+        {
+            auto plan = remote_->capture (false);
+            plan[static_cast<size_t> (slotIndex)].snapshot.bypassed = false;
+            if (! replaceRemoteLocked (std::move (plan))) fault_ = true;
+            return;
+        }
+        if (slot.bypassed == bypassed) return;
+        slot.bypassed = bypassed;
+        remote_->bypass (slotIndex, bypassed);
+        ++planRevision_;
+        return;
+    }
+    if (! bypassed && slotFailed (slotIndex))
+    {
+        // A failed instance may have missed one or more device format changes.
+        // It remains invisible to process() until it accepts the current format.
+        if (! prepareInstance (*slot.instance))
+        {
+            fault_ = true;
+            return;
+        }
+        currentChainOwner_->slots[static_cast<size_t> (slotIndex)].latency->failed.store (false);
+    }
     if (slot.bypassed == bypassed)
         return;
 
@@ -434,6 +716,12 @@ bool PluginRack::moveSlot (int fromIndex, int toIndex)
         return true;
 
     const juce::ScopedLock lock (stateMutex_);
+    if (remote_)
+    {
+        auto plan = remote_->capture (true);
+        std::swap (plan[static_cast<size_t> (fromIndex)], plan[static_cast<size_t> (toIndex)]);
+        return editRemoteLocked (std::move (plan));
+    }
     std::swap (slots_[static_cast<size_t> (fromIndex)], slots_[static_cast<size_t> (toIndex)]);
     publishChainLocked();
     return true;
@@ -443,6 +731,7 @@ PluginRack::Performance PluginRack::performance (int slotIndex) const
 {
     const juce::ScopedLock lock (stateMutex_);
     if (! isValidSlotIndex (slotIndex) || ! currentChainOwner_) return {};
+    if (remote_) return remote_->performance (slotIndex);
     const auto& slot = currentChainOwner_->slots[static_cast<size_t> (slotIndex)];
     if (slot.bypassed || ! slot.latency || slot.latency->failed) return {};
     return { slot.latency->load.load(), std::max (0, slot.latency->samples.load()),
@@ -451,13 +740,16 @@ PluginRack::Performance PluginRack::performance (int slotIndex) const
 
 int PluginRack::getTotalLatencySamples() const noexcept
 {
-    inFlightProcess_.fetch_add (1, std::memory_order_seq_cst);
+    inFlightReaders_.fetch_add (1, std::memory_order_seq_cst);
     int64_t total = 0;
     if (const auto* chain = activeChain_.load (std::memory_order_seq_cst))
+    {
+        if (chain->remote) total = chain->remote->latency();
         for (const auto& slot : chain->slots)
             if (slot.latency && ! slot.bypassed && ! slot.latency->failed)
                 total += std::max (0, slot.latency->samples.load (std::memory_order_acquire));
-    inFlightProcess_.fetch_sub (1, std::memory_order_release);
+    }
+    inFlightReaders_.fetch_sub (1, std::memory_order_release);
     return static_cast<int> (std::min<int64_t> (total, std::numeric_limits<int>::max()));
 }
 
@@ -467,6 +759,16 @@ std::vector<PluginSlotSnapshot> PluginRack::captureSnapshots() const
 
     std::vector<PluginSlotSnapshot> result;
     result.reserve (static_cast<size_t> (numSlots_));
+    if (remote_)
+    {
+        for (auto& s : remote_->capture (true))
+        {
+            if (remote_->status() == IsolatedRack::Status::failed && s.snapshot.identifierString.isNotEmpty())
+                s.snapshot.bypassed = true;
+            result.push_back (std::move (s.snapshot));
+        }
+        return result;
+    }
 
     for (int i = 0; i < numSlots_; ++i)
     {
@@ -480,7 +782,14 @@ std::vector<PluginSlotSnapshot> PluginRack::captureSnapshots() const
         if (slot.instance != nullptr && ! failed)
         {
             juce::MemoryBlock stateBlock;
-            slot.instance->getStateInformation (stateBlock);
+            try { slot.instance->getStateInformation (stateBlock); }
+            catch (...)
+            {
+                // Preserve the live sound, but never restore a partially serialized state.
+                stateBlock.reset();
+                snap.bypassed = true;
+                snapshotError_ = true;
+            }
             if (stateBlock.getSize() > 0)
                 snap.stateBase64 = juce::Base64::toBase64 (stateBlock.getData(), stateBlock.getSize());
         }
@@ -501,6 +810,14 @@ bool PluginRack::restoreSlotState (int slotIndex, const juce::String& stateBase6
         return false;
 
     const juce::ScopedLock lock (stateMutex_);
+    if (remote_)
+    {
+        auto plan = remote_->capture (true);
+        auto& target = plan[static_cast<size_t> (slotIndex)].snapshot;
+        if (target.identifierString.isEmpty() || remote_->status() == IsolatedRack::Status::failed) return false;
+        target.stateBase64 = stateBase64;
+        return replaceRemoteLocked (std::move (plan), ReplaceMode::edit);
+    }
     auto& slot = slots_[static_cast<size_t> (slotIndex)];
     if (slot.instance == nullptr)
         return false;
@@ -512,7 +829,11 @@ bool PluginRack::restoreSlotState (int slotIndex, const juce::String& stateBase6
     {
         slot.instance->setStateInformation (decoded.getData(), static_cast<int> (decoded.getSize()));
     }
-    catch (...) { ok = false; }
+    catch (...)
+    {
+        failSlotLocked (slotIndex);
+        ok = false;
+    }
     audioSuspended_.store (false, std::memory_order_release);
     return ok;
 }
@@ -525,6 +846,28 @@ bool PluginRack::applySnapshots (const std::vector<PluginSlotSnapshot>& snapshot
     const juce::ScopedLock lock (stateMutex_);
     if (requireAll && snapshots.size() > static_cast<size_t> (numSlots_)) return false;
     const int count = std::min (numSlots_, static_cast<int> (snapshots.size()));
+    RackPlan plan (static_cast<size_t> (numSlots_));
+    bool isolated = false, local = false;
+    for (int i = 0; pluginManager && i < count; ++i)
+    {
+        auto& item = plan[static_cast<size_t> (i)];
+        const auto& snap = snapshots[static_cast<size_t> (i)];
+        if (snap.identifierString.isEmpty()) continue;
+        auto desc = pluginManager->getKnownPlugins().getTypeForIdentifierString (snap.identifierString);
+        if (! desc)
+        {
+            if (requireAll) return false;
+            continue;
+        }
+        item = { *desc, snap };
+        if (item.snapshot.name.isEmpty()) item.snapshot.name = desc->name;
+        if (desc->pluginFormatName == "AudioUnit" || desc->pluginFormatName == "VST3")
+            isolated = true;
+        else
+            local = true; // In-memory formats supplied by tests.
+    }
+    if (isolated) return ! local && replaceRemoteLocked (std::move (plan));
+
     bool complete = true;
     for (int i = 0; i < count; ++i)
     {
@@ -537,22 +880,22 @@ bool PluginRack::applySnapshots (const std::vector<PluginSlotSnapshot>& snapshot
             if (! pluginManager) return false;
             juce::MemoryBlock data;
             if (snap.stateBase64.isNotEmpty() && ! decodeBase64Strict (snap.stateBase64, data)) return false;
-            const auto desc = pluginManager->getKnownPlugins().getTypeForIdentifierString (snap.identifierString);
-            if (! desc) return false;
+            if (plan[idx].snapshot.identifierString.isEmpty()) return false;
+            const auto& desc = plan[idx].description;
             juce::String error;
             try
             {
-                auto instance = pluginManager->getFormatManager().createPluginInstance (*desc, sampleRate_, maxBlockSize_, error);
+                auto instance = pluginManager->getFormatManager().createPluginInstance (desc, sampleRate_, maxBlockSize_, error);
                 if (! instance) return false;
-                if (prepared_)
+                if (prepared_ && ! prepareInstance (*instance))
                 {
-                    instance->setPlayConfigDetails (2, 2, sampleRate_, maxBlockSize_);
-                    instance->prepareToPlay (sampleRate_, maxBlockSize_);
+                    releasePlugin (*instance);
+                    return false;
                 }
                 if (data.getSize() > 0)
                     instance->setStateInformation (data.getData(), static_cast<int> (data.getSize()));
                 slot.instance = std::move (instance);
-                slot.displayName = snap.name.isNotEmpty() ? snap.name : desc->name;
+                slot.displayName = plan[idx].snapshot.name;
                 slot.identifier = snap.identifierString;
                 slot.bypassed = snap.bypassed;
                 return true;
@@ -571,11 +914,12 @@ bool PluginRack::applySnapshots (const std::vector<PluginSlotSnapshot>& snapshot
         closeAllEditorWindows();
         for (size_t i = 0; i < replacements.size(); ++i)
             replacements[i].editorCloseGeneration = slots_[i].editorCloseGeneration + 1;
+        remote_.reset();
         std::swap (slots_, replacements);
         publishChainLocked();
     }
     for (auto& slot : replacements)
-        if (slot.instance) slot.instance->releaseResources();
+        if (slot.instance) releasePlugin (*slot.instance);
     return complete;
 }
 
@@ -585,6 +929,7 @@ void PluginRack::openEditorWindow (int slotIndex)
         return;
 
     const juce::ScopedLock lock (stateMutex_);
+    if (remote_) return remote_->editor (slotIndex);
     auto& slot = slots_[static_cast<size_t> (slotIndex)];
     if (slot.instance == nullptr)
         return;
@@ -663,6 +1008,7 @@ void PluginRack::closeAllEditorWindows()
     std::vector<std::unique_ptr<EditorWindow>> windowsToDestroy;
     {
         const juce::ScopedLock lock (stateMutex_);
+        if (remote_) remote_->editor (-1);
         for (int i = 0; i < numSlots_; ++i)
         {
             auto& slot = slots_[static_cast<size_t> (i)];
@@ -686,6 +1032,7 @@ bool PluginRack::isSlotOccupied (int slotIndex) const
         return false;
 
     const juce::ScopedLock lock (stateMutex_);
+    if (remote_) return slots_[static_cast<size_t> (slotIndex)].identifier.isNotEmpty();
     return slots_[static_cast<size_t> (slotIndex)].instance != nullptr;
 }
 
@@ -702,6 +1049,7 @@ bool PluginRack::slotFailed (int slotIndex) const
 {
     const juce::ScopedLock lock (stateMutex_);
     if (! currentChainOwner_ || ! isValidSlotIndex (slotIndex)) return false;
+    if (remote_) return isSlotOccupied (slotIndex) && remote_->status() == IsolatedRack::Status::failed;
     const auto& tracker = currentChainOwner_->slots[static_cast<size_t> (slotIndex)].latency;
     return tracker && tracker->failed.load();
 }

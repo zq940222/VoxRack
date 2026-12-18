@@ -133,7 +133,7 @@ bool Setlist::load (const juce::File& file)
         s.options.speed = std::clamp (static_cast<double> (obj.getProperty ("speed", 1)), 0.5, 1.5);
         s.options.a = std::max (0.0, static_cast<double> (obj["a"]));
         s.options.b = std::max (0.0, static_cast<double> (obj["b"]));
-        s.options.ab = static_cast<bool> (obj["ab"]) && s.options.b - s.options.a >= 0.05;
+        s.options.ab = static_cast<bool> (obj["ab"]) && s.options.validLoop();
         s.gainDb = std::clamp (static_cast<double> (obj["gainDb"]), -60.0, 12.0);
         s.reverbDb = std::clamp (static_cast<double> (obj["reverbDb"]), -60.0, 0.0);
         s.overrideReverb = obj["overrideReverb"];

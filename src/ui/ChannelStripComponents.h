@@ -129,6 +129,7 @@ public:
     explicit BgmChannelStrip (VoxRackEngine& engine);
     ~BgmChannelStrip() override = default;
     std::function<void (const juce::File&)> onImport;
+    std::function<void (double)> onSeek;
 
     std::function<void (const juce::String& message, bool isError)> onStatusMessage;
 

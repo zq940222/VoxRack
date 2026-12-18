@@ -173,7 +173,7 @@ LiveDesk::LiveDesk (VoxRackEngine& e, StageComponent& stage, juce::File storage)
             refreshList();
         }
     };
-    seek_.onClick = [this] { player_.setPositionSeconds (time_.getValue()); };
+    seek_.onClick = [this] { stage_.seek (time_.getValue()); };
     tab (0);
 }
 

@@ -137,6 +137,7 @@ MainComponent::MainComponent()
     stage_.onWaveform = [this] (const auto& peaks) { bgmStrip_.setWaveform (peaks); };
     stage_.onSync = [this] { syncAllUiFromEngine(); };
     bgmStrip_.onImport = [this] (const juce::File& file) { stage_.importTrack (file); };
+    bgmStrip_.onSeek = [this] (double seconds) { stage_.seek (seconds); };
     cuePanel_.onProgramChanged = [this] { syncAllUiFromEngine(); };
     padPanel_.onStatus = [this] (const juce::String& message, bool error)
     {
@@ -271,6 +272,7 @@ void MainComponent::initializeAudioAndState()
 
     SessionState session;
     const bool restoring = release_.begin (session);
+    engine_.setStablePluginBuffering (session.stablePlugins);
     pluginManager_.loadState (storageDir_);
     const auto scenesLoaded = sceneManager_.loadUserPresets (storageDir_.getChildFile ("scenes.json"));
     factoryPresets_ = SceneManager::createFactoryPresets();
@@ -398,7 +400,7 @@ SessionState MainComponent::captureSession (bool plugins)
     const juce::ScopedLock lock (controlServer_.getControlMutex());
     SessionState session;
     session.snapshot = SceneManager::capture (engine_, plugins);
-    stage_.excludeSongReverb (session.snapshot);
+    stage_.excludeSongOverrides (session.snapshot);
     session.activeId = controlServer_.getActiveSceneId();
     auto& dm = engine_.getPrimaryDeviceManager();
     if (auto xml = dm.createStateXml())
@@ -426,6 +428,7 @@ SessionState MainComponent::captureSession (bool plugins)
     session.protect = sceneManager_.liveProtection();
     session.hotkeys = hotkeys_.bindings();
     session.keysEnabled = hotkeys_.enabled();
+    session.stablePlugins = engine_.stablePluginBuffering();
     if (session.deviceXml.isEmpty()) session.deviceXml = preferredDevice_;
     return session;
 }
@@ -435,6 +438,7 @@ void MainComponent::monitorSession()
     auto* device = engine_.getPrimaryDeviceManager().getCurrentAudioDevice();
     const bool online = device && device->isPlaying();
     const bool recording = engine_.getRecorder().isRecording();
+    const bool disarmed = engine_.takeMonitorDisarmed();
     if (audioOnline_ && ! online)
     {
         auto mixer = engine_.getMixerParams();
@@ -444,6 +448,12 @@ void MainComponent::monitorSession()
         guide_.status (u8 ("主设备已断开。请接回声卡，在音频设备页重连。"));
         topBar_.setStatusMessage (u8 ("设备已断开，打开使用引导重连"),true);
         syncAllUiFromEngine();
+    }
+    else if (disarmed)
+    {
+        syncAllUiFromEngine();
+        if (online && ! engine_.getMixerParams().softwareMonitorEnabled)
+            topBar_.setStatusMessage (u8 ("音频设备已重启，请确认输出后重新开启耳返"));
     }
     if (wasRecording_ && ! recording)
     {
@@ -1430,10 +1440,13 @@ void MainComponent::timerCallback()
     guide_.tick();
     if (! wasBusy && guide_.overloaded())
         topBar_.setStatusMessage (u8 ("音频负载过高或掉块，请检查性能与恢复"), true);
+    console_.checkPluginFaults();
+    if (engine_.getPluginRack().takeSnapshotError())
+        topBar_.setStatusMessage (u8 ("人声插件状态读取失败，请检查快照"), true);
     if (engine_.getPluginRack().takeFault())
     {
-        topBar_.setStatusMessage (u8 ("人声插件异常，已自动旁通，请检查机架"),true);
-        guide_.status (u8 ("人声插件异常，已自动旁通，请检查机架"));
+        topBar_.setStatusMessage (u8 ("人声插件进程异常，已旁通第三方机架，可取消旁通重试"),true);
+        guide_.status (u8 ("人声插件进程异常，已旁通第三方机架，可取消旁通重试"));
         syncAllUiFromEngine();
     }
     live_.tick (activePresetId_);

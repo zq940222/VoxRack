@@ -82,12 +82,57 @@ public:
     void runTest() override
     {
         testQueueOverflow();
+        testLiveHeaders();
         testCreatesDirectoryAndSelected24BitWavStems();
         testDryDelayLatencyAlignmentExactPeakIndex();
         testStopRecordingIsIdempotentWithValidHeaders();
     }
 
 private:
+    void testLiveHeaders()
+    {
+        beginTest ("WAV headers advance together before stop and writing resumes across FIFO wraps");
+        const auto dir = makeTempRoot ("live_headers");
+        voxrack::MultiStemRecorder recorder;
+        constexpr int frames = 98304;
+        recorder.prepare (kSampleRate, kBlockSize);
+        expect (recorder.startRecording (dir, { true, true, true }, 0));
+        const auto take = recorder.getLastRecordingDirectory();
+        juce::AudioBuffer<float> audio (2, frames);
+        audio.clear();
+        for (int batch = 1; batch <= 3; ++batch)
+        {
+            audio.setSample (0, 0, 0.125f * static_cast<float> (batch));
+            recorder.pushAudioBlock (audio, audio, audio);
+            const auto ready = [&]
+            {
+                juce::WavAudioFormat wav;
+                for (const auto* name : { "voxrack_dry.wav", "voxrack_wet.wav", "voxrack_mix.wav" })
+                {
+                    std::unique_ptr<juce::AudioFormatReader> reader (
+                        wav.createReaderFor (take.getChildFile (name).createInputStream().release(), true));
+                    if (! reader || reader->lengthInSamples != batch * frames) return false;
+                }
+                return true;
+            };
+            const auto deadline = juce::Time::getMillisecondCounterHiRes() + 2000;
+            while (! ready() && juce::Time::getMillisecondCounterHiRes() < deadline) juce::Thread::sleep (5);
+            expect (ready(), "An interrupted recording must have a readable prefix");
+            if (! ready()) break;
+        }
+        recorder.stopRecording();
+        expect (! recorder.hasWriteError() && recorder.getDroppedSamples() == 0);
+        for (const auto* name : { "voxrack_dry.wav", "voxrack_wet.wav", "voxrack_mix.wav" })
+        {
+            auto info = readWavFile (take.getChildFile (name));
+            expectEquals (static_cast<int> (info.lengthInSamples), 3 * frames);
+            if (info.lengthInSamples == 3 * frames)
+                for (int i = 0; i < 3; ++i)
+                    expectWithinAbsoluteError (info.audio.getSample (0, i * frames), .125f * static_cast<float> (i + 1), 1.e-5f);
+        }
+        dir.deleteRecursively();
+    }
+
     void testQueueOverflow()
     {
         beginTest ("An oversized block is rejected for all stems and excluded from elapsed time");

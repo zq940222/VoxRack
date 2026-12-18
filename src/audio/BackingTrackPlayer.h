@@ -13,6 +13,11 @@ struct PlaybackOptions
     int semitones = 0;
     double speed = 1, a = 0, b = 0;
     bool ab = false;
+    // Subtracting two timeline positions can round an exact 50 ms interval down.
+    bool validLoop() const noexcept
+    {
+        return std::isfinite (a) && std::isfinite (b) && a >= 0 && b - a >= 0.05 - 1.0e-9;
+    }
     bool operator== (const PlaybackOptions& o) const
     {
         return semitones == o.semitones && ab == o.ab && juce::approximatelyEqual (speed, o.speed)
@@ -44,7 +49,7 @@ public:
         trim_ = juce::Decibels::decibelsToGain (static_cast<float> (std::clamp (db, -60.0, 12.0)), -60.0f);
     }
     bool takeFinished() noexcept { return finished_.exchange (false); }
-    void setPositionSeconds (double);
+    bool setPositionSeconds (double);
     double getPositionSeconds() const;
     double getLengthSeconds() const;
     bool isPlaying() const noexcept { return playing_.load(); }

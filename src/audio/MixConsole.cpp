@@ -2,6 +2,7 @@
 #include "dsp/VocalChannelDsp.h"
 #include "dsp/MasterLimiter.h"
 #include "hosting/PluginManager.h"
+#include "hosting/RackSchedule.h"
 #include <thread>
 
 namespace voxrack {
@@ -71,6 +72,7 @@ struct Track
 struct Graph
 {
     P plan;
+    uint64_t rackSet = 0;
     std::shared_ptr<Track> tracks[P::count];
 };
 struct Bus
@@ -108,7 +110,12 @@ struct MixConsole::State
     Links links;
     mutable juce::CriticalSection control;
     double rate = 48000;
+    RackSchedule schedule;
+    int64_t periodTicks = 0;
     int block = 512;
+    bool stablePlugins = false;
+    std::atomic<uint64_t> bufferingEpoch {};
+    uint64_t appliedEpoch = 0; // audio thread only
     std::unique_ptr<Graph> owner;
     std::atomic<Graph*> current {};
     std::atomic<int> readers {};
@@ -118,6 +125,14 @@ struct MixConsole::State
     MasterLimiter recorderLimiter;
     void publish (std::unique_ptr<Graph> next)
     {
+        // A gain or routing edit republishes the same tracks. Keep their
+        // scheduling history, but invalidate it when the rack set changes.
+        if (owner)
+        {
+            next->rackSet = owner->rackSet;
+            if (! std::equal (std::begin (owner->tracks), std::end (owner->tracks), std::begin (next->tracks)))
+                ++next->rackSet;
+        }
         current.store (next.get());
         while (readers.load() != 0) std::this_thread::yield();
         owner = std::move (next);
@@ -126,6 +141,7 @@ struct MixConsole::State
     {
         auto t = std::make_shared<Track>();
         t->configure (c);
+        t->rack.setStableBuffering (stablePlugins);
         t->prepare (rate, block, c);
         return t;
     }
@@ -167,12 +183,38 @@ void MixConsole::setPlan (MixPlan p)
     s.publish (std::move (next));
 }
 
+void MixConsole::setStablePluginBuffering (bool enabled)
+{
+    auto& s = *state_;
+    const juce::ScopedLock lock (s.control);
+    if (s.stablePlugins == enabled) return;
+    // Odd during a multi-rack switch. A round trip between callbacks still
+    // invalidates the old schedule even when the final mode is unchanged.
+    ++s.bufferingEpoch;
+    s.stablePlugins = enabled;
+    for (auto& t : s.owner->tracks)
+        if (t) t->rack.setStableBuffering (enabled);
+    ++s.bufferingEpoch;
+}
+
+void MixConsole::setSystemSleeping (bool sleeping)
+{
+    const juce::ScopedLock lock (state_->control);
+    for (auto& t : state_->owner->tracks)
+        if (t) t->rack.setSystemSleeping (sleeping);
+}
+
 void MixConsole::prepare (double rate, int block)
 {
     auto& s = *state_;
     const juce::ScopedLock lock (s.control);
     s.rate = rate;
     s.block = block;
+   #if JUCE_MAC
+    s.schedule = {};
+    s.periodTicks = rate >= 32000 && block == 128
+        ? static_cast<int64_t> (static_cast<double> (juce::Time::getHighResolutionTicksPerSecond()) * block / rate) : 0;
+   #endif
     for (int i = 0; i < P::count; ++i)
         if (auto& t = s.owner->tracks[i]) t->prepare (rate, block, s.owner->plan.channels[i]);
     for (auto* b : { &s.scratch, &s.desktop, &s.guest }) b->setSize (2, block);
@@ -222,6 +264,17 @@ int MixConsole::process (const float* const* inputs, int numInputs, Buffer& cueV
             if (c.routes & (P::program | P::recording | P::call)) latency = std::max (latency, delays[i]);
         }
     }
+    const auto epoch = s.bufferingEpoch.load();
+    if (epoch != s.appliedEpoch)
+    {
+        s.schedule = {};
+        s.appliedEpoch = epoch;
+    }
+    auto* schedule = n == s.block && s.periodTicks > 0 && (epoch & 1u) == 0 ? &s.schedule : nullptr;
+    if (schedule)
+        schedule->begin (juce::Time::getHighResolutionTicks(), s.periodTicks, juce::Time::getHighResolutionTicksPerSecond(), graph.rackSet);
+    else if (s.periodTicks > 0)
+        s.schedule = {}; // Partial blocks break the run of full callbacks.
     for (int i = 0; i < P::count; ++i)
     {
         if (! graph.tracks[i]) continue;
@@ -256,7 +309,7 @@ int MixConsole::process (const float* const* inputs, int numInputs, Buffer& cueV
         if (i != 0)
         {
             t.dsp.process (*main);
-            t.rack.process (*main);
+            t.rack.process (*main, nullptr, maxDelay, schedule);
         }
         const bool audible = ! c.mute && (c.source == P::audition || ((! solo || c.solo) && (! voiceSolo || ! i)));
         t.gain.setTargetValue (audible ? linear (c.gain) : 0);

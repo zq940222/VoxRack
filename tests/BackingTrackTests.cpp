@@ -3,6 +3,7 @@
 #include <juce_core/juce_core.h>
 
 #include "audio/BackingTrackPlayer.h"
+#include "state/ReleaseSupport.h"
 #include "ui/StageComponent.h"
 #include "ui/ChannelStripComponents.h"
 
@@ -106,6 +107,7 @@ private:
         expect (! seek->isEnabled());
         StageComponent stage (engine);
         stage.onSync = [&] { strip.syncFromEngine(); };
+        strip.onSeek = [&] (double seconds) { stage.seek (seconds); };
         stage.onWaveform = [&] (const auto& bins) { strip.setWaveform (bins); };
         stage.importTrack (track.getFile());
         expect (seek->isEnabled() && seek->getHeight() >= 30);
@@ -115,6 +117,25 @@ private:
         player.setPositionSeconds (1.5);
         strip.updateRealtime (-18, 0);
         expectWithinAbsoluteError (seek->getValue(), 0.75, 0.001);
+
+        beginTest ("Rack seeks outside A-B leave the loop and keep the song's markers");
+        auto& options = stage.songs().active()->options;
+        options = { 0, 1, 0.5, 1.0, true };
+        expect (player.configure (options));
+        player.play();
+        seek->setValue (0.375, juce::sendNotificationSync);
+        expectWithinAbsoluteError (player.getPositionSeconds(), 0.75, 0.001);
+        expect (player.options().ab);
+        player.stop();
+        expect (player.options().ab);
+        expectWithinAbsoluteError (player.getPositionSeconds(), 0.5, 0.001);
+        player.play();
+        seek->setValue (0.8, juce::sendNotificationSync);
+        stage.tick();
+        expectWithinAbsoluteError (player.getPositionSeconds(), 1.6, 0.001);
+        expect (player.isPlaying() && ! player.options().ab && ! options.ab);
+        expectWithinAbsoluteError (options.a, 0.5, 0.001);
+        expectWithinAbsoluteError (options.b, 1.0, 0.001);
         player.unload();
         strip.syncFromEngine();
         expect (! seek->isEnabled());
@@ -123,7 +144,7 @@ private:
     void testSetlistPlayback()
     {
         using namespace voxrack;
-        beginTest ("Auto-next restores the previous reverb, follows source time and stops at missing media");
+        beginTest ("Restoring a paused song applies its reverb without overwriting the session mix");
         juce::TemporaryFile one (".wav"), two (".wav"), config (".json"), missing (".wav");
         expect (writeTestWavFile (one.getFile(), 44100, 1, 0.5, 220, 0.2f));
         expect (writeTestWavFile (two.getFile(), 48000, 2, 0.5, 440, 0.2f));
@@ -157,13 +178,44 @@ private:
         expectWithinAbsoluteError (engine.getMixerParams().reverbSendDb, -10.0f, 0.01f);
         expect (engine.getReverbParams().enabled);
         auto snapshot = SceneManager::capture (engine);
-        stage.excludeSongReverb (snapshot);
+        stage.excludeSongOverrides (snapshot);
         expectWithinAbsoluteError (snapshot.mixer.reverbSendDb, -21.0f, 0.01f);
         expect (! snapshot.reverb.enabled);
 
+        beginTest ("Session checkpoints exclude automation before removing song reverb, without changing playback");
+        auto& lane = stage.songs().active()->automation;
+        lane.enabled = true;
+        expect (lane.put ({ 0, LiveAction::reverb, -3, false, {} }));
+        expect (lane.put ({ 0, LiveAction::backing, -15, false, {} }));
+        expect (lane.put ({ 0, LiveAction::tune, 90, false, {} }));
+        expect (lane.put ({ 0, LiveAction::pads, -18, false, {} }));
+        const auto beforeTune = engine.getVocalChainParams().tune.amount;
         player.play();
+        stage.tick();
+        expect (Control::set (engine, LiveAction::pads, -5));
+        const auto dir = makeTempDir ("checkpoint");
+        ReleaseSession session (dir);
+        SessionState state, recovered;
+        expect (! session.begin (state));
+        state.snapshot = SceneManager::capture (engine, false);
+        stage.excludeSongOverrides (state.snapshot);
+        expect (session.checkpoint (state));
+        ReleaseSession restart (dir);
+        expect (restart.begin (recovered) && restart.recovery);
+        dir.deleteRecursively();
+        expectWithinAbsoluteError (recovered.snapshot.mixer.bgmFaderDb, m.bgmFaderDb, 0.01f);
+        expectWithinAbsoluteError (recovered.snapshot.mixer.reverbSendDb, -21.0f, 0.01f);
+        expect (! recovered.snapshot.reverb.enabled);
+        expectWithinAbsoluteError (recovered.snapshot.vocal.tune.amount, beforeTune, 0.01f);
+        expectWithinAbsoluteError (recovered.snapshot.mixer.padFaderDb, -5.0f, 0.01f);
+        expectWithinAbsoluteError (engine.getMixerParams().reverbSendDb, -3.0f, 0.01f);
+        expectWithinAbsoluteError (engine.getMixerParams().bgmFaderDb, -15.0f, 0.01f);
+        expectWithinAbsoluteError (engine.getVocalChainParams().tune.amount, 90.0f, 0.01f);
+        expect (player.isPlaying());
         player.stop();
         stage.tick();
+        expectWithinAbsoluteError (engine.getMixerParams().reverbSendDb, -10.0f, 0.01f);
+        beginTest ("Automatic advance restores the pre-song mix and stops at missing media");
         expectEquals (player.getTrackPath(), one.getFile().getFullPathName());
         juce::AudioBuffer<float> out (2, 256);
         auto finish = [&]
@@ -241,6 +293,8 @@ private:
         expectGreaterThan (block.getMagnitude (0, 256), 0.01f);
         expect (! player.takeFinished());
         expect (! player.configure ({ 0, 1, 0.4, 0.1, true }));
+        expect (player.configure ({ 0, 1, 0.2, 0.25, true }), "Exactly 50 ms should be accepted");
+        expect (! player.configure ({ 0, 1, 0.2, 0.24999, true }));
         expect (player.configure ({}));
         player.setPositionSeconds (1.99);
         player.renderNextBlock (block);
@@ -287,6 +341,7 @@ private:
         song.after = Song::advance;
         set.songs.push_back (song);
         song.path = missingTrack.getFile().getFullPathName();
+        song.options.b = 0.25;
         set.songs.push_back (song);
         set.current = 0;
         set.move (0, 1);
@@ -299,6 +354,7 @@ private:
         expectEquals (static_cast<int> (restored.songs.size()), 2);
         if (restored.songs.size() != 2) return;
         expectEquals (restored.songs.front().path, missingTrack.getFile().getFullPathName());
+        expect (restored.songs.front().options.ab, "Exactly 50 ms should survive a setlist round trip");
         const auto& loaded = restored.songs.at (1);
         expectEquals (loaded.path, track.getFile().getFullPathName());
         expect (loaded.scene == "factory-live-chat" && loaded.options.semitones == -3 && loaded.options.ab);

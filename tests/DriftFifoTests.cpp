@@ -37,6 +37,24 @@ public:
 
     void runTest() override
     {
+        beginTest ("Restarting a secondary device discards audio queued before and during disconnection");
+        {
+            voxrack::DriftCompensatedFifo fifo;
+            fifo.prepare (kSampleRate, kCapacity, kTargetFill);
+            std::vector<float> old (kTargetFill, .375f), output (kBlockSize);
+            fifo.pushStereo (old.data(), old.data(), kTargetFill);
+            fifo.popStereoResampled (output.data(), nullptr, kBlockSize);
+            expectGreaterThan (output.front(), 0.f);
+            fifo.pushStereo (old.data(), old.data(), kTargetFill);
+            fifo.setOutputFormat (kSampleRate, kBlockSize);
+            expectEquals (fifo.getAvailableSamples(), 0);
+            fifo.popStereoResampled (output.data(), nullptr, kBlockSize);
+            expectWithinAbsoluteError (computeRms (output, 0, output.size()), 0., 1.e-8);
+            std::vector<float> fresh (kTargetFill, -.25f);
+            fifo.pushStereo (fresh.data(), fresh.data(), kTargetFill);
+            fifo.popStereoResampled (output.data(), nullptr, kBlockSize);
+            expectWithinAbsoluteError (output.front(), -.25f, .0001f);
+        }
         testDifferentDeviceRates();
         testNominalOneToOneSine();
         testSimulatedClockDrift (+0.002, "+0.2% faster consumer");

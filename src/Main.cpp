@@ -2,6 +2,9 @@
 
 #include "VoxRackVersion.h"
 #include "ui/MainComponent.h"
+#if JUCE_MAC
+ #include "ui/MacMenuBar.h"
+#endif
 
 namespace {
 
@@ -23,10 +26,28 @@ public:
 
     void closeButtonPressed() override
     {
+       #if JUCE_MAC
+        setVisible (false);
+       #else
         juce::JUCEApplication::getInstance()->systemRequestedQuit();
+       #endif
+    }
+
+    void showMainWindow()
+    {
+       #if JUCE_MAC
+        juce::Process::makeForegroundProcess();
+        setVisible (true);
+       #endif
+        setMinimised (false);
+        toFront (true);
     }
 
 private:
+   #if JUCE_MAC
+    voxrack::MacMenuBar menuBar_ { [this] { showMainWindow(); } };
+   #endif
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainWindow)
 };
 
@@ -54,6 +75,9 @@ public:
         if (mainWindow_)
             if (auto* ui = dynamic_cast<voxrack::MainComponent*> (mainWindow_->getContentComponent()); ui && ui->protectedShow())
             {
+               #if JUCE_MAC
+                mainWindow_->showMainWindow();
+               #endif
                 juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
                     juce::String::fromUTF8 ("演出保护"), juce::String::fromUTF8 ("请在现场控制页解除演出锁后再退出。"));
                 return;
@@ -64,10 +88,7 @@ public:
     void anotherInstanceStarted (const juce::String&) override
     {
         if (mainWindow_ != nullptr)
-        {
-            mainWindow_->setMinimised (false);
-            mainWindow_->toFront (true);
-        }
+            mainWindow_->showMainWindow();
     }
 
 private:

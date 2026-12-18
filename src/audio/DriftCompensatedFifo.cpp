@@ -26,6 +26,9 @@ void DriftCompensatedFifo::prepare (double nominalSampleRate, int capacitySample
 
 void DriftCompensatedFifo::setOutputFormat (double sampleRate, int blockSize) noexcept
 {
+    // A restarting output must not replay the old device's backlog. Advance
+    // only the read cursor, since an independent producer may still be live.
+    fifo_.finishedRead (fifo_.getNumReady());
     outputSampleRate_ = std::isfinite (sampleRate) && sampleRate > 0.0 ? sampleRate : nominalSampleRate_;
     const double inputPerBlock = std::ceil (blockSize * nominalSampleRate_ / outputSampleRate_);
     targetFillSamples_ = std::max (requestedFill_, static_cast<int> (std::min (2.0 * inputPerBlock,

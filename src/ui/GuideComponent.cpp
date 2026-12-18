@@ -395,7 +395,9 @@ void GuideComponent::paint (juce::Graphics& g)
         row (a,"当前监听",engine_.streamPreview() ? u8 ("直播混音") : u8 ("耳机混音"));
         auto b = column (right_,"再连接直播软件","选择独立的虚拟声卡作为第二输出，在直播软件中采集对应的输入。多输出声卡也可用第 3、4 活动通道。",kAccentEmerald);
         const bool secondary = engine_.isSecondaryStreamOutputEnabled();
-        row (b,"直播去向",secondary ? engine_.getSecondaryStreamOutputDeviceName() : outputs >= 4 ? u8 ("主设备 3 / 4") : u8 ("未分配独立输出"),state (secondary || outputs >= 4));
+        const bool ready = secondary ? engine_.secondaryStreamOnline() : outputs >= 4;
+        row (b,"直播去向",secondary ? (ready ? engine_.getSecondaryStreamOutputDeviceName() : u8 ("第二输出已断开"))
+                                    : (ready ? u8 ("主设备 3 / 4") : u8 ("未分配独立输出")), state (ready));
         row (b,"直播限幅",m.streamLimiterEnabled ? Str (m.streamLimiterCeilingDb,1)+" dB" : u8 ("未开启"),state (m.streamLimiterEnabled));
         row (b,"直播峰值",db (engine_.getMeterLevels().streamPeakDb));
     }

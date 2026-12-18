@@ -1,4 +1,5 @@
 #include "hosting/PluginManager.h"
+#include "hosting/PluginIsolation.h"
 
 namespace voxrack {
 
@@ -9,6 +10,7 @@ constexpr const char* kDeadMansPedalFileName = "dead_mans_pedal.txt";
 
 PluginManager::PluginManager()
 {
+    knownPlugins_.setCustomScanner (makeProcessScanner ([this] { return scanning_ && cancelScan_; }));
 #if JUCE_PLUGINHOST_VST3
     formatManager_.addFormat (std::make_unique<juce::VST3PluginFormat>());
 #endif

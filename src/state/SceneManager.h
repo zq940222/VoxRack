@@ -40,7 +40,7 @@ struct SessionState
     Soundboard::Settings pads {};
     RecordStemSelection stems;
     double position = 0;
-    bool loop = false, protect = false, keysEnabled = false;
+    bool loop = false, protect = false, keysEnabled = false, stablePlugins = false;
     bool load (const juce::File&);
     bool save (const juce::File&) const;
 };

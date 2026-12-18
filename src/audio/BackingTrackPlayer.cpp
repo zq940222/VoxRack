@@ -188,7 +188,7 @@ bool BackingTrackPlayer::replace (const juce::File& file, PlaybackOptions o, boo
     if (! reader || reader->lengthInSamples <= 0 || reader->numChannels == 0
         || ! (reader->sampleRate >= 8000 && reader->sampleRate <= 384000)) return false;
     const double length = static_cast<double> (reader->lengthInSamples) / reader->sampleRate;
-    if (o.ab && ! (o.a >= 0 && o.b <= length && o.b - o.a >= 0.05)) return false;
+    if (o.ab && (! o.validLoop() || o.b > length)) return false;
     auto next = std::make_unique<Stream> (file, std::move (reader), o, repeat, pos, rate_);
     if (next->failed || ! next->startThread()) return false;
     publish (std::move (next), repeat, resume);
@@ -245,7 +245,7 @@ void BackingTrackPlayer::stop()
 {
     const juce::ScopedLock lock (mutex_);
     playing_ = finished_ = false;
-    setPositionSeconds (0);
+    if (stream_) setPositionSeconds (stream_->first);
 }
 
 void BackingTrackPlayer::setLooping (bool repeat)
@@ -255,10 +255,13 @@ void BackingTrackPlayer::setLooping (bool repeat)
     else if (looping_ != repeat) replace (stream_->file, stream_->opts, repeat, stream_->position, playing_);
 }
 
-void BackingTrackPlayer::setPositionSeconds (double pos)
+bool BackingTrackPlayer::setPositionSeconds (double pos)
 {
     const juce::ScopedLock lock (mutex_);
-    if (stream_) replace (stream_->file, stream_->opts, looping_, pos, playing_);
+    if (! stream_) return false;
+    auto opts = stream_->opts;
+    if (pos < opts.a || pos >= opts.b) opts.ab = false;
+    return replace (stream_->file, opts, looping_, pos, playing_);
 }
 
 double BackingTrackPlayer::getPositionSeconds() const

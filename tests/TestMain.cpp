@@ -68,13 +68,44 @@ static VoxRackScaffoldTest voxRackScaffoldTest;
 
 } // namespace
 
-int main()
+int main (int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
 
+   #if JUCE_MAC
+    if (argc == 3 && (juce::String (argv[1]) == "--coreaudio-soak" || juce::String (argv[1]) == "--coreaudio-hotplug"
+                      || juce::String (argv[1]) == "--coreaudio-load" || juce::String (argv[1]) == "--coreaudio-128"
+                      || juce::String (argv[1]) == "--coreaudio-wake" || juce::String (argv[1]) == "--coreaudio-wake-live"))
+    {
+        extern int runCoreAudioTest (const juce::String&, int);
+        return runCoreAudioTest (argv[1], juce::String (argv[2]).getIntValue());
+    }
+   #endif
+
+    if (argc == 2 && juce::String (argv[1]) == "--long-recording")
+    {
+        extern int runLongRecording();
+        return runLongRecording();
+    }
+
+    if (argc == 3 && (juce::String (argv[1]) == "--isolation-stress" || juce::String (argv[1]) == "--isolation-realtime"))
+    {
+        extern int runIsolationStress (int seconds, bool realtime);
+        return runIsolationStress (juce::String (argv[2]).getIntValue(), juce::String (argv[1]) == "--isolation-realtime");
+    }
+
     juce::UnitTestRunner runner;
     runner.setAssertOnFailure (false);
-    runner.runAllTests();
+    if (argc == 2 && juce::String (argv[1]) == "--isolation")
+    {
+        auto tests = juce::UnitTest::getTestsInCategory ("Scheduling");
+        tests.addArray (juce::UnitTest::getTestsInCategory ("Recovery"));
+        tests.addArray (juce::UnitTest::getTestsInCategory ("Isolation"));
+        runner.runTests (tests);
+    }
+    else if (argc == 2 && juce::String (argv[1]) == "--scheduling") runner.runTestsInCategory ("Scheduling");
+    else if (argc == 2 && juce::String (argv[1]) == "--recovery") runner.runTestsInCategory ("Recovery");
+    else runner.runAllTests();
 
     int totalTests = 0;
     int totalPasses = 0;

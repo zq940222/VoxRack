@@ -69,15 +69,19 @@ void VoxRackEngine::SecondaryOutputCallback::audioDeviceIOCallbackWithContext (
 
 void VoxRackEngine::SecondaryOutputCallback::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
+    owner_.secondaryOnline_ = false;
+    owner_.quiescePrimaryStreamPushes();
     const int blockSize = (device != nullptr && device->getCurrentBufferSizeSamples() > 0)
                               ? device->getCurrentBufferSizeSamples()
                               : 1024;
     owner_.streamBridgeFifo_.setOutputFormat (device != nullptr ? device->getCurrentSampleRate() : 0.0, blockSize);
     monoDiscardScratch_.setSize (1, std::max (blockSize, 1024), false, true, false);
+    owner_.secondaryOnline_ = true;
 }
 
 void VoxRackEngine::SecondaryOutputCallback::audioDeviceStopped()
 {
+    owner_.secondaryOnline_ = false;
 }
 
 // =============================================================================
@@ -94,12 +98,19 @@ VoxRackEngine::VoxRackEngine()
     setAutoDuckerParams (uiDuckerParams_);
 
     primaryDeviceManager_.addAudioCallback (this);
+   #if JUCE_MAC
+    watchSystemPower();
+   #endif
 }
 
 VoxRackEngine::~VoxRackEngine()
 {
+   #if JUCE_MAC
+    powerMonitor_.reset();
+   #endif
     disableSecondaryStreamOutput();
     primaryDeviceManager_.removeAudioCallback (this);
+    cancelPendingUpdate();
     primaryDeviceManager_.closeAudioDevice();
 
     if (recorder_.isRecording())
@@ -177,8 +188,7 @@ void VoxRackEngine::prepareInternal (double sampleRate, int blockSize)
     // Hold secondaryStateMutex_ across quiesce, buffer/FIFO re-prepare, and secondary re-open
     // so enableSecondaryStreamOutput() cannot race with streamBridgeFifo_.prepare().
     const juce::ScopedLock sl (secondaryStateMutex_);
-    const bool restartSecondary = secondaryOutputEnabled_.exchange (false, std::memory_order_seq_cst);
-    quiescePrimaryStreamPushes();
+    const bool restartSecondary = isSecondaryStreamOutputEnabled();
 
     juce::String savedSecondaryType;
     juce::String savedSecondaryDevice;
@@ -186,8 +196,7 @@ void VoxRackEngine::prepareInternal (double sampleRate, int blockSize)
     {
         savedSecondaryType = secondaryOutputDeviceType_;
         savedSecondaryDevice = secondaryOutputDeviceName_;
-        secondaryDeviceManager_.removeAudioCallback (&secondaryCallback_);
-        secondaryDeviceManager_.closeAudioDevice();
+        closeSecondaryDeviceLocked();
     }
 
     currentSampleRate_.store (safeRate, std::memory_order_release);
@@ -241,16 +250,9 @@ void VoxRackEngine::prepareInternal (double sampleRate, int blockSize)
     pullLatestMixerParams();
     resetSmoothersFromActiveMixer (safeRate);
 
-    // Re-open secondary output at the new sample rate / block size if it was previously active
+    // Keep the selected route reserved on failure so audio cannot leak to outputs 3/4.
     if (restartSecondary && savedSecondaryDevice.isNotEmpty())
-    {
-        if (! openSecondaryDeviceLocked (savedSecondaryType, savedSecondaryDevice, safeRate, safeBlockSize))
-        {
-            secondaryOutputDeviceType_.clear();
-            secondaryOutputDeviceName_.clear();
-            secondaryOutputEnabled_.store (false, std::memory_order_seq_cst);
-        }
-    }
+        openSecondaryDeviceLocked (savedSecondaryType, savedSecondaryDevice, safeRate, safeBlockSize);
 }
 
 void VoxRackEngine::processBlockForTesting (const juce::AudioBuffer<float>& micIn,
@@ -318,11 +320,10 @@ bool VoxRackEngine::enableSecondaryStreamOutput (const juce::String& deviceTypeN
                                                  const juce::String& outputDeviceName)
 {
     const juce::ScopedLock sl (secondaryStateMutex_);
-    disableSecondaryStreamOutputLocked();
-
     if (outputDeviceName.isEmpty())
         return false;
 
+    closeSecondaryDeviceLocked();
     return openSecondaryDeviceLocked (deviceTypeName,
                                       outputDeviceName,
                                       currentSampleRate_.load (std::memory_order_acquire),
@@ -332,18 +333,18 @@ bool VoxRackEngine::enableSecondaryStreamOutput (const juce::String& deviceTypeN
 void VoxRackEngine::disableSecondaryStreamOutput()
 {
     const juce::ScopedLock sl (secondaryStateMutex_);
-    disableSecondaryStreamOutputLocked();
-}
-
-void VoxRackEngine::disableSecondaryStreamOutputLocked()
-{
-    secondaryOutputEnabled_.store (false, std::memory_order_seq_cst);
-    quiescePrimaryStreamPushes();
-
-    secondaryDeviceManager_.removeAudioCallback (&secondaryCallback_);
-    secondaryDeviceManager_.closeAudioDevice();
+    closeSecondaryDeviceLocked();
+    secondaryOutputEnabled_ = false;
     secondaryOutputDeviceType_.clear();
     secondaryOutputDeviceName_.clear();
+}
+
+void VoxRackEngine::closeSecondaryDeviceLocked()
+{
+    secondaryDeviceManager_.removeAudioCallback (&secondaryCallback_);
+    secondaryOnline_ = false;
+    quiescePrimaryStreamPushes();
+    secondaryDeviceManager_.closeAudioDevice();
 }
 
 bool VoxRackEngine::isSecondaryStreamOutputEnabled() const noexcept
@@ -460,6 +461,14 @@ int VoxRackEngine::getCurrentBufferSize() const noexcept
     return currentBufferSize_.load (std::memory_order_acquire);
 }
 
+void VoxRackEngine::setStablePluginBuffering (bool enabled)
+{
+    if (recorder_.isRecording()) return;
+    stablePlugins_ = enabled;
+    pluginRack_.setStableBuffering (enabled);
+    console_.setStablePluginBuffering (enabled);
+}
+
 PluginRack& VoxRackEngine::getPluginRack() noexcept
 {
     return pluginRack_;
@@ -510,8 +519,30 @@ int VoxRackEngine::closestBufferSize (const juce::Array<int>& available, int tar
     return best;
 }
 
+void VoxRackEngine::audioDeviceError (const juce::String&)
+{
+    // CoreAudio's duplex combiner can report an error instead of a stop.
+    // Never flush recording files on the driver's error notification thread.
+    deviceErrorPending_ = true;
+    if (juce::MessageManager::existsAndIsCurrentThread())
+        handleAsyncUpdate();
+    else
+        triggerAsyncUpdate();
+}
+
+void VoxRackEngine::handleAsyncUpdate()
+{
+    const juce::ScopedLock lock (primaryDeviceManager_.getAudioCallbackLock());
+    if (deviceErrorPending_.exchange (false))
+        audioDeviceStopped();
+}
+
 void VoxRackEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
+    // A driver restart may beat the queued error handler. Consume that error
+    // before re-preparing, so it cannot stop a subsequent take.
+    if (deviceErrorPending_.exchange (false))
+        audioDeviceStopped();
     {
         const juce::ScopedLock lock (primaryDeviceInfoMutex_);
         primaryDeviceName_ = (device != nullptr) ? device->getName() : juce::String();
@@ -524,8 +555,24 @@ void VoxRackEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 
 void VoxRackEngine::audioDeviceStopped()
 {
+    deviceErrorPending_ = false;
     studio_.stop();
     setStreamPreview (false);
+    // A replacement device can start before the next UI poll. Never carry a
+    // live mic monitor across that boundary, even if both devices have the same name.
+    {
+        const juce::ScopedLock lock (paramMutex_);
+        if (uiMixerParams_.softwareMonitorEnabled)
+        {
+            auto mixer = uiMixerParams_;
+            mixer.softwareMonitorEnabled = false;
+            setMixerParams (mixer);
+            monitorDisarmed_ = true;
+        }
+    }
+    rawPeak_ = 0;
+    micPeakDb_ = bgmPeakDb_ = fxPeakDb_ = monitorPeakDb_ = streamPeakDb_ = kMeterFloorDb;
+    compGrDb_ = duckGrDb_ = 0;
     {
         const juce::ScopedLock lock (primaryDeviceInfoMutex_);
         primaryDeviceName_.clear();
@@ -585,7 +632,9 @@ void VoxRackEngine::audioDeviceIOCallbackWithContext (
         // Route Stream -> secondary FIFO (with Dekker in-flight guard) OR primary Ch 2-3
         inFlightStreamPushes_.fetch_add (1, std::memory_order_seq_cst);
         const bool useSecondary = secondaryOutputEnabled_.load (std::memory_order_seq_cst);
-        if (useSecondary)
+        // During a secondary device restart, drop the live stream instead of
+        // buffering old speech or redirecting it to physical outputs 3/4.
+        if (useSecondary && secondaryOnline_.load())
         {
             streamBridgeFifo_.pushStereo (streamBuf_.getReadPointer (0),
                                           streamBuf_.getReadPointer (1),
@@ -734,9 +783,10 @@ void VoxRackEngine::processChunk (const float* const* micInputChannelData,
     // 3. Built-in Vocal DSP chain -> VST3/AU Plugin Rack
     vocalDsp_.process (micView, &analysis_, &singing_);
     // Tap only once per block. Stateful plug-ins always process the program exactly once.
+    const int rackBudget = std::max (0, kMaxPdcSamples - singing_.latency());
     const bool prefix = pluginRack_.process (micView,
-        activeMixer_.lowLatency || prefixGain_.isSmoothing() ? &monitorView : nullptr);
-    const int delaySamples = std::clamp (pluginRack_.getTotalLatencySamples(), 0, kMaxPdcSamples - singing_.latency()) + singing_.latency();
+        activeMixer_.lowLatency || prefixGain_.isSmoothing() ? &monitorView : nullptr, rackBudget);
+    const int delaySamples = std::clamp (pluginRack_.getTotalLatencySamples(), 0, rackBudget) + singing_.latency();
     const auto& voice = vocalDsp_.audioParams();
     comparison_.process (dryTapView, micView, prefix ? &monitorView : nullptr, delaySamples, voice.bypass, voice.match);
     for (int i = 0; i < chunkSamples; ++i)

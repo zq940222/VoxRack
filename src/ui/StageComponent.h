@@ -19,7 +19,8 @@ public:
     std::function<void (const std::vector<float>&)> onWaveform;
     void restore (const juce::File&);
     void save();
-    void excludeSongReverb (ScenePreset&) const;
+    void excludeSongOverrides (ScenePreset&) const;
+    void seek (double seconds);
     void tick();
     Setlist& songs() { return set_; }
     bool chooseSong (int index) { return select (index, player_.isPlaying()); }
@@ -46,6 +47,7 @@ private:
     void scan();
     void changeTrim();
     void applyReverb();
+    void excludeSongReverb (ScenePreset&) const;
     void releaseReverb();
     void applyOptions (PlaybackOptions);
     bool select (int index, bool start);

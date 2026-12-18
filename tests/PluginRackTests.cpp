@@ -19,7 +19,7 @@ namespace {
 constexpr double kSampleRate = 48000.0;
 constexpr int kBlockSize = 256;
 
-class MockGainPlugin final : public juce::AudioPluginInstance
+class MockGainPlugin : public juce::AudioPluginInstance
 {
 public:
     MockGainPlugin (float initialGain,
@@ -64,12 +64,13 @@ public:
 
     void prepareToPlay (double sampleRate, int maximumExpectedSamplesPerBlock) override
     {
+        if (name_ == "Only48k" && ! juce::approximatelyEqual (sampleRate, kSampleRate)) throw 42;
         lastSampleRate_.store (sampleRate, std::memory_order_release);
         lastBlockSize_.store (maximumExpectedSamplesPerBlock, std::memory_order_release);
         prepareCount_.fetch_add (1, std::memory_order_acq_rel);
     }
 
-    void releaseResources() override {}
+    void releaseResources() override { if (name_ == "ReleaseError") throw 42; }
 
     void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override
     {
@@ -119,6 +120,7 @@ public:
 
     void getStateInformation (juce::MemoryBlock& destData) override
     {
+        if (name_ == "SaveError") throw 42;
         const float g = gain_.load (std::memory_order_acquire);
         destData.setSize (sizeof (float), true);
         std::memcpy (destData.getData(), &g, sizeof (float));
@@ -126,6 +128,7 @@ public:
 
     void setStateInformation (const void* data, int sizeInBytes) override
     {
+        if (name_ == "LoadError") throw 42;
         if (data != nullptr && sizeInBytes >= static_cast<int> (sizeof (float)))
         {
             float g = 1.0f;
@@ -143,6 +146,52 @@ private:
     std::atomic<double> lastSampleRate_ { 0.0 };
     std::atomic<int> lastBlockSize_ { 0 };
 };
+
+class RackProducerTests final : public juce::UnitTest
+{
+public:
+    RackProducerTests() : UnitTest ("Rack producer", "Scheduling") {}
+
+    void runTest() override
+    {
+        beginTest ("Overlapping callbacks cannot enter the same rack twice or block other racks");
+        struct Reentrant final : MockGainPlugin
+        {
+            Reentrant() : MockGainPlugin (0.5f, 7) {}
+            std::function<void()> onFirst;
+            int calls = 0;
+            void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer& midi) override
+            {
+                if (++calls == 1) onFirst();
+                MockGainPlugin::processBlock (b, midi);
+            }
+        };
+        voxrack::PluginRack rack, neighbour;
+        rack.prepare (48000, 128);
+        neighbour.prepare (48000, 128);
+        auto instance = std::make_unique<Reentrant>();
+        auto* plugin = instance.get();
+        juce::AudioBuffer<float> outer (2, 128), nested (2, 128), other (2, 128), prefix (2, 128);
+        for (auto* buffer : { &outer, &nested, &other })
+            for (int c = 0; c < 2; ++c) std::fill_n (buffer->getWritePointer (c), 128, 1.0f);
+        plugin->onFirst = [&]
+        {
+            expectEquals (rack.getTotalLatencySamples(), 7);
+            expect (! rack.process (nested, &prefix));
+            neighbour.process (other);
+        };
+        expect (rack.setSlotInstance (0, std::move (instance), "A", "a"));
+        expect (neighbour.setSlotInstance (0, std::make_unique<MockGainPlugin> (0.25f, 0), "B", "b"));
+        rack.process (outer);
+        expectEquals (plugin->calls, 1);
+        expectEquals (nested.getSample (0, 0), 1.0f);
+        expectEquals (outer.getSample (0, 0), 0.5f);
+        expectEquals (other.getSample (0, 0), 0.25f);
+        rack.process (outer);
+        expectEquals (plugin->calls, 2);
+    }
+};
+static RackProducerTests rackProducerTests;
 
 class MockPluginFormat final : public juce::AudioPluginFormat
 {
@@ -219,6 +268,51 @@ public:
 
     void runTest() override
     {
+        beginTest ("Device format failures isolate just one insert and retry only after successful preparation");
+        {
+            voxrack::PluginRack rack;
+            rack.prepare (kSampleRate, kBlockSize);
+            rack.setSlotInstance (0, std::make_unique<MockGainPlugin> (.25f, 64, "Only48k"), "A", "a");
+            rack.setSlotInstance (1, std::make_unique<MockGainPlugin> (.5f, 16), "B", "b");
+            try { rack.prepare (44100, 128); }
+            catch (...) { expect (false, "prepare exception escaped"); }
+            expect (rack.slotFailed (0) && rack.takeFault());
+            rack.setSlotBypassed (0, false);
+            expect (rack.isSlotBypassed (0));
+            expectEquals (rack.getTotalLatencySamples(), 16);
+            juce::AudioBuffer<float> block (2,128);
+            fillConstant (block, 1);
+            rack.process (block);
+            expectWithinAbsoluteError (block.getSample (0,0), .5f, .0001f);
+            try { expect (! rack.setSlotInstance (1, std::make_unique<MockGainPlugin> (1,0,"Only48k"), "C", "c")); }
+            catch (...) { expect (false, "replacement exception escaped"); }
+            expectEquals (rack.getSlotIdentifier (1), juce::String ("b"));
+            rack.prepare (kSampleRate, kBlockSize);
+            expect (rack.isSlotBypassed (0));
+            rack.setSlotBypassed (0, false);
+            expectEquals (rack.getTotalLatencySamples(), 80);
+        }
+        beginTest ("Faulty state and cleanup callbacks cannot interrupt other slots");
+        {
+            voxrack::PluginRack rack;
+            rack.prepare (kSampleRate, kBlockSize);
+            rack.setSlotInstance (0, std::make_unique<MockGainPlugin> (1,0,"SaveError"), "A", "a");
+            rack.setSlotInstance (1, std::make_unique<MockGainPlugin> (1,64,"LoadError"), "B", "b");
+            rack.setSlotInstance (2, std::make_unique<MockGainPlugin> (1,0,"ReleaseError"), "C", "c");
+            try
+            {
+                const auto saved = rack.captureSnapshots();
+                expect (saved[0].bypassed && saved[0].stateBase64.isEmpty());
+                expect (saved[2].stateBase64.isNotEmpty());
+                expect (rack.takeSnapshotError() && ! rack.isSlotBypassed (0));
+            }
+            catch (...) { expect (false, "save exception escaped"); }
+            expect (! rack.restoreSlotState (1, "AAAAAA=="));
+            expect (rack.slotFailed (1) && rack.getTotalLatencySamples() == 0);
+            try { rack.clearSlot (2); }
+            catch (...) { expect (false, "release exception escaped"); }
+            expect (! rack.isSlotOccupied (2));
+        }
         beginTest ("Non-finite plug-in output restores input and bypasses the failed instance");
         {
             voxrack::PluginRack rack;
@@ -245,11 +339,12 @@ public:
         {
             voxrack::PluginRack rack;
             rack.prepare (kSampleRate, kBlockSize);
-            rack.setSlotInstance (0, std::make_unique<MockGainPlugin> (1,0,"Exception"), "Throw", "throw");
+            rack.setSlotInstance (0, std::make_unique<MockGainPlugin> (1,128,"Exception"), "Throw", "throw");
             juce::AudioBuffer<float> block (2,kBlockSize);
             block.clear();
             block.setSample (0,4,.125f);
-            rack.process (block);
+            juce::AudioBuffer<float> prefix (2,kBlockSize);
+            expect (! rack.process (block, &prefix), "Failed insert cannot be the low-latency tap");
             expect (rack.slotFailed (0) && rack.takeFault());
             expectWithinAbsoluteError (block.getSample (0,4),.125f,.0001f);
             rack.process (block);

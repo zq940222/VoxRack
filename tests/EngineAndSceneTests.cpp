@@ -991,6 +991,7 @@ private:
         expect (! engine.getRecorder().isRecording());
         expectWithinAbsoluteError (engine.getCurrentSampleRate(), 44100.0, 1.0e-6);
         expectEquals (engine.getCurrentBufferSize(), 512);
+        expectWithinAbsoluteError (engine.getRecorder().getRecordedSeconds(), 1024.0 / 48000, 1.0e-8);
 
         juce::AudioBuffer<float> micIn44 (1, 512);
         juce::AudioBuffer<float> monOut44 (2, 512);
@@ -1013,6 +1014,45 @@ private:
             }
         }
 
+        beginTest ("A device stop and immediate restart disarm monitoring before the next UI tick");
+        auto mix = engine.getMixerParams();
+        mix.softwareMonitorEnabled = true;
+        engine.setMixerParams (mix);
+        engine.setStreamPreview (true);
+        expect (engine.getRecorder().startRecording (tempDir, sel, 0));
+        engine.processBlockForTesting (micIn44, monOut44, strOut44);
+        engine.audioDeviceStopped();
+        expect (! engine.getRecorder().isRecording() && ! engine.streamPreview());
+        expectWithinAbsoluteError (engine.takeInputPeak(), 0.f, 0.0001f);
+        expectLessThan (engine.getMeterLevels().streamPeakDb, -90.f);
+        engine.audioDeviceAboutToStart (nullptr);
+        expect (! engine.getMixerParams().softwareMonitorEnabled);
+        engine.processBlockForTesting (micIn48, monOut48, strOut48);
+        expectLessThan (monOut48.getMagnitude (0, 256), 1.e-6f);
+        expectGreaterThan (strOut48.getMagnitude (0, 256), 0.01f);
+        expectWithinAbsoluteError (engine.getRecorder().getRecordedSeconds(), 512.0 / 44100, 1.0e-8);
+
+        beginTest ("A device error without a stop notification finalises the take and disarms monitoring");
+        engine.takeMonitorDisarmed();
+        engine.setMixerParams (mix);
+        engine.setStreamPreview (true);
+        expect (engine.getRecorder().startRecording (tempDir, sel, 0));
+        engine.processBlockForTesting (micIn48, monOut48, strOut48);
+        engine.audioDeviceError ("CoreAudio input disappeared");
+        expect (! engine.getRecorder().isRecording(), "error left a recording running without callbacks");
+        expect (! engine.getMixerParams().softwareMonitorEnabled && ! engine.streamPreview());
+        expect (engine.takeMonitorDisarmed());
+        engine.audioDeviceStopped(); // Some backends also send a late stop.
+        expectWithinAbsoluteError (engine.getRecorder().getRecordedSeconds(), 256.0 / 48000, 1.0e-8);
+
+        beginTest ("An off-thread error followed by immediate reconnection cannot rearm the monitor");
+        engine.setMixerParams (mix);
+        engine.setStreamPreview (true);
+        std::thread driver ([&engine] { engine.audioDeviceError ("device removed"); });
+        driver.join();
+        engine.audioDeviceAboutToStart (nullptr);
+        expect (! engine.getMixerParams().softwareMonitorEnabled && ! engine.streamPreview());
+        expect (engine.takeMonitorDisarmed());
         tempDir.deleteRecursively();
     }
 

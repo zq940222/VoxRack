@@ -51,6 +51,8 @@ public:
     void setPlan (MixPlan);
     void prepare (double, int);
     void setLimiter (bool, float);
+    void setStablePluginBuffering (bool);
+    void setSystemSleeping (bool);
     int process (const float* const*, int, Buffer& cueVoice, Buffer& wetVoice,
                  Buffer& cueBacking, Buffer& programBacking, Buffer& cuePads, Buffer& programPads,
                  Buffer& stream, int latency, bool voiceSolo, bool stereoVoice) noexcept;

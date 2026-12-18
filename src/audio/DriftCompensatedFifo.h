@@ -15,7 +15,7 @@ public:
     ~DriftCompensatedFifo() = default;
 
     void prepare (double nominalSampleRate, int capacitySamples = 16384, int targetFillSamples = 1024);
-    // Consumer only, before its first block and after device format changes.
+    // Consumer only. Starts a new output session, dropping any old backlog.
     void setOutputFormat (double sampleRate, int blockSize) noexcept;
     void reset();
 

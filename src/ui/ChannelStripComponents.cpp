@@ -493,43 +493,18 @@ void MicChannelStrip::instantiatePluginAsync (int slotIndex, const juce::PluginD
         return;
     }
 
-    const double sr = engine_.getCurrentSampleRate();
-    const int bs = engine_.getCurrentBufferSize();
-
     if (onStatusMessage)
-        onStatusMessage (u8 ("正在加载插件: ") + desc.name + "...", false);
+        onStatusMessage (u8 ("正在隔离进程中加载 ") + desc.name, false);
 
     juce::Component::SafePointer<MicChannelStrip> safeThis (this);
-    pluginManager_.getFormatManager().createPluginInstanceAsync (
-        desc, sr, bs,
-        [safeThis, slotIndex, desc] (std::unique_ptr<juce::AudioPluginInstance> instance, const juce::String& error)
+    engine_.getPluginRack().insertAsync (slotIndex, desc,
+        [safeThis] { return safeThis && ! safeThis->engine_.getRecorder().isRecording(); },
+        [safeThis, desc] (bool loaded)
         {
-            if (safeThis == nullptr)
-                return;
-
-            if (safeThis->engine_.getRecorder().isRecording())
-            {
-                if (instance != nullptr)
-                    instance->releaseResources();
-                if (safeThis->onStatusMessage)
-                    safeThis->onStatusMessage (u8 ("录音进行中，已取消插入第三方插件: ") + desc.name, true);
-                return;
-            }
-
-            if (instance == nullptr)
-            {
-                if (safeThis->onStatusMessage)
-                    safeThis->onStatusMessage (u8 ("插件加载失败: ") + (error.isNotEmpty() ? error : desc.name), true);
-                return;
-            }
-
-            safeThis->engine_.getPluginRack().setSlotInstance (slotIndex,
-                                                               std::move (instance),
-                                                               desc.name,
-                                                               desc.createIdentifierString());
+            if (! safeThis) return;
             safeThis->refreshPluginSlots();
             if (safeThis->onStatusMessage)
-                safeThis->onStatusMessage (u8 ("已插入插件: ") + desc.name, false);
+                safeThis->onStatusMessage ((loaded ? u8 ("已隔离加载 ") : u8 ("加载失败或已取消，未替换插槽 ")) + desc.name, ! loaded);
         });
 }
 
@@ -690,19 +665,21 @@ BgmChannelStrip::BgmChannelStrip (VoxRackEngine& engine)
     seekSlider_.setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
     seekSlider_.setScrollWheelEnabled (false);
     seekSlider_.setSliderSnapsToMousePosition (true);
-    seekSlider_.onValueChange = [this]
+    const auto seek = [this]
     {
         auto& player = engine_.getBackingTrackPlayer();
         const auto len = player.getLengthSeconds();
-        if (! isDraggingSeek_ && len > 0.0) player.setPositionSeconds (seekSlider_.getValue() * len);
+        if (len <= 0.0) return;
+        const auto seconds = seekSlider_.getValue() * len;
+        if (onSeek) onSeek (seconds);
+        else player.setPositionSeconds (seconds);
     };
+    seekSlider_.onValueChange = [this, seek] { if (! isDraggingSeek_) seek(); };
     seekSlider_.onDragStart = [this] { isDraggingSeek_ = true; };
-    seekSlider_.onDragEnd = [this]
+    seekSlider_.onDragEnd = [this, seek]
     {
-        const double len = engine_.getBackingTrackPlayer().getLengthSeconds();
-        if (len > 0.0)
-            engine_.getBackingTrackPlayer().setPositionSeconds (seekSlider_.getValue() * len);
         isDraggingSeek_ = false;
+        seek();
     };
     addAndMakeVisible (seekSlider_);
 

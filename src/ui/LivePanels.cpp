@@ -103,7 +103,7 @@ void CuePanel::sync()
     auto hint = u8 ("双路混音    调节耳机自动解除联动，−60 dB 静音。主面板静音与独听同时作用于两路。");
     if (! m.softwareMonitorEnabled) hint = u8 ("人声耳返已关闭，耳机仍可听到伴奏和音效。");
     else if (m.lowLatency)
-        hint = latency > 0 ? u8 ("低延迟耳返    已跳过首个延迟插件及后续插槽，减少约 ")
+        hint = latency > 0 ? u8 ("低延迟耳返    已跳过第三方机架，减少约 ")
                     + juce::String (1000.0 * latency / engine_.getCurrentSampleRate(), 1) + " ms"
                   : u8 ("低延迟耳返    当前机架没有报告插件延迟，保留完整音色。");
     if (engine_.streamPreview()) hint = u8 ("正在试听直播成品，耳机推子设置将在退出试听后生效。");

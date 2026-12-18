@@ -3,6 +3,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_core/juce_core.h>
+#include <juce_events/juce_events.h>
 
 #include "audio/BackingTrackPlayer.h"
 #include "audio/Soundboard.h"
@@ -78,7 +79,7 @@ struct MeterLevels
     float duckGrDb = 0.0f;
 };
 
-class VoxRackEngine : public juce::AudioIODeviceCallback
+class VoxRackEngine : public juce::AudioIODeviceCallback, private juce::AsyncUpdater
 {
 public:
     static constexpr int kMaxPdcSamples = 16384;
@@ -89,6 +90,7 @@ public:
     void checkHeadphones() noexcept { if (! silenced() && ! showLocked()) toneRequest_ = 1; }
     void cancelHeadphones() noexcept { toneRequest_ = -1; }
     float takeInputPeak() noexcept { return rawPeak_.exchange (0.f); }
+    bool takeMonitorDisarmed() noexcept { return monitorDisarmed_.exchange (false); }
     uint64_t invalidInputs() const noexcept { return invalid_.load(); }
     void prepareForTesting (double sampleRate, int blockSize);
     void processBlockForTesting (const juce::AudioBuffer<float>& micIn,
@@ -102,6 +104,7 @@ public:
                                       const juce::String& outputDeviceName);
     void disableSecondaryStreamOutput();
     bool isSecondaryStreamOutputEnabled() const noexcept;
+    bool secondaryStreamOnline() const noexcept { return isSecondaryStreamOutputEnabled() && secondaryOnline_.load(); }
     juce::String getSecondaryStreamOutputDeviceType() const
     {
         const juce::ScopedLock sl (secondaryStateMutex_);
@@ -133,6 +136,8 @@ public:
     static int closestBufferSize (const juce::Array<int>& available, int target) noexcept;
 
     PluginRack& getPluginRack() noexcept;
+    bool stablePluginBuffering() const noexcept { return stablePlugins_; }
+    void setStablePluginBuffering (bool);
     BackingTrackPlayer& getBackingTrackPlayer() noexcept;
     MultiStemRecorder& getRecorder() noexcept;
     VoiceAnalyzer& getVoiceAnalyzer() noexcept;
@@ -158,11 +163,20 @@ public:
                                            const juce::AudioIODeviceCallbackContext& context) override;
     void audioDeviceAboutToStart (juce::AudioIODevice* device) override;
     void audioDeviceStopped() override;
+    void audioDeviceError (const juce::String&) override;
 
 private:
+   #if JUCE_MAC
+    struct PowerMonitor;
+    std::shared_ptr<PowerMonitor> powerMonitor_;
+    void watchSystemPower();
+   #endif
+    void handleAsyncUpdate() override;
+    std::atomic<bool> deviceErrorPending_ {};
     std::atomic<int> toneRequest_ {};
     int toneFrame_ = -1;
     std::atomic<float> rawPeak_ {};
+    std::atomic<bool> monitorDisarmed_ {};
     std::atomic<uint64_t> invalid_ {};
     std::atomic<bool> showLock_ {}, panic_ {};
     friend class AgentTuningSession; // Serialize control-plane read/modify/write with UI setters.
@@ -179,6 +193,7 @@ private:
                                                const juce::AudioIODeviceCallbackContext& context) override;
         void audioDeviceAboutToStart (juce::AudioIODevice* device) override;
         void audioDeviceStopped() override;
+        void audioDeviceError (const juce::String&) override { audioDeviceStopped(); }
 
     private:
         VoxRackEngine& owner_;
@@ -187,7 +202,7 @@ private:
 
     void prepareInternal (double sampleRate, int blockSize);
     void quiescePrimaryStreamPushes() const noexcept;
-    void disableSecondaryStreamOutputLocked();
+    void closeSecondaryDeviceLocked();
     bool openSecondaryDeviceLocked (const juce::String& deviceTypeName,
                                     const juce::String& outputDeviceName,
                                     double sampleRate,
@@ -213,6 +228,7 @@ private:
 
     mutable juce::CriticalSection secondaryStateMutex_; // Non-RT only
     std::atomic<bool> secondaryOutputEnabled_ { false };
+    std::atomic<bool> secondaryOnline_ { false };
     std::atomic<int> inFlightStreamPushes_ { 0 };
     juce::String secondaryOutputDeviceType_;
     juce::String secondaryOutputDeviceName_;
@@ -228,6 +244,7 @@ private:
     MasterLimiter streamLimiter_;
     MasterLimiter monitorLimiter_;
     PluginRack pluginRack_;
+    bool stablePlugins_ = false;
     BackingTrackPlayer backingTrackPlayer_;
     MultiStemRecorder recorder_;
     VoiceAnalyzer voiceAnalyzer_;

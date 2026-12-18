@@ -113,13 +113,24 @@ private:
         deviceSelector_.setEnabled (editable);
         secondaryDeviceCombo_.setEnabled (editable);
         refreshDevicesButton_.setEnabled (editable);
+        if (engine_.isSecondaryStreamOutputEnabled())
+        {
+            const auto name = engine_.getSecondaryStreamOutputDeviceName();
+            const bool online = engine_.secondaryStreamOnline();
+            // An offline device must be selectable again, even under the same name.
+            const auto label = online ? name : u8 ("已断开 · ") + name;
+            if (secondaryDeviceCombo_.getText() != label)
+                secondaryDeviceCombo_.setText (label, juce::dontSendNotification);
+            secondaryStatusLabel_.setText ((online ? u8 ("直播第二输出已连接 ") : u8 ("直播第二输出已断开，请重选设备 "))
+                                           + name, juce::dontSendNotification);
+        }
         updateLatencyReadout();
     }
 
     void populateSecondaryDevices()
     {
         secondaryDeviceCombo_.clear (juce::dontSendNotification);
-        secondaryDeviceCombo_.addItem (u8 ("关闭 (仅主输出监听)"), 1);
+        secondaryDeviceCombo_.addItem (u8 ("关闭第二输出（直播使用主设备 3–4，如可用）"), 1);
 
         auto& dm = engine_.getPrimaryDeviceManager();
         if (auto* currentType = dm.getCurrentDeviceTypeObject())
@@ -131,19 +142,7 @@ private:
                 secondaryDeviceCombo_.addItem (name, id++);
         }
 
-        const auto activeName = engine_.getSecondaryStreamOutputDeviceName();
-        if (engine_.isSecondaryStreamOutputEnabled() && activeName.isNotEmpty())
-        {
-            for (int i = 0; i < secondaryDeviceCombo_.getNumItems(); ++i)
-            {
-                if (secondaryDeviceCombo_.getItemText (i) == activeName)
-                {
-                    secondaryDeviceCombo_.setSelectedItemIndex (i, juce::dontSendNotification);
-                    secondaryStatusLabel_.setText (u8 ("当前直播第二输出已开启: ") + activeName, juce::dontSendNotification);
-                    return;
-                }
-            }
-        }
+        if (engine_.isSecondaryStreamOutputEnabled()) return;
 
         secondaryDeviceCombo_.setSelectedId (1, juce::dontSendNotification);
         secondaryStatusLabel_.setText (u8 ("当前直播第二输出: 未开启"), juce::dontSendNotification);
@@ -169,7 +168,8 @@ private:
         else
         {
             secondaryStatusLabel_.setText (u8 ("无法打开设备: ") + deviceName + u8 (" (请检查权限或占用)"), juce::dontSendNotification);
-            secondaryDeviceCombo_.setSelectedId (1, juce::dontSendNotification);
+            if (! engine_.isSecondaryStreamOutputEnabled())
+                secondaryDeviceCombo_.setSelectedId (1, juce::dontSendNotification);
         }
     }
 
@@ -701,6 +701,8 @@ public:
             addAndMakeVisible (presets[i]);
             presets[i].onClick = [this, i] { applyBuffer (targets[i]); };
         }
+        addAndMakeVisible (stable);
+        stable.onClick = [this] { engine.setStablePluginBuffering (stable.getToggleState()); refreshButtons(); };
         refreshButtons();
         startTimerHz (4);
     }
@@ -708,6 +710,7 @@ public:
     void resized() override
     {
         auto row = getLocalBounds().reduced (20, 14).removeFromBottom (32);
+        stable.setBounds (row.removeFromRight (155));
         for (size_t i = 0; i < presets.size(); ++i)
             presets[i].setBounds (row.removeFromLeft (row.getWidth() / static_cast<int> (presets.size() - i)).reduced (3, 0));
     }
@@ -756,7 +759,7 @@ public:
             text (bounds, name, colour);
         };
         row (u8 ("插槽 / 插件"), u8 ("音频块耗时占比"), u8 ("附加延迟"), theme::kTextSecondary);
-        bool skipped = false;
+        bool skipped = fast && rack.workerProcessId() > 0;
         for (int i = 0; i < rack.getNumSlots(); ++i)
         {
             const auto stats = rack.performance (i);
@@ -768,7 +771,10 @@ public:
                  active ? millis (stats.latency) : "--", active ? theme::kTextPrimary : theme::kTextMuted);
         }
         area.removeFromTop (10);
-        text (area.removeFromTop (24), u8 ("耗时占比按插件处理时间与音频块时长计算，数值越高，留给其他处理的时间越少。"),
+        text (area.removeFromTop (24), rack.workerProcessId() > 0
+              ? u8 ("人声机架已隔离，迟到旁通 ") + juce::String (static_cast<juce::int64> (rack.missedBlocks()))
+                  + u8 (" 块。低延迟耳返跳过全部第三方插件。")
+              : u8 ("耗时占比按插件处理时间与音频块时长计算，数值越高，留给其他处理的时间越少。"),
               theme::kTextSecondary);
         if (area.getHeight() >= 120)
             text (area.removeFromTop (24), u8 ("可在主界面的机架逐个旁通插件，观察负载和延迟变化。"), theme::kTextSecondary);
@@ -784,6 +790,8 @@ public:
 private:
     void refreshButtons()
     {
+        stable.setToggleState (engine.stablePluginBuffering(), juce::dontSendNotification);
+        stable.setEnabled (! engine.getRecorder().isRecording());
         constexpr const char* labels[] = { "演唱", "直播", "录音" };
         auto* device = engine.getPrimaryDeviceManager().getCurrentAudioDevice();
         const auto sizes = device ? device->getAvailableBufferSizes() : juce::Array<int>();
@@ -817,7 +825,7 @@ private:
         }
         else
             result = u8 ("当前缓冲大小  ") + juce::String (engine.getCurrentBufferSize()) + u8 (" 采样");
-        if (streaming && ! engine.isSecondaryStreamOutputEnabled())
+        if (streaming && ! engine.secondaryStreamOnline())
         {
             failed = true;
             result = u8 ("直播第二输出未能重新连接，请检查音频设备与路由。");
@@ -829,6 +837,7 @@ private:
     VoxRackEngine& engine;
     static constexpr std::array<int, 3> targets { 128, 256, 512 };
     std::array<juce::TextButton, 3> presets;
+    juce::ToggleButton stable { u8 ("插件双块缓冲") };
     juce::String result;
     bool failed = false;
 };

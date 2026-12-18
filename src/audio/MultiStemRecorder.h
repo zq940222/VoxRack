@@ -38,6 +38,7 @@ public:
 
     bool isRecording() const noexcept;
     int64_t getDroppedSamples() const noexcept { return droppedSamples_.load(); }
+    int getQueuedFrames() const noexcept { return fifo_.getNumReady(); }
     bool hasWriteError() const noexcept { return writeError_.load(); }
     double getRecordedSeconds() const noexcept;
     juce::File getLastRecordingDirectory() const;
@@ -53,6 +54,7 @@ private:
     static constexpr int kWriterFifoSamples = 131072;
 
     void stopRecordingLocked();
+    void flushWriters();
     static std::unique_ptr<juce::AudioFormatWriter> createWriter (const juce::File& file, double sampleRate);
     int useTimeSlice() override;
 
@@ -72,6 +74,7 @@ private:
     std::atomic<double> activeSampleRate_ { 48000.0 };
 
     double sampleRate_ = 48000.0;
+    int64_t framesSinceFlush_ = 0;
     size_t dryDelaySamples_ = 0;
     size_t delayWritePos_ = 0;
 

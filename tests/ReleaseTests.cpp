@@ -22,9 +22,12 @@ public:
         session.snapshot.id = "session";
         session.snapshot.name = "First";
         session.activeId = "A";
+        session.stablePlugins = true;
         expect (store.finish (session));
+        session.stablePlugins = false;
         ReleaseSession again (dir);
         expect (again.begin (session));
+        expect (session.stablePlugins);
         expect (! again.first && ! again.recovery && again.guidePage() == -1);
         beginTest ("Interrupted sessions recover the newest checkpoint without losing the clean snapshot");
         session.activeId = "B";

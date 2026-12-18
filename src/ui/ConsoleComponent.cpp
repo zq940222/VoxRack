@@ -413,14 +413,14 @@ void ConsoleComponent::pluginMenu (int slot)
         if (id >= 10)
         {
             const auto desc = types[id - 10];
-            self->plugins_.getFormatManager().createPluginInstanceAsync (desc, self->engine_.getCurrentSampleRate(),
-                self->engine_.getCurrentBufferSize(), [self, desc, slot, i, rev] (std::unique_ptr<juce::AudioPluginInstance> plugin, const Str& err)
-            {
-                if (! self || self->revision_ != rev || self->locked()) return;
-                if (! plugin) return self->report (err, true);
-                self->desk_.rack (i).setSlotInstance (slot, std::move (plugin), desc.name, desc.createIdentifierString());
-                self->sync();
-            });
+            chain.insertAsync (slot, desc,
+                [self, rev] { return self && self->revision_ == rev && ! self->locked(); },
+                [self, desc, rev] (bool loaded)
+                {
+                    if (! self || self->revision_ != rev) return;
+                    if (! loaded) return self->report (u8 ("隔离加载失败或已取消，未替换插槽 ") + desc.name, true);
+                    self->sync();
+                });
         }
         self->sync();
     });
@@ -532,6 +532,24 @@ void ConsoleComponent::sync()
     bank_.setButtonText (groups_ ? u8 ("切换至主控") : u8 ("切换至编组"));
     tick();
     resized();
+}
+
+void ConsoleComponent::checkPluginFaults()
+{
+    bool refresh = false;
+    for (int i = 1; i < P::count; ++i)
+    {
+        if (p_.channels[i].source == P::empty) continue;
+        auto& rack = desk_.rack (i);
+        if (rack.takeSnapshotError())
+            report (p_.channels[i].name + u8 (" 插件状态读取失败，请检查快照"), true);
+        if (rack.takeFault())
+        {
+            report (p_.channels[i].name + u8 (" 插件进程异常，已旁通本通道的第三方机架，可取消旁通重试"), true);
+            refresh |= i == selected_;
+        }
+    }
+    if (refresh) sync();
 }
 
 void ConsoleComponent::tick()
@@ -784,7 +802,7 @@ void ConsoleComponent::drawSidebar (juce::Graphics& g)
         if (missing) text (g, r.removeFromTop (22), u8 ("部分输入未连接 · 对应通道静音"), kWarningAmber, 12);
         if (p_.returnEnabled && (desk_.links().separateReturn() ? ! desk_.links().online (Links::output) : outs < 6))
             text (g, r.removeFromTop (22), u8 ("回送无可用设备 · 请选择独立输出"), kWarningAmber, 12);
-        if (! engine_.isSecondaryStreamOutputEnabled() && outs < 4)
+        if (engine_.isSecondaryStreamOutputEnabled() ? ! engine_.secondaryStreamOnline() : outs < 4)
             text (g, r.removeFromTop (22), u8 ("直播输出未连接 · 请选择第二输出或 3–4"), kWarningAmber, 12);
         if (system && r.getHeight() >= 58)
             text (g, r.removeFromTop (22), u8 ("避免回声 · 请分离连麦软件与系统声"), kWarningAmber, 12);

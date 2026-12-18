@@ -22,7 +22,6 @@ void MultiStemRecorder::prepare (double sampleRate, int /*maxBlockSize*/)
     stopRecordingLocked();
 
     sampleRate_ = (sampleRate > 0.0) ? sampleRate : 48000.0;
-    activeSampleRate_.store (sampleRate_, std::memory_order_relaxed);
 
     dryDelayRingL_.assign (kDelayRingSize, 0.0f);
     dryDelayRingR_.assign (kDelayRingSize, 0.0f);
@@ -76,7 +75,6 @@ bool MultiStemRecorder::startRecording (const juce::File& baseDir,
     std::fill (dryDelayRingR_.begin(), dryDelayRingR_.end(), 0.0f);
     delayWritePos_ = 0;
     dryDelaySamples_ = static_cast<size_t> (std::clamp (vocalChainLatencySamples, 0, kMaxLatencySamples));
-    recordedSamples_.store (0, std::memory_order_relaxed);
 
     decltype (writers_) writers;
     const bool enabled[] = { selection.recordDry, selection.recordWet, selection.recordMix };
@@ -92,6 +90,10 @@ bool MultiStemRecorder::startRecording (const juce::File& baseDir,
 
     queuedAudio_.setSize (6, fifo_.getTotalSize());
     fifo_.reset();
+    // The elapsed time belongs to the take, even after a device rate change.
+    recordedSamples_.store (0, std::memory_order_relaxed);
+    activeSampleRate_.store (sampleRate_, std::memory_order_relaxed);
+    framesSinceFlush_ = 0;
     droppedSamples_.store (0);
     writeError_.store (false);
     writers_ = std::move (writers);
@@ -118,12 +120,17 @@ void MultiStemRecorder::stopRecordingLocked()
     writerThread_.removeTimeSliceClient (this);
     while (fifo_.getNumReady() > 0)
         useTimeSlice();
+    flushWriters();
     for (auto& writer : writers_)
-    {
+        writer.reset();
+}
+
+void MultiStemRecorder::flushWriters()
+{
+    for (auto& writer : writers_)
         if (writer && ! writer->flush())
             writeError_.store (true);
-        writer.reset();
-    }
+    framesSinceFlush_ = 0;
 }
 
 int MultiStemRecorder::useTimeSlice()
@@ -150,7 +157,13 @@ int MultiStemRecorder::useTimeSlice()
     };
     writeRange (read.startIndex1, read.blockSize1);
     writeRange (read.startIndex2, read.blockSize2);
-    return read.blockSize1 + read.blockSize2 > 0 ? 0 : 4;
+    const int written = read.blockSize1 + read.blockSize2;
+    // JUCE otherwise leaves the WAV length at zero until the writer is closed.
+    // Update every stem at the same boundary on the consumer thread.
+    framesSinceFlush_ += written;
+    if (! writeError_.load() && framesSinceFlush_ >= std::llround (2.0 * sampleRate_))
+        flushWriters();
+    return written > 0 ? 0 : 4;
 }
 
 bool MultiStemRecorder::isRecording() const noexcept
