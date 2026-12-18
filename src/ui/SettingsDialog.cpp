@@ -1,6 +1,7 @@
 #include "ui/SettingsDialog.h"
 
 #include "VoxRackVersion.h"
+#include "ui/MonitorRoute.h"
 #include "ui/VoxRackLookAndFeel.h"
 
 #include <algorithm>
@@ -24,7 +25,13 @@ public:
                            false,  // showChannelsAsStereoPairs
                            false)  // hideAdvancedOptionsWithButton
     {
-        addAndMakeVisible (deviceSelector_);
+        selectorViewport_.setScrollBarsShown (true, false);
+        selectorViewport_.setViewedComponent (&deviceSelector_, false);
+        addAndMakeVisible (selectorViewport_);
+        routeLabel_.setFont (VoxRackLookAndFeel::makeFont (13.f));
+        routeLabel_.setColour (juce::Label::textColourId, theme::kWarningAmber);
+        routeLabel_.setJustificationType (juce::Justification::centredLeft);
+        addChildComponent (routeLabel_);
 
         secondaryHeaderLabel_.setText (u8 ("直播第二输出路由 (Stream Output — Virtual Audio Cable)"), juce::dontSendNotification);
         secondaryHeaderLabel_.setFont (VoxRackLookAndFeel::makeFont (13.0f, true));
@@ -86,7 +93,11 @@ public:
         auto bottomBox = area.removeFromBottom (168).reduced (10, 8);
         area.removeFromBottom (8);
 
-        deviceSelector_.setBounds (area);
+        if (routeLabel_.isVisible()) routeLabel_.setBounds (area.removeFromTop (48));
+        // The JUCE selector sizes itself to all active channel rows.
+        selectorViewport_.setBounds (area);
+        deviceSelector_.setSize (std::max (0, area.getWidth() - selectorViewport_.getScrollBarThickness()),
+                                 deviceSelector_.getHeight());
 
         secondaryHeaderLabel_.setBounds (bottomBox.removeFromTop (22));
         bottomBox.removeFromTop (4);
@@ -109,6 +120,19 @@ public:
 private:
     void timerCallback() override
     {
+        const auto current = MonitorRoute::read (engine_.getPrimaryDeviceManager());
+        if (current != route_)
+        {
+            route_ = current;
+            routeLabel_.setVisible (route_.differs());
+            if (route_.differs())
+            {
+                const auto text = route_.description();
+                routeLabel_.setText (text, juce::dontSendNotification);
+                routeLabel_.setTooltip (text);
+            }
+            resized();
+        }
         const bool editable = ! engine_.getRecorder().isRecording() && ! engine_.showLocked();
         deviceSelector_.setEnabled (editable);
         secondaryDeviceCombo_.setEnabled (editable);
@@ -195,6 +219,9 @@ private:
 
     VoxRackEngine& engine_;
     juce::AudioDeviceSelectorComponent deviceSelector_;
+    juce::Viewport selectorViewport_;
+    MonitorRoute route_;
+    juce::Label routeLabel_;
 
     juce::Label secondaryHeaderLabel_;
     juce::Label secondaryDeviceLabel_;

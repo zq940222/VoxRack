@@ -11,7 +11,10 @@
 #include "ui/ChannelStripComponents.h"
 #include "ui/EffectInspectorComponent.h"
 #include "ui/SettingsDialog.h"
+#include "ui/MonitorRoute.h"
 #include "ui/TopBarComponent.h"
+#include "ui/WorkstationBar.h"
+#include "ui/RackWorkspace.h"
 #include "ui/LivePanels.h"
 #include "ui/LiveDesk.h"
 #include "ui/GuideComponent.h"
@@ -95,6 +98,8 @@ private:
     juce::ThreadPool saves_ { 1 };
     int saveTicks_ = 0;
     bool audioOnline_ = false, wasRecording_ = false;
+    MonitorRouteHint routeHint_;
+    int routeCheckTicks_ = 0;
     juce::String preferredDevice_;
     GlobalHotkeys hotkeys_;
     PluginManager pluginManager_;
@@ -110,6 +115,7 @@ private:
 
     juce::TooltipWindow tooltips_ { this, 620 };
     TopBarComponent topBar_;
+    WorkstationBar transport_ { engine_ };
     MicChannelStrip micStrip_;
     BgmChannelStrip bgmStrip_;
     FxChannelStrip fxStrip_;
@@ -121,6 +127,9 @@ private:
     SingingComponent singing_ { engine_, storageDir_, recordingDir_ };
     StudioComponent studio_ { engine_, pluginManager_, recordingDir_ };
     StageComponent stage_ { engine_ };
+    RackWorkspace rack_ { engine_, micStrip_, bgmStrip_, fxStrip_, masterStrip_ };
+    ResourceBrowser browser_ { stage_.songs() };
+    bool compactBrowserOpen_ = false;
     GuideComponent guide_ { engine_, release_ };
     LiveDesk live_ { engine_, stage_, storageDir_ };
     std::optional<ScenePreset> checkpoint_;

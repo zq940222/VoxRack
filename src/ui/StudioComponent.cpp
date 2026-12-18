@@ -44,7 +44,7 @@ StudioComponent::StudioComponent (VoxRackEngine& e, PluginManager& plugins, File
     formats_.registerBasicFormats();
     setWantsKeyboardFocus (true);
     for (auto* b : { &refresh_, &starred_, &rename_, &fav_, &folder_, &assignA_, &assignB_, &a_, &b_,
-                     &play_, &stop_, &loop_, &all_, &zoomIn_, &zoomOut_, &trim_, &undoButton_, &redoButton_,
+                     &play_, &stop_, &loop_, &all_, &zoomIn_, &zoomOut_, &zoomSelection_, &trim_, &undoButton_, &redoButton_,
                      &reset_, &diagnose_, &tune_, &version_, &export_, &cancel_ })
     {
         addAndMakeVisible (b);
@@ -93,6 +93,14 @@ StudioComponent::StudioComponent (VoxRackEngine& e, PluginManager& plugins, File
             sync();
         }
     };
+    zoomSelection_.onClick = [this]
+    {
+        if (! take() || right_ <= left_) return;
+        viewSize_ = std::min (take()->frames, std::max (right_ - left_, static_cast<Frame> (take()->rate / 10)));
+        viewFirst_ = std::clamp<Frame> (left_, 0, take()->frames - viewSize_);
+        repaint();
+    };
+    zoomSelection_.setTooltip (u8 ("将选区铺满编辑区，不改变音频或剪辑范围"));
     zoomIn_.onClick = [this] { zoom (0.5); };
     zoomOut_.onClick = [this] { zoom (2); };
     trim_.onClick = [this]
@@ -456,6 +464,7 @@ void StudioComponent::tick()
             viewFirst_ = std::clamp<Frame> (pos_ - viewSize_ / 5, 0, t->frames - viewSize_);
         repaint (waves_.getUnion (ruler_).expanded (7, 0));
         repaint (time_);
+        repaint (overview_);
     }
     if (job_) repaint (notice_);
 }
@@ -477,6 +486,7 @@ void StudioComponent::sync()
     export_.setEnabled (play_.isEnabled() && ! job_);
     cancel_.setVisible (job_ != nullptr);
     play_.setButtonText (transport_.playing() ? u8 ("暂停") : u8 ("播放"));
+    zoomSelection_.setEnabled (exists && right_ > left_);
     trim_.setEnabled (t && (left_ > t->edit.start || right_ < t->edit.end));
     undoButton_.setEnabled (! undo_.empty());
     redoButton_.setEnabled (! redo_.empty());
@@ -701,6 +711,9 @@ void StudioComponent::resized()
     fadeIn_.setBounds (tools.removeFromLeft (tools.getWidth()/2).withTrimmedLeft (48));
     fadeOut_.setBounds (tools.withTrimmedLeft (48));
     area.removeFromBottom (6);
+    auto overview = area.removeFromTop (32);
+    zoomSelection_.setBounds (overview.removeFromLeft (148).reduced (6, 2));
+    overview_ = overview.reduced (0, 2);
     ruler_ = area.removeFromTop (24).withTrimmedLeft (148);
     waves_ = area.withTrimmedLeft (148);
     for (int i = 0; i < 3; ++i)
@@ -763,6 +776,26 @@ void StudioComponent::drawWaves (juce::Graphics& g)
     const double start = static_cast<double> (viewFirst_) / t.rate;
     const double end = static_cast<double> (viewFirst_ + viewSize_) / t.rate;
     const auto visible = [this] (Frame p) { return p >= viewFirst_ && p <= viewFirst_ + viewSize_; };
+    g.setColour (kControlBg);
+    g.fillRect (overview_);
+    for (int i : { 2, 1, 0 })
+    {
+        if (! thumbs_[i]) continue;
+        g.setColour (kTextMuted.withAlpha (.75f));
+        thumbs_[i]->drawChannels (g, overview_.reduced (0, 2), 0., static_cast<double> (t.frames) / t.rate, 1.f);
+        break;
+    }
+    auto at = [&] (Frame f)
+    {
+        return overview_.getX() + juce::roundToInt (static_cast<double> (f) * overview_.getWidth() / static_cast<double> (t.frames));
+    };
+    const auto span = overview_.withLeft (at (viewFirst_)).withRight (at (viewFirst_ + viewSize_));
+    g.setColour (kAccentCyan.withAlpha (.15f));
+    g.fillRect (span);
+    g.setColour (kAccentCyan);
+    g.drawRect (span.withWidth (std::max (2, span.getWidth())));
+    g.setColour (kWarningAmber);
+    g.fillRect (at (pos_), overview_.getY(), 2, overview_.getHeight());
     text (g, ruler_.translated (-140, 0).withWidth (130), u8 ("M 静音    S 独听"), kTextSecondary, 13);
     for (int i = 0; i < 3; ++i)
     {
@@ -775,6 +808,8 @@ void StudioComponent::drawWaves (juce::Graphics& g)
               i == 0 && edit.useVersion ? u8 ("重调") : u8 (labels[i]), thumbs_[i] ? colours[i] : kTextMuted, 16, true);
         g.setColour (audible ? colours[i].withAlpha (0.065f) : kControlBg.withAlpha (0.38f));
         g.fillRect (wave);
+        g.setColour (thumbs_[i] ? colours[i].withAlpha (.6f) : kBorder);
+        g.fillRect (wave.withHeight (2));
         if (! thumbs_[i])
         {
             text (g, wave, u8 ("本次未录制") + u8 (labels[i]), kTextMuted, 14, false, mid);
@@ -883,22 +918,37 @@ void StudioComponent::paint (juce::Graphics& g)
     else if (message_.isNotEmpty()) text (g, notice_, message_, bad_ ? kWarningAmber : kTextPrimary);
     else if (! take() || !(take()->mask & 1))
         text (g, notice_, u8 ("想在录音后重新调音？请在下次录音前勾选顶部的「干声」。回听仅送至耳机。"), kTextSecondary, 14);
-    else text (g, notice_, u8 ("仅耳机回听    ·    空格播放 / 暂停    ·    点击定位    ·    拖动选区    ·    缩放后滚轮平移"), kTextSecondary, 13);
+    else text (g, notice_, u8 ("耳机回听    ·    空格播放 / 暂停    ·    拖动选区    ·    Ctrl / Cmd + 滚轮缩放    ·    拖动概览平移"), kTextSecondary, 13);
 }
 
-void StudioComponent::zoom (double factor)
+void StudioComponent::zoom (double factor, int focusX)
 {
     if (auto* t = take())
     {
+        const auto focus = focusX < 0 ? pos_ : frameAt (focusX);
+        const double ratio = focusX < 0 ? .5 : static_cast<double> (focusX - waves_.getX()) / std::max (1, waves_.getWidth());
         const auto minimum = std::min<Frame> (t->frames, std::llround (t->rate * 0.1));
         viewSize_ = std::clamp<Frame> (std::llround (static_cast<double> (viewSize_) * factor), minimum, t->frames);
-        viewFirst_ = std::clamp<Frame> (pos_ - viewSize_ / 2, 0, t->frames - viewSize_);
+        viewFirst_ = std::clamp<Frame> (focus - std::llround (ratio * static_cast<double> (viewSize_)), 0, t->frames - viewSize_);
+        repaint();
+    }
+}
+
+void StudioComponent::navigate (int x)
+{
+    if (auto* t = take())
+    {
+        const double fraction = static_cast<double> (x - overview_.getX()) / std::max (1, overview_.getWidth());
+        const auto frame = std::llround (fraction * static_cast<double> (t->frames));
+        viewFirst_ = std::clamp<Frame> (frame - viewSize_/2, 0, t->frames - viewSize_);
         repaint();
     }
 }
 
 void StudioComponent::mouseDown (const juce::MouseEvent& e)
 {
+    navigating_ = take() && overview_.contains (e.getPosition());
+    if (navigating_) { grabKeyboardFocus(); navigate (e.x); return; }
     if (! take() || ! (waves_.contains (e.getPosition()) || ruler_.contains (e.getPosition()))) return;
     grabKeyboardFocus();
     anchor_ = std::clamp (frameAt (e.x), take()->edit.start, take()->edit.end);
@@ -907,6 +957,7 @@ void StudioComponent::mouseDown (const juce::MouseEvent& e)
 
 void StudioComponent::mouseDrag (const juce::MouseEvent& e)
 {
+    if (navigating_) return navigate (e.x);
     if (anchor_ < 0 || ! take() || (! dragging_ && std::abs (e.getDistanceFromDragStartX()) < 3)) return;
     const auto p = std::clamp (frameAt (e.x), take()->edit.start, take()->edit.end);
     if (p == anchor_) return;
@@ -919,6 +970,7 @@ void StudioComponent::mouseDrag (const juce::MouseEvent& e)
 
 void StudioComponent::mouseUp (const juce::MouseEvent&)
 {
+    if (navigating_) { navigating_ = false; return; }
     if (anchor_ < 0 || ! take()) return;
     if (! dragging_)
     {
@@ -939,6 +991,7 @@ void StudioComponent::mouseWheelMove (const juce::MouseEvent& e, const juce::Mou
 {
     if (! take() || ! waves_.getUnion (ruler_).contains (e.getPosition())) return;
     const auto delta = std::abs (wheel.deltaX) > std::abs (wheel.deltaY) ? wheel.deltaX : wheel.deltaY;
+    if (e.mods.isCommandDown()) return zoom (std::pow (2., std::clamp (-2.0 * delta, -2., 2.)), e.x);
     viewFirst_ = std::clamp<Frame> (viewFirst_ - std::llround (delta * static_cast<double> (viewSize_) / 3),
                                    0, take()->frames - viewSize_);
     repaint();

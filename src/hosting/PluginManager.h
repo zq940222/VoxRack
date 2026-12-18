@@ -27,6 +27,11 @@ public:
 
     void loadState (const juce::File& storageDir);
     void saveState (const juce::File& storageDir);
+    juce::File favouritesFile() const
+    {
+        const juce::ScopedLock lock (stateMutex_);
+        return storageDir_ == juce::File() ? juce::File() : storageDir_.getChildFile ("effect-favourites.txt");
+    }
 
     void scanDefaultAndCustomPaths (const juce::FileSearchPath& customPaths,
                                     std::function<void (const juce::String&)> onProgress,

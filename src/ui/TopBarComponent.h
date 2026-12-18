@@ -12,13 +12,16 @@
 
 namespace voxrack {
 
+struct MonitorRoute;
+
 class TopBarComponent final : public juce::Component
 {
 public:
     enum Panel { inspector, cue, pads, stage, professional, console, studio, singing, live, guide };
     TopBarComponent();
     juce::Rectangle<int> workspaceBounds() const;
-    std::function<void()> onLayoutChange, onToggleEditor;
+    std::function<void()> onToggleInspector, onToggleBrowser, onToggleEditor;
+    void setDocks (bool inspectorOpen, bool browserOpen);
     void setEditorVisible (bool);
     void setConsoleActivity (bool capture, bool call);
     void setSafety (bool locked, bool silent);
@@ -38,6 +41,8 @@ public:
     std::function<void()> onOpenAiTuningClicked;
     std::function<void()> onOpenUpdateClicked;
     std::function<void()> onOpenSettingsClicked, onOpenFeedbackClicked;
+    std::function<void()> onCheckOutput;
+    void setRouteHint (const MonitorRoute*);
 
     void setScenes (const std::vector<ScenePreset>& factoryPresets,
                     const std::vector<ScenePreset>& userPresets,
@@ -98,6 +103,8 @@ private:
 
     juce::Label brandLabel_;
     juce::Label statusLabel_;
+    juce::TextButton routeButton_;
+    juce::String hintedOutput_, hintedDefault_;
 
     std::vector<std::unique_ptr<ScenePillButton>> sceneButtons_;
     NavButton rackButton_ { inspector, "机架" }, consoleButton_ { console, "混音台" }, guideButton_ { guide, "使用引导" },
@@ -107,8 +114,7 @@ private:
     NavButton cueButton_ { cue, "双路混音" }, padButton_ { pads, "音效板" };
     NavButton previewButton_ { 23, "试听直播" }, lowLatencyButton_ { 24, "低延迟" };
     NavButton editorButton_ { 25, "效果编辑器" }, sidebarButton_ { 26, "侧边栏" };
-    bool collapsed_ = false;
-    void toggleSidebar();
+    NavButton browserButton_ { 26, "浏览器" };
     juce::TextButton manageScenes_ { u8 ("场景库 ▾") };
     juce::TextButton saveSceneButton_ { "+" };
 

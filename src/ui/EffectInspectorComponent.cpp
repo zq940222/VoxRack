@@ -63,7 +63,7 @@ void EffectInspectorComponent::EqCurveDisplay::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
 
-    // Deep OLED glass backdrop with subtle radial center sheen
+    // Use the same inset for drawing and hit testing.
     g.setColour (theme::kControlBg);
     g.fillRoundedRectangle (bounds, 8.0f);
     g.setColour (theme::kBorderLight.withAlpha (0.65f));
@@ -227,12 +227,23 @@ void EffectInspectorComponent::EqCurveDisplay::paint (juce::Graphics& g)
         g.drawText (labels[i], static_cast<int> (cx - r), static_cast<int> (cy - r),
                     static_cast<int> (r * 2.0f), static_cast<int> (r * 2.0f),
                     juce::Justification::centred, false);
+        if (isDragged)
+        {
+            const auto text = juce::String (bands[i].freqHz, 0) + " Hz    " + juce::String (bands[i].gainDb, 1) + " dB";
+            auto box = juce::Rectangle<int> (136, 22).withCentre ({ juce::roundToInt (cx),
+                juce::roundToInt (cy + (cy < 46 ? 26.f : -26.f)) }).constrainedWithin (getLocalBounds());
+            g.setColour (col);
+            g.fillRoundedRectangle (box.toFloat(), 3);
+            g.setColour (theme::kControlBg);
+            g.setFont (VoxRackLookAndFeel::makeFont (12, true));
+            g.drawText (text, box, juce::Justification::centred);
+        }
     }
 }
 
 void EffectInspectorComponent::EqCurveDisplay::mouseDown (const juce::MouseEvent& e)
 {
-    const auto plot = getLocalBounds().toFloat().reduced (23.0f, 15.0f);
+    const auto plot = getLocalBounds().toFloat().reduced (25.0f, 16.0f);
     const std::array<EqBandParams, 4> bands {
         params_.lowShelf, params_.mid1, params_.mid2, params_.highShelf
     };
@@ -258,7 +269,7 @@ void EffectInspectorComponent::EqCurveDisplay::mouseDrag (const juce::MouseEvent
         return;
 
     const auto& freqRange = kEqBandFreqRanges[static_cast<size_t> (draggedBand_)];
-    const auto plot = getLocalBounds().toFloat().reduced (23.0f, 15.0f);
+    const auto plot = getLocalBounds().toFloat().reduced (25.0f, 16.0f);
     const float freq = std::clamp (xToFreq (e.position.x, plot),
                                    static_cast<float> (freqRange.minHz),
                                    static_cast<float> (freqRange.maxHz));
@@ -312,11 +323,11 @@ EffectInspectorComponent::EffectInspectorComponent (VoxRackEngine& engine)
     addAndMakeVisible (moduleEnableToggle_);
 
     // 1. Noise Gate
-    gateThreshKnob_.setRange (-80.0, 0.0, 0.5);
-    gateAttackKnob_.setRange (0.5, 50.0, 0.5, 8.0);
-    gateReleaseKnob_.setRange (10.0, 500.0, 1.0, 100.0);
-    gateHoldKnob_.setRange (0.0, 300.0, 1.0, 50.0);
-    gateRangeKnob_.setRange (-80.0, 0.0, 0.5);
+    gateThreshKnob_.setRange (-80.0, 0.0, 0.5, NoiseGateParams{}.thresholdDb);
+    gateAttackKnob_.setRange (0.5, 50.0, 0.5, NoiseGateParams{}.attackMs, 8.0);
+    gateReleaseKnob_.setRange (10.0, 500.0, 1.0, NoiseGateParams{}.releaseMs, 100.0);
+    gateHoldKnob_.setRange (0.0, 300.0, 1.0, NoiseGateParams{}.holdMs, 50.0);
+    gateRangeKnob_.setRange (-80.0, 0.0, 0.5, NoiseGateParams{}.rangeDb);
 
     auto wireGate = [this]
     {
@@ -361,7 +372,7 @@ EffectInspectorComponent::EffectInspectorComponent (VoxRackEngine& engine)
         b.gainKnob.setValue (gainDb);
     };
 
-    eqHpfKnob_.setRange (20.0, 300.0, 1.0, 80.0);
+    eqHpfKnob_.setRange (20.0, 300.0, 1.0, VocalEqParams{}.hpfHz, 80.0);
     eqHpfKnob_.getSlider().onValueChange = [this]
     {
         auto v = engine_.getVocalChainParams();
@@ -371,14 +382,20 @@ EffectInspectorComponent::EffectInspectorComponent (VoxRackEngine& engine)
     };
     addChildComponent (eqHpfKnob_);
 
+    const std::array tints { theme::kWarningAmber, theme::kAccentCyan, theme::kAccentViolet, theme::kAccentEmerald };
+    const VocalEqParams eqDefaults;
+    const std::array bands { eqDefaults.lowShelf, eqDefaults.mid1, eqDefaults.mid2, eqDefaults.highShelf };
     const std::array<juce::String, 4> bandNames { u8 ("低频 Low"), u8 ("中低 Mid1"), u8 ("中高 Mid2"), u8 ("高频 High") };
 
     for (size_t i = 0; i < 4; ++i)
     {
         auto b = std::make_unique<EqBandControls> (bandNames[i]);
-        b->freqKnob.setRange (kEqBandFreqRanges[i].minHz, kEqBandFreqRanges[i].maxHz, 1.0);
-        b->gainKnob.setRange (-15.0, 15.0, 0.1);
-        b->qKnob.setRange (0.3, 6.0, 0.05, 1.0);
+        b->label.setColour (juce::Label::textColourId, tints[i]);
+        for (auto* knob : { &b->freqKnob, &b->gainKnob, &b->qKnob })
+            knob->getSlider().setColour (juce::Slider::rotarySliderFillColourId, tints[i]);
+        b->freqKnob.setRange (kEqBandFreqRanges[i].minHz, kEqBandFreqRanges[i].maxHz, 1.0, bands[i].freqHz);
+        b->gainKnob.setRange (-15.0, 15.0, 0.1, bands[i].gainDb);
+        b->qKnob.setRange (0.3, 6.0, 0.05, bands[i].q, 1.0);
 
         auto wireBand = [this, i]
         {
@@ -403,11 +420,11 @@ EffectInspectorComponent::EffectInspectorComponent (VoxRackEngine& engine)
     }
 
     // 3. Compressor
-    compThreshKnob_.setRange (-60.0, 0.0, 0.5);
-    compRatioKnob_.setRange (1.0, 20.0, 0.1, 4.0);
-    compAttackKnob_.setRange (0.5, 100.0, 0.5, 15.0);
-    compReleaseKnob_.setRange (10.0, 1000.0, 1.0, 150.0);
-    compMakeupKnob_.setRange (0.0, 24.0, 0.1);
+    compThreshKnob_.setRange (-60.0, 0.0, 0.5, CompressorParams{}.thresholdDb);
+    compRatioKnob_.setRange (1.0, 20.0, 0.1, CompressorParams{}.ratio, 4.0);
+    compAttackKnob_.setRange (0.5, 100.0, 0.5, CompressorParams{}.attackMs, 15.0);
+    compReleaseKnob_.setRange (10.0, 1000.0, 1.0, CompressorParams{}.releaseMs, 150.0);
+    compMakeupKnob_.setRange (0.0, 24.0, 0.1, CompressorParams{}.makeupDb);
 
     auto wireComp = [this]
     {
@@ -427,9 +444,9 @@ EffectInspectorComponent::EffectInspectorComponent (VoxRackEngine& engine)
     addChildComponent (compGrMeter_);
 
     // 4. De-Esser
-    deEsserFreqKnob_.setRange (4000.0, 12000.0, 10.0);
-    deEsserThreshKnob_.setRange (-50.0, 0.0, 0.5);
-    deEsserMaxRedKnob_.setRange (0.0, 20.0, 0.5);
+    deEsserFreqKnob_.setRange (4000.0, 12000.0, 10.0, DeEsserParams{}.freqHz);
+    deEsserThreshKnob_.setRange (-50.0, 0.0, 0.5, DeEsserParams{}.thresholdDb);
+    deEsserMaxRedKnob_.setRange (0.0, 20.0, 0.5, DeEsserParams{}.maxReductionDb);
 
     auto wireDeEsser = [this]
     {
@@ -446,10 +463,10 @@ EffectInspectorComponent::EffectInspectorComponent (VoxRackEngine& engine)
     }
 
     // 5. FX Bus (Reverb & Delay)
-    fxRevRoomKnob_.setRange (0.0, 1.0, 0.01);
-    fxRevDampKnob_.setRange (0.0, 1.0, 0.01);
-    fxRevPreDelayKnob_.setRange (0.0, 150.0, 1.0);
-    fxRevWetKnob_.setRange (0.0, 1.0, 0.01);
+    fxRevRoomKnob_.setRange (0.0, 1.0, 0.01, ReverbParams{}.roomSize);
+    fxRevDampKnob_.setRange (0.0, 1.0, 0.01, ReverbParams{}.damping);
+    fxRevPreDelayKnob_.setRange (0.0, 150.0, 1.0, ReverbParams{}.preDelayMs);
+    fxRevWetKnob_.setRange (0.0, 1.0, 0.01, ReverbParams{}.wetLevel);
 
     auto wireReverb = [this]
     {
@@ -471,10 +488,10 @@ EffectInspectorComponent::EffectInspectorComponent (VoxRackEngine& engine)
         addChildComponent (*k);
     }
 
-    fxDlyTimeKnob_.setRange (20.0, 1000.0, 1.0, 250.0);
-    fxDlyFeedbackKnob_.setRange (0.0, 0.9, 0.01);
-    fxDlyLowPassKnob_.setRange (500.0, 16000.0, 10.0, 3500.0);
-    fxDlyWetKnob_.setRange (0.0, 1.0, 0.01);
+    fxDlyTimeKnob_.setRange (20.0, 1000.0, 1.0, DelayParams{}.timeMs, 250.0);
+    fxDlyFeedbackKnob_.setRange (0.0, 0.9, 0.01, DelayParams{}.feedback);
+    fxDlyLowPassKnob_.setRange (500.0, 16000.0, 10.0, DelayParams{}.lowPassHz, 3500.0);
+    fxDlyWetKnob_.setRange (0.0, 1.0, 0.01, DelayParams{}.wetLevel);
 
     auto wireDelay = [this]
     {
@@ -649,7 +666,7 @@ void EffectInspectorComponent::resized()
 {
     auto area = getLocalBounds().reduced (12, 8);
     auto header = area.removeFromTop (24);
-    titleLabel_.setBounds (header.removeFromLeft (280));
+    titleLabel_.setBounds (header.removeFromLeft (getWidth() < 820 ? 224 : 280));
     moduleEnableToggle_.setBounds (header.removeFromLeft (100));
     collapse_.setBounds (header.removeFromRight (52));
     postSpectrum_.setBounds (header.removeFromRight (78));
@@ -669,12 +686,13 @@ void EffectInspectorComponent::resized()
     }
     else if (currentTarget_ == InspectorTarget::VocalEq)
     {
-        auto curveArea = area.removeFromLeft (std::max (260, static_cast<int> (static_cast<float> (area.getWidth()) * 0.40f)));
+        const int plotWidth = std::max (204, std::min (area.proportionOfWidth (.4f), area.getWidth()-563));
+        auto curveArea = area.removeFromLeft (plotWidth);
         eqCurve_.setBounds (curveArea.reduced (2));
         area.removeFromLeft (8);
 
-        auto hpfCol = area.removeFromLeft (72);
-        eqHpfKnob_.setBounds (hpfCol.withSizeKeepingCentre (70, std::min (96, area.getHeight())));
+        auto hpfCol = area.removeFromLeft (getWidth() < 820 ? 58 : 72);
+        eqHpfKnob_.setBounds (hpfCol.withSizeKeepingCentre (hpfCol.getWidth(), std::min (96, area.getHeight())));
         area.removeFromLeft (6);
 
         const int bandW = area.getWidth() / 4;
@@ -683,7 +701,7 @@ void EffectInspectorComponent::resized()
             auto col = area.removeFromLeft (bandW).reduced (2, 0);
             eqBands_[i]->label.setBounds (col.removeFromTop (16));
             auto topKnobs = col.removeFromTop (col.getHeight() / 2);
-            eqBands_[i]->gainKnob.setBounds (topKnobs.removeFromLeft (topKnobs.getWidth() / 2));
+            eqBands_[i]->gainKnob.setBounds (topKnobs.removeFromLeft (std::max (46, std::min (topKnobs.getWidth()/2, topKnobs.getWidth()-62))));
             eqBands_[i]->freqKnob.setBounds (topKnobs);
             eqBands_[i]->qKnob.setBounds (col.withSizeKeepingCentre (std::min (74, col.getWidth()), col.getHeight()));
         }

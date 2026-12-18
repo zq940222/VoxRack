@@ -628,7 +628,8 @@ void SingingComponent::drawPitch (juce::Graphics& g)
     text (g, legend, u8 ("音高轨迹   /   8 秒"), 16, kTextPrimary, true);
     text (g, legend.removeFromRight (114), u8 ("●  修音目标"), 14, kAccentViolet, false, right);
     text (g, legend, u8 ("●  原始人声"), 14, kAccentCyan, false, right);
-    auto plot = chart.withTrimmedLeft (42).reduced (0, 4);
+    auto plot = chart.withTrimmedLeft (48).reduced (0, 4);
+    auto timeline = plot.removeFromBottom (18);
     int span = 6;
     for (const auto& p : points_) if (p.target > 0) span = std::max (span, std::abs (centre_-p.target)+1);
     const int rows = span*2 + 1;
@@ -641,15 +642,33 @@ void SingingComponent::drawPitch (juce::Graphics& g)
     {
         const int n = centre_+i;
         const int row = juce::roundToInt (y (static_cast<float> (n)));
-        if (params_.allows (n))
-        {
-            g.setColour (n == point.target ? kAccentCyan.withAlpha (0.13f) : kPanelElevated.withAlpha (0.55f));
-            g.fillRect (plot.withSizeKeepingCentre (plot.getWidth(), std::max (1, plot.getHeight()/rows-1)).withCentre ({ plot.getCentreX(), row }));
-        }
-        if (i%labelStep == 0) text (g, { chart.getX(), row-8, 40, 16 }, pitchName (n), 13, n == point.target ? kAccentCyan : kTextSecondary);
+        const int pc = (n % 12 + 12) % 12;
+        const bool dark = pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
+        const bool active = voiced && n == point.target;
+        const int h = std::max (1, plot.getHeight()/rows-1);
+        const auto lane = plot.withHeight (h).withY (row-h/2);
+        g.setColour (active ? kAccentCyan.withAlpha (0.16f) : ! params_.allows (n) ? kBackground
+                           : dark ? kControlBg : kPanelElevated);
+        g.fillRect (lane);
+        g.setColour (active ? kAccentCyan : dark ? kBackground : kTextSecondary);
+        g.fillRect (chart.withWidth (dark ? 31 : 44).withHeight (h).withY (lane.getY()));
+        if (i%labelStep == 0)
+            text (g, { chart.getX()+3, row-8, 28, 16 }, pitchName (n), 12,
+                  dark && ! active ? kTextPrimary : kBackground, true);
     }
     g.setColour (kBorderLight.withAlpha (0.55f));
-    for (int j = 0; j <= 8; ++j) g.fillRect (plot.getX()+plot.getWidth()*j/8, plot.getY(), 1, plot.getHeight());
+    for (int j = 0; j <= 8; ++j)
+    {
+        const int x = plot.getX() + plot.getWidth()*j/8;
+        g.fillRect (x, plot.getY(), 1, plot.getHeight());
+    }
+    for (int j = 0; j <= 8; j += 2)
+    {
+        const int x = std::clamp (timeline.getX() + timeline.getWidth()*j/8 - 18,
+                                  timeline.getX(), std::max (timeline.getX(), timeline.getRight()-36));
+        text (g, timeline.withX (x).withWidth (36), j == 8 ? u8 ("现在") : Str (j - 8) + " s", 12,
+              j == 8 ? kAccentCyan : kTextMuted, false, mid);
+    }
     if (std::none_of (points_.begin(), points_.end(), [] (auto& p) { return p.hz > 0; }))
         text (g, plot, u8 ("对着麦克风唱一个长音"), 17, kTextSecondary, false, mid);
     juce::Graphics::ScopedSaveState clip (g);

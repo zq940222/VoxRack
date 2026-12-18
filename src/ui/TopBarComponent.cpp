@@ -1,4 +1,5 @@
 #include "ui/TopBarComponent.h"
+#include "ui/MonitorRoute.h"
 
 #include "ui/VoxRackLookAndFeel.h"
 
@@ -136,32 +137,38 @@ void TopBarComponent::NavButton::paintButton (juce::Graphics& g, bool hover, boo
     const bool on = getToggleState();
     const bool sidebar = glyph != guide && (glyph <= live || (glyph >= 23 && glyph <= 25));
     const bool glyphOnly = getWidth() < 52;
+    const bool textOnly = ! glyphOnly && glyph != 22 && getWidth() < (getButtonText().length() >= 5 ? 109 : 97);
     const bool toggle = glyph == 23 || glyph == 24;
     const auto accent = glyph == 22 ? kAccentViolet : toggle && on ? kWarningAmber : kAccentCyan;
     if (on || hover || down)
     {
         g.setColour (down ? kBorderLight : on && ! toggle ? kSelected : kPanelElevated);
-        g.fillRoundedRectangle (r,8);
+        g.fillRoundedRectangle (r,4);
+        if (on && sidebar && ! toggle)
+        {
+            g.setColour (accent);
+            g.fillRect (r.withTop (r.getBottom()-2));
+        }
     }
     if (hasKeyboardFocus (true))
     {
         g.setColour (accent);
-        g.drawRoundedRectangle (r,8,1);
+        g.drawRoundedRectangle (r,4,1);
     }
-    const bool bright = hover || on || sidebar || glyph == 22;
+    const bool bright = hover || on || glyph == 22;
     g.setColour (! isEnabled() ? kTextMuted : bright ? accent : kTextSecondary);
-    icon (g,glyph,glyphOnly ? r.getCentreX()-8 : 11,r.getCentreY()-8);
+    if (! textOnly) icon (g,glyph,glyphOnly ? r.getCentreX()-8 : 9,r.getCentreY()-8);
     if (! glyphOnly)
     {
         g.setColour (! isEnabled() ? kTextMuted : on || hover ? kTextPrimary : kTextSecondary.brighter (.22f));
-        g.setFont (VoxRackLookAndFeel::makeFont (sidebar ? 16.5f : 15.5f,on));
-        g.drawFittedText (getButtonText(),getLocalBounds().withTrimmedLeft (sidebar ? 38 : 33).withTrimmedRight (5),
-                          juce::Justification::centredLeft,1,.86f);
+        g.setFont (VoxRackLookAndFeel::makeFont (sidebar ? 14.5f : 14.f,on));
+        g.drawFittedText (getButtonText(),textOnly ? getLocalBounds().reduced (4,0) : getLocalBounds().withTrimmedLeft (32).withTrimmedRight (5),
+                          textOnly ? juce::Justification::centred : juce::Justification::centredLeft,1,.86f);
     }
     if (toggle || (glyph == console && getProperties().contains ("activity")))
     {
         g.setColour (on || ! toggle ? kWarningAmber : kBorderLight);
-        g.fillEllipse (r.getRight() - (glyphOnly ? 8.f : 17.f), glyphOnly ? r.getY()+3 : r.getCentreY()-3, 6, 6);
+        g.fillEllipse (r.getRight() - (glyphOnly || textOnly ? 8.f : 10.f), glyphOnly || textOnly ? r.getY()+3 : r.getCentreY()-3, 6, 6);
     }
 }
 
@@ -189,10 +196,16 @@ void TopBarComponent::UpdatePillButton::paintButton (juce::Graphics& g, bool hov
 
 TopBarComponent::TopBarComponent()
 {
-    // The toolbar and sidebar frame the workspace. Only their controls handle input.
+    // Let pointer events pass through to the workspace below the two toolbars.
     setInterceptsMouseClicks (false, true);
     sidebarButton_.setComponentID ("sidebar");
-    sidebarButton_.onClick = [this] { toggleSidebar(); };
+    sidebarButton_.setButtonText (u8 ("通道"));
+    sidebarButton_.setTooltip (u8 ("显示或收起选中通道"));
+    sidebarButton_.onClick = [this] { if (onToggleInspector) onToggleInspector(); };
+    browserButton_.setComponentID ("browser");
+    browserButton_.setTooltip (u8 ("浏览场景、效果和歌单"));
+    browserButton_.onClick = [this] { if (onToggleBrowser) onToggleBrowser(); };
+    addAndMakeVisible (browserButton_);
     editorButton_.setComponentID ("editor");
     editorButton_.onClick = [this] { if (onToggleEditor) onToggleEditor(); };
     setEditorVisible (true);
@@ -210,6 +223,11 @@ TopBarComponent::TopBarComponent()
     statusLabel_.setJustificationType (juce::Justification::centredLeft);
     statusLabel_.setMinimumHorizontalScale (0.75f);
     addAndMakeVisible (statusLabel_);
+
+    routeButton_.setComponentID ("checkOutput");
+    routeButton_.setColour (juce::TextButton::buttonColourId, kWarningAmber);
+    routeButton_.onClick = [this] { if (routeButton_.isEnabled() && onCheckOutput) onCheckOutput(); };
+    addChildComponent (routeButton_);
 
     rackButton_.setComponentID ("rack");
     panicButton_.setComponentID ("panic");
@@ -357,6 +375,7 @@ void TopBarComponent::setSafety (bool locked, bool silent)
     panicButton_.setButtonText (silent ? u8 ("恢复输出") : u8 ("紧急静音"));
     liveButton_.setButtonText (locked ? u8 ("演出锁定") : u8 ("现场控制"));
     settingsButton_.setEnabled (! locked);
+    routeButton_.setEnabled (! locked);
     feedbackButton_.setEnabled (! locked);
     aiTuningButton_.setEnabled (! locked);
     updatePillButton_.setEnabled (! locked);
@@ -437,6 +456,7 @@ void TopBarComponent::setActiveSceneId (const juce::String& activePresetId)
         if (selected) name = btn->getButtonText();
     }
     manageScenes_.setButtonText (name+u8 ("  ▾"));
+    resized();
     manageScenes_.setTooltip (u8 ("切换和管理场景   /   ")+name);
 }
 
@@ -491,6 +511,20 @@ RecordStemSelection TopBarComponent::getStemSelection() const noexcept
     return sel;
 }
 
+void TopBarComponent::setRouteHint (const MonitorRoute* route)
+{
+    if (route && (route->output != hintedOutput_ || route->system != hintedDefault_))
+    {
+        hintedOutput_ = route->output;
+        hintedDefault_ = route->system;
+        routeButton_.setTooltip (route->description());
+        routeButton_.setTitle (route->description());
+    }
+    if (routeButton_.isVisible() == (route != nullptr)) return;
+    routeButton_.setVisible (route != nullptr);
+    resized();
+}
+
 void TopBarComponent::setStatusMessage (const juce::String& message, bool isError)
 {
     statusLabel_.setTooltip (message);
@@ -523,8 +557,7 @@ juce::String TopBarComponent::formatTimeMmSs (double seconds)
 
 Rect TopBarComponent::workspaceBounds() const
 {
-    const int sidebar = getWidth() < 1080 ? 0 : (collapsed_ || getWidth() < 1184 ? 56 : 160);
-    return getLocalBounds().withTrimmedTop (56).withTrimmedLeft (sidebar);
+    return getLocalBounds().withTrimmedTop (getHeight() < 680 ? 70 : 84);
 }
 
 void TopBarComponent::setEditorVisible (bool visible)
@@ -534,109 +567,58 @@ void TopBarComponent::setEditorVisible (bool visible)
         + juce::KeyPress ('E',juce::ModifierKeys::commandModifier,0).getTextDescription());
 }
 
-void TopBarComponent::toggleSidebar()
+void TopBarComponent::setDocks (bool inspectorOpen, bool browserOpen)
 {
-    if (getWidth() >= 1184)
-    {
-        collapsed_ = ! collapsed_;
-        resized();
-        repaint();
-        if (onLayoutChange) onLayoutChange();
-        return;
-    }
-
-    // Preserve the minimum working width on compact displays.
-    juce::PopupMenu menu;
-    auto item = [&] (NavButton& b)
-    {
-        juce::Component::SafePointer<NavButton> target (&b);
-        menu.addItem (b.getButtonText(), b.isEnabled(), b.getToggleState(),
-                      [target] { if (target) target->triggerClick(); });
-    };
-    for (auto* b : { &rackButton_, &proButton_, &consoleButton_, &stageButton_, &singingButton_, &studioButton_, &liveButton_ })
-        item (*b);
-    menu.addSeparator();
-    for (auto* b : { &editorButton_, &cueButton_, &padButton_, &lowLatencyButton_, &previewButton_ }) item (*b);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&sidebarButton_));
+    sidebarButton_.setToggleState (inspectorOpen, quiet);
+    browserButton_.setToggleState (browserOpen, quiet);
 }
 
 void TopBarComponent::paint (juce::Graphics& g)
 {
-    const auto workspace = workspaceBounds();
-    const int rail = workspace.getX();
-    const auto top = workspace.getY();
+    const int height = workspaceBounds().getY();
+    const int top = height == 70 ? 40 : 46;
     g.setColour (kToolbar);
-    g.fillRect (0,0,getWidth(),top);
+    g.fillRect (0, 0, getWidth(), top);
+    g.setColour (kPanelSurface);
+    g.fillRect (0, top, getWidth(), height-top);
     g.setColour (kBorder);
-    g.fillRect (0,top-1,getWidth(),1);
-    if (rail > 0)
+    g.fillRect (0, height-1, getWidth(), 1);
+    g.fillRect (liveButton_.getRight()+3, top+6, 1, height-top-12);
+    constexpr float h[] { 8,16,23,14,6 };
+    for (int i=0;i<5;++i)
     {
-        g.setGradientFill (juce::ColourGradient (kPanelSurface, 0, static_cast<float> (top),
-                           kToolbar, 0, static_cast<float> (getHeight()), false));
-        g.fillRect (0,top,rail,getHeight()-top);
-        g.setColour (kBorder);
-        g.fillRect (rail-1,0,1,getHeight());
-        auto section = [&] (NavButton& first, const char* title)
-        {
-            if (rail == 56)
-            {
-                g.setColour (kBorder);
-                g.fillRect (13,first.getY()-10,30,1);
-                return;
-            }
-            g.setColour (kTextMuted);
-            g.setFont (VoxRackLookAndFeel::makeFont (13.5f,true));
-            g.drawText (u8 (title),20,first.getY()-26,110,24,juce::Justification::centredLeft);
-        };
-        section (rackButton_, "工作区");
-        section (editorButton_, "机架工具");
-        section (lowLatencyButton_, "监听");
+        g.setColour (i == 2 ? kWarningAmber : kAccentCyan);
+        g.fillRoundedRectangle (12.f+static_cast<float> (i)*4.5f,static_cast<float> (top)*.5f-h[i]*.5f,3,h[i],1.5f);
     }
-    if (brandLabel_.isVisible())
-        for (int i=0;i<5;++i)
-        {
-            const float h[] { 8,16,23,14,6 };
-            g.setColour (i == 2 ? kWarningAmber : kAccentCyan);
-            g.fillRoundedRectangle (12.f+static_cast<float> (i)*4.5f,28-h[i]*.5f,3,h[i],1.5f);
-        }
     const auto transport = recordButton_.getBounds().getUnion (openDirButton_.getBounds()).toFloat().expanded (4,3);
     g.setColour (kControlBg);
-    g.fillRoundedRectangle (transport,10);
+    g.fillRoundedRectangle (transport,4);
     g.setColour (isRecording_ ? kRecordCrimson.withAlpha (.6f) : kBorder);
-    g.drawRoundedRectangle (transport,10,1);
+    g.drawRoundedRectangle (transport,4,1);
     g.setColour (kBorderLight);
-    g.fillRect (recordTimerLabel_.getRight()+2,19,1,18);
+    g.fillRect (recordTimerLabel_.getRight()+2,top/2-9,1,18);
 }
 
 void TopBarComponent::resized()
 {
-    const auto workspace = workspaceBounds();
-    const auto rail = workspace.getX();
-    auto sidebar = getLocalBounds().withWidth (rail).withTrimmedTop (workspace.getY());
-    const int step = std::clamp ((sidebar.getHeight()-114)/12, 32, 43);
-    const int inset = rail == 56 ? 6 : 9;
-    auto place = [&] (NavButton& b)
-    {
-        b.setVisible (rail > 0);
-        b.setBounds (rail > 0 ? sidebar.removeFromTop (step).reduced (inset,0) : Rect());
-    };
-    sidebar.removeFromTop (34);
+    const int height = workspaceBounds().getY();
+    const int header = height == 70 ? 40 : 46;
+    auto tabs = Rect (4,header,getWidth()-8,height-header);
+    const int tabWidth = std::min (123, (tabs.getWidth()-16)/14);
     for (auto* b : { &rackButton_, &proButton_, &consoleButton_, &stageButton_, &singingButton_, &studioButton_, &liveButton_ })
-        place (*b);
-    sidebar.removeFromTop (34);
-    for (auto* b : { &editorButton_, &cueButton_, &padButton_ }) place (*b);
-    sidebar.removeFromTop (std::max (34, sidebar.getHeight()-2*step-12));
-    place (lowLatencyButton_);
-    place (previewButton_);
+        b->setBounds (tabs.removeFromLeft (tabWidth));
+    for (auto* b : { &previewButton_, &lowLatencyButton_ })
+        b->setBounds (tabs.removeFromRight (tabWidth));
+    tabs.removeFromLeft (8);
+    for (auto* b : { &sidebarButton_, &editorButton_, &cueButton_, &padButton_, &browserButton_ })
+        b->setBounds (tabs.removeFromLeft (std::min (tabWidth, (getWidth()-24-9*tabWidth)/5)));
 
-    const bool compact = getWidth() < 1184;
-    auto top = getLocalBounds().removeFromTop (56).reduced (0,12).withTrimmedRight (12);
-    auto left = top.removeFromLeft (compact ? 56 : 160);
+    const bool compact = getWidth() < (hasUpgrade() ? 1320 : 1220);
+    auto top = Rect (0,(header-30)/2,getWidth()-12,30);
+    auto left = top.removeFromLeft (compact ? 42 : 137);
     brandLabel_.setVisible (! compact);
-    brandLabel_.setBounds (compact ? Rect() : left.removeFromLeft (115).withTrimmedLeft (36));
-    sidebarButton_.setBounds (left.withSizeKeepingCentre (36,32));
-    sidebarButton_.setTooltip (u8 (compact ? "工作区菜单" : collapsed_ ? "展开侧边栏" : "收起侧边栏"));
-    top.removeFromLeft (8);
+    brandLabel_.setBounds (compact ? Rect() : left.withTrimmedLeft (38));
+    top.removeFromLeft (6);
     manageScenes_.setBounds (top.removeFromLeft (compact ? 98 : 122));
     top.removeFromLeft (4);
     saveSceneButton_.setBounds (top.removeFromLeft (32));
@@ -657,11 +639,27 @@ void TopBarComponent::resized()
     put (recordTimerLabel_,52);
     put (recordButton_,67);
     top.reduce (12,0);
+    if (routeButton_.isVisible())
+    {
+        const bool full = top.getWidth() >= 345;
+        routeButton_.setButtonText (full ? u8 ("耳返与系统默认不同 · 检查输出") : u8 ("检查输出"));
+        if (top.getWidth() < 200)
+        {
+            // Leave the status line available for device and recording errors.
+            top = top.expanded (0, 4);
+            routeButton_.setBounds (top.removeFromTop (22).withSizeKeepingCentre (80, 22));
+        }
+        else
+        {
+            routeButton_.setBounds (top.removeFromRight (full ? 218 : 80));
+            top.removeFromRight (6);
+        }
+    }
     for (auto& btn : sceneButtons_)
     {
         const bool fits = top.getWidth() >= 300;
-        btn->setVisible (fits);
-        btn->setBounds (fits ? top.removeFromLeft (90).reduced (2,1) : Rect());
+        btn->setVisible (fits && ! btn->getToggleState());
+        btn->setBounds (btn->isVisible() ? top.removeFromLeft (90).reduced (2,1) : Rect());
     }
     statusLabel_.setBounds (top);
 }

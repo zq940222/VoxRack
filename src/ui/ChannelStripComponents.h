@@ -33,6 +33,7 @@ public:
 
     std::function<void (InspectorTarget)> onInspectModule;
     std::function<void()> onOpenPluginSettings;
+    std::function<void (VocalChainParams::Module)> onAdvanced;
     std::function<void()> onParamsChanged;
     std::function<void (const juce::String& message, bool isError)> onStatusMessage;
 
@@ -57,6 +58,7 @@ private:
 
         void setModuleEnabled (bool enabled);
         void setSelected (bool selected);
+        void setLevel (float db);
 
         void paint (juce::Graphics& g) override;
         void resized() override;
@@ -64,6 +66,7 @@ private:
 
     private:
         juce::String title_;
+        int level_ = 0;
         bool enabled_ = false;
         bool selected_ = false;
         juce::Rectangle<int> dotBounds_;
@@ -103,7 +106,8 @@ private:
     juce::ToggleButton monoToStereoToggle_ { u8 ("单转双") };
 
     juce::Label builtInSectionLabel_;
-    std::array<std::unique_ptr<BuiltInModuleRow>, 4> moduleRows_;
+    std::array<std::unique_ptr<BuiltInModuleRow>, VocalChainParams::count> moduleRows_;
+    VocalChainParams::Order order_ = VocalChainParams::defaultOrder;
 
     juce::Label pluginSectionLabel_;
     std::array<std::unique_ptr<PluginSlotRow>, 4> pluginSlotRows_;
@@ -136,6 +140,8 @@ public:
     void syncFromEngine();
     void updateRealtime (float bgmPeakDb, float duckGrDb);
     void setWaveform (const std::vector<float>& peaks);
+    void chooseTrack() { importButton_.onClick(); }
+    const auto& waveform() const { return seekSlider_.peaks; }
 
     // juce::FileDragAndDropTarget
     bool isInterestedInFileDrag (const juce::StringArray& files) override;

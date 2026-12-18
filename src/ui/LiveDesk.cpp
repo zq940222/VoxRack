@@ -80,6 +80,8 @@ LiveDesk::LiveDesk (VoxRackEngine& e, StageComponent& stage, juce::File storage)
         s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 80, 23);
         s.setRange (Control::min (a), Control::max (a), 0.1);
         s.setTextValueSuffix (unit (a));
+        s.getProperties().set ("channelFader", true);
+        if (a == A::tune) s.getProperties().set ("percentage", true);
         s.setColour (juce::Slider::trackColourId, i < 2 ? kAccentCyan : i < 7 ? kAccentViolet : kAccentEmerald);
         s.onValueChange = [this, i, a] { command ({ a, static_cast<float> (levels_[i].getValue()), {} }); };
     }
@@ -779,7 +781,9 @@ void LiveDesk::paint (juce::Graphics& g)
         {
             auto track = row.removeFromLeft (row.getWidth()/(9-i)).reduced (3,0);
             const auto colour = levels_[i].findColour (juce::Slider::trackColourId);
-            panel (g,track,kPanelElevated);
+            panel (g,track,kControlBg);
+            g.setColour (colour);
+            g.fillRect (track.reduced (3,0).withHeight (3));
             text (g,track.removeFromTop (40),Control::title (static_cast<A> (i)),15,colour,true,mid);
         }
     }

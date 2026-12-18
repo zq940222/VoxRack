@@ -78,6 +78,9 @@ ProfessionalChannel::ProfessionalChannel (VoxRackEngine& engine) : engine_ (engi
     };
     for (int i = 0; i < 3; ++i)
     {
+        const auto accent = i == 0 ? kAccentCyan : i == 1 ? kAccentViolet : kWarningAmber;
+        bandOn_[idx (i)].setColour (juce::TextButton::buttonOnColourId, accent);
+        for (auto& slider : knobs_[idx (i)]) slider.setColour (juce::Slider::trackColourId, accent);
         addChildComponent (bandOn_[idx (i)]);
         bandOn_[idx (i)].onClick = [this, i] { editBand (i, -1); };
         for (int j = 0; j < 6; ++j) init (knobs_[idx (i)][idx (j)], i, j);
@@ -455,23 +458,31 @@ void ProfessionalChannel::drawChain (juce::Graphics& g, P p)
         const bool empty = insert && ! rack.isSlotOccupied (slot);
         const bool active = insert ? ! empty && ! rack.isSlotBypassed (slot) : p.enabled (p.order[idx (i)]);
         const auto accent = insert ? kAccentViolet : kAccentCyan;
-        const auto colour = active ? kAccentEmerald : kTextMuted;
+        const auto colour = active && ! p.bypass ? kAccentEmerald : kTextMuted;
         auto cell = cards_[idx (i)];
         drawPanel (g, cell, id == selected_ ? kSelected : kPanelSurface);
         g.setColour (drop_ == i ? kWarningAmber : id == selected_ ? accent : kBorder);
-        g.drawRoundedRectangle (cell.toFloat(), 7, drop_ == i ? 2.5f : 1.2f);
+        g.drawRoundedRectangle (cell.toFloat(), 5, drop_ == i ? 2.5f : 1.2f);
+        if (i != P::count-1 && i != fx-1)
+        {
+            const float x = static_cast<float> (cell.getRight()) + 1;
+            const float y = static_cast<float> (cell.getCentreY());
+            g.setColour (kTextMuted);
+            g.drawLine (x, y-3, x+3, y, 1.2f);
+            g.drawLine (x+3, y, x, y+3, 1.2f);
+        }
         cell = cell.reduced (11, 3);
         auto head = cell.removeFromTop (23);
         label (g, head.removeFromLeft (26), insert ? "P" + Str (slot + 1) : "0" + Str (i + 1), accent, 12, true);
         const auto dot = head.removeFromRight (12).withSizeKeepingCentre (9, 9).toFloat();
         g.setColour (colour);
-        if (active) g.fillEllipse (dot);
+        if (active && ! p.bypass) g.fillEllipse (dot);
         else if (! empty) g.drawEllipse (dot, 1.5f);
         if (insert)
         {
             label (g, head, empty ? u8 ("空插槽") : rack.getSlotDisplayName (slot), empty ? kTextSecondary : kTextPrimary, 14, true);
             const auto m = rack.performance (slot);
-            label (g, cell, empty ? u8 ("双击添加插件") : ! active ? u8 ("插件已旁通")
+            label (g, cell, empty ? u8 ("双击浏览效果器") : ! active || p.bypass ? u8 ("插件已旁通")
                 : "IN  " + level (m.inputDb) + "     OUT  " + level (m.outputDb) + "   dBFS", kTextSecondary, 12);
             continue;
         }

@@ -16,6 +16,7 @@ public:
     void tick();
     void resetComparisons();
     void setFloating (bool);
+    void inspectModule (VocalChainParams::Module module) { select (module); }
 
     void paint (juce::Graphics&) override;
     void resized() override;

@@ -75,7 +75,7 @@ juce::String VoxRackLookAndFeel::getPreferredFontName()
 juce::Font VoxRackLookAndFeel::makeFont (float height, bool bold)
 {
     return juce::Font (juce::FontOptions (getPreferredFontName(),
-                                          height * 1.16f,
+                                          height * 1.12f,
                                           bold ? juce::Font::bold : juce::Font::plain));
 }
 
@@ -120,7 +120,7 @@ void VoxRackLookAndFeel::drawRotarySlider (juce::Graphics& g,
 
     const float radius = diameter * 0.5f;
     const auto centre = bounds.getCentre();
-    const float arcRadius = radius - (diameter >= 40 ? 3.8f : 1.4f);
+    const float arcRadius = radius - (diameter >= 40 ? 3.8f : .85f);
     const float angle = rotaryStartAngle + sliderPosProportional * (rotaryEndAngle - rotaryStartAngle);
     const auto accent = slider.findColour (juce::Slider::rotarySliderFillColourId);
 
@@ -145,19 +145,18 @@ void VoxRackLookAndFeel::drawRotarySlider (juce::Graphics& g,
         }
     }
     arc (rotaryStartAngle, rotaryEndAngle, theme::kBorderLight);
-    arc (rotaryStartAngle, angle, hover ? colour.brighter (.2f) : colour);
-    const auto r = std::max (2.f, arcRadius - thickness - .45f);
-    const auto disc = bounds.withSizeKeepingCentre (r*2,r*2);
-    g.setColour (juce::Colours::black.withAlpha (.65f));
-    g.fillEllipse (disc.expanded (1).translated (0,1.25f));
-    juce::ColourGradient rim (juce::Colour (0xffb4c6d9), disc.getX(), disc.getY(),
-                              juce::Colour (0xff516683), disc.getRight(), disc.getBottom(), false);
-    rim.addColour (.6, theme::kControlBg);
-    g.setGradientFill (rim);
+    const bool bipolar = juce::approximatelyEqual (-slider.getMinimum(), slider.getMaximum());
+    const float zero = bipolar ? (rotaryStartAngle + rotaryEndAngle) * .5f : rotaryStartAngle;
+    arc (std::min (zero, angle), std::max (zero, angle), hover ? colour.brighter (.15f) : colour);
+    const float r = std::max (2.f, arcRadius - thickness - 1.f);
+    const auto disc = bounds.withSizeKeepingCentre (r*2, r*2);
+    g.setColour (theme::kBackground);
+    g.fillEllipse (disc.translated (0, 1.5f));
+    g.setGradientFill (juce::ColourGradient (theme::kBorderLight, centre.x, disc.getY(),
+                       theme::kPanelElevated, centre.x, disc.getBottom(), false));
     g.fillEllipse (disc);
-    g.setGradientFill (juce::ColourGradient (hover ? theme::kBorderLight.brighter (.18f) : theme::kBorderLight,
-                       centre.x,disc.getY(),theme::kControlBg,centre.x,disc.getBottom(),false));
-    g.fillEllipse (disc.reduced (1.15f));
+    g.setColour (hover ? colour : theme::kTextMuted.withAlpha (.45f));
+    g.drawEllipse (disc, 1.f);
     const juce::Point<float> direction (std::sin (angle), -std::cos (angle));
     g.setColour (slider.isEnabled() ? theme::kTextPrimary : theme::kTextMuted);
     g.drawLine ({centre + direction * (.32f*r), centre + direction * (.95f*r)}, 2.f);
@@ -190,8 +189,10 @@ void VoxRackLookAndFeel::drawLinearSlider (juce::Graphics& g,
         if (channel && height >= 80)
         {
             g.setFont (makeFont (11.8f));
-            for (int db : { 12, 6, 0, -6, -12, -18, -24, -36, -48, -60 })
+            const bool percent = slider.getProperties().contains ("percentage");
+            const auto tick = [&] (int db)
             {
+                if (db > slider.getMaximum() || db < slider.getMinimum()) return;
                 const auto at = bottom - (bottom - top) * static_cast<float> (slider.valueToProportionOfLength (db));
                 g.setColour (db == 0 ? theme::kWarningAmber : theme::kTextMuted);
                 if (numbered && (db != -48 || height >= 360))
@@ -199,7 +200,11 @@ void VoxRackLookAndFeel::drawLinearSlider (juce::Graphics& g,
                                       juce::Justification::centredRight, 1, .72f);
                 else if (! numbered) g.drawLine (cx-17,at,cx-9,at,1);
                 g.drawLine (cx+9,at,cx+(db == 0 ? 22.f : 17.f),at,db == 0 ? 1.6f : 1.f);
-            }
+            };
+            if (percent)
+                for (int value : { 0, 20, 40, 60, 80, 100 }) tick (value);
+            else
+                for (int db : { 12, 6, 0, -6, -12, -18, -24, -36, -48, -60 }) tick (db);
         }
         else if (width >= 32 && height > 36)
         {
@@ -214,13 +219,7 @@ void VoxRackLookAndFeel::drawLinearSlider (juce::Graphics& g,
                             .withCentre ({cx,pos});
         g.setColour (juce::Colours::black.withAlpha (.65f));
         g.fillRoundedRectangle (cap.expanded (1.3f).translated (0,2),4);
-        juce::ColourGradient aluminium (juce::Colour (0xfff4f9ff), cx, cap.getY(),
-                                         juce::Colour (0xff546581), cx, cap.getBottom(), false);
-        aluminium.addColour (.15, juce::Colour (0xffb4c4d9));
-        aluminium.addColour (.42, juce::Colour (0xff798ba3));
-        aluminium.addColour (.64, juce::Colour (0xffc8d7e7));
-        aluminium.addColour (.88, juce::Colour (0xffa5b8cc));
-        g.setGradientFill (aluminium);
+        g.setColour (slider.isEnabled() ? theme::kTextPrimary : theme::kTextMuted);
         g.fillRoundedRectangle (cap,3);
         g.setColour (theme::kBackground);
         g.fillRect (cap.withSizeKeepingCentre (cap.getWidth(),5));
@@ -297,7 +296,7 @@ void VoxRackLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& 
                                                const juce::Colour& colour, bool hover, bool down)
 {
     const auto r = b.getLocalBounds().toFloat().reduced (.65f);
-    const float radius = std::min (9.f,r.getHeight()*.28f);
+    const float radius = std::min (4.f,r.getHeight()*.20f);
     const bool on = b.getToggleState();
     const bool quiet = b.getProperties().contains ("quiet");
     auto fill = on ? theme::kPanelSurface.interpolatedWith (colour,.17f) : colour;
@@ -659,15 +658,27 @@ LabeledKnob::LabeledKnob (const juce::String& title, const juce::String& suffix)
     titleLabel_.setColour (juce::Label::textColourId, theme::kTextSecondary);
     addAndMakeVisible (titleLabel_);
 
-    slider_.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    slider_.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+    slider_.setVelocityModeParameters (1.0, 1, 0.0, false);
+    slider_.setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
     slider_.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 64, 15);
     slider_.setTextValueSuffix (suffix);
     addAndMakeVisible (slider_);
 }
 
-void LabeledKnob::setRange (double minVal, double maxVal, double interval, double skewMidpoint)
+void LabeledKnob::setRange (double minVal, double maxVal, double interval, double reset, double skewMidpoint)
 {
     slider_.setRange (minVal, maxVal, interval);
+    slider_.setDoubleClickReturnValue (true, reset, juce::ModifierKeys::commandModifier);
+   #if JUCE_MAC
+    const auto modifier = "Cmd";
+   #else
+    const auto modifier = "Ctrl";
+   #endif
+    slider_.setTooltip (u8 ("上拖增大，下拖减小。按住 Shift 再拖动可微调。\n双击或 ")
+                        + modifier
+                        + u8 (" + 单击恢复 ") + slider_.getTextFromValue (reset)
+                        + u8 ("。点击数值直接输入。"));
     if (skewMidpoint > minVal && skewMidpoint < maxVal)
         slider_.setSkewFactorFromMidPoint (skewMidpoint);
 }

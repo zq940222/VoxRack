@@ -35,13 +35,35 @@ MainComponent::MainComponent()
 
     setWantsKeyboardFocus (true);
     addAndMakeVisible (topBar_);
-    addAndMakeVisible (micStrip_);
-    addAndMakeVisible (bgmStrip_);
-    addAndMakeVisible (fxStrip_);
-    addAndMakeVisible (masterStrip_);
-    addAndMakeVisible (inspector_);
-    addChildComponent (cuePanel_);
-    addChildComponent (padPanel_);
+    addAndMakeVisible (transport_);
+    transport_.onTrack = [this] { showPanel (TopBarComponent::stage); };
+    transport_.onPlay = [this] { stage_.togglePlay(); };
+    transport_.onSeek = [this] (double seconds) { stage_.seek (seconds); };
+    transport_.onSettings = [this] { openSettingsWindow (0); };
+    addAndMakeVisible (rack_);
+    addAndMakeVisible (browser_);
+    rack_.setDock (&inspector_);
+    rack_.onChange = [this]
+    {
+        micStrip_.syncFromEngine();
+        bgmStrip_.syncFromEngine();
+        fxStrip_.syncFromEngine();
+        if (cuePanel_.isVisible()) cuePanel_.sync();
+    };
+    rack_.onMix = [this] { showPanel (TopBarComponent::console); };
+    rack_.onStage = transport_.onTrack;
+    browser_.onManage = [this] { openSceneMenu(); };
+    browser_.onSong = [this] (int index) { stage_.chooseSong (index); };
+    browser_.onScene = [this] (const auto& id) { handleSelectScene (id); };
+    browser_.onEffect = [this] (int index)
+    {
+        if (index == VocalChainParams::dynamic || index == VocalChainParams::multiband)
+            micStrip_.onAdvanced (static_cast<VocalChainParams::Module> (index));
+        else
+            selectInspectorTarget (index == VocalChainParams::count ? InspectorTarget::FxBus
+                                                                     : static_cast<InspectorTarget> (index));
+    };
+    rack_.onDocks = [this] { resized(); };
     addChildComponent (stage_);
     stage_.onStatus = [this] (const juce::String& message, bool error)
     {
@@ -143,7 +165,18 @@ MainComponent::MainComponent()
     {
         topBar_.setStatusMessage (message, error);
     };
-    topBar_.onLayoutChange = [this] { resized(); };
+    topBar_.onToggleInspector = [this]
+    {
+        if (rack_.isVisible()) return rack_.toggleInspector();
+        showPanel (TopBarComponent::inspector);
+        if (! rack_.hasInspector()) rack_.toggleInspector();
+    };
+    topBar_.onToggleBrowser = [this]
+    {
+        if (rack_.isVisible() || getWidth() >= 1240) return rack_.toggleBrowser();
+        compactBrowserOpen_ = ! compactBrowserOpen_;
+        resized();
+    };
     topBar_.onToggleEditor = [this] { toggleEditor(); };
     topBar_.onPanel = [this] (auto panel) { showPanel (panel); };
     topBar_.onPreview = [this] (bool enabled)
@@ -184,9 +217,19 @@ MainComponent::MainComponent()
     };
     topBar_.onOpenFeedbackClicked = [this] { openSettingsWindow (SettingsContentComponent::feedbackTab); };
     topBar_.onOpenSettingsClicked = [this] { openSettingsWindow (0); };
+    topBar_.onCheckOutput = [this]
+    {
+        openSettingsWindow (0);
+        if (settingsWindow_) routeHint_.acknowledge();
+    };
 
     // Wire ChannelStrip & Inspector cross-sync callbacks
     micStrip_.onInspectModule = [this] (InspectorTarget target) { selectInspectorTarget (target); };
+    micStrip_.onAdvanced = [this] (auto module)
+    {
+        showPanel (TopBarComponent::professional);
+        professional_.inspectModule (module);
+    };
     micStrip_.onOpenPluginSettings = [this] { openSettingsWindow (1); };
     micStrip_.onParamsChanged = [this] { inspector_.syncFromEngine(); professional_.sync(); };
     micStrip_.onStatusMessage = [this] (const juce::String& msg, bool isErr)
@@ -603,6 +646,7 @@ void MainComponent::refreshSceneButtons()
     for (const auto& p : factoryPresets_) sceneOrder_.add (p.id);
     for (const auto& p : userPresetsCopy) if (! p.favorite) sceneOrder_.add (p.id);
     topBar_.setScenes (factoryPresets_, userPresetsCopy, activeIdCopy);
+    browser_.setScenes (factoryPresets_, userPresetsCopy);
     live_.setScenes (factoryPresets_, userPresetsCopy);
     studio_.setScenes (factoryPresets_, userPresetsCopy);
     stage_.setScenes (factoryPresets_, userPresetsCopy);
@@ -713,15 +757,13 @@ void MainComponent::showPanel (TopBarComponent::Panel panel)
     stage_.setVisible (panel == TopBarComponent::stage);
     if (! floating) professional_.setVisible (panel == TopBarComponent::professional);
     if (professional_.isVisible()) professional_.sync();
-    micStrip_.setVisible (! fullPage);
-    bgmStrip_.setVisible (! fullPage);
-    fxStrip_.setVisible (! fullPage);
-    masterStrip_.setVisible (! fullPage);
+    rack_.setVisible (! fullPage);
     const bool showEditor = panel == TopBarComponent::inspector && ! editorHidden_;
-    inspector_.setVisible (showEditor);
+    rack_.setDock (showEditor ? static_cast<juce::Component*> (&inspector_)
+                 : panel == TopBarComponent::cue ? static_cast<juce::Component*> (&cuePanel_)
+                 : panel == TopBarComponent::pads ? static_cast<juce::Component*> (&padPanel_) : nullptr);
+    compactBrowserOpen_ = false;
     topBar_.setEditorVisible (showEditor);
-    cuePanel_.setVisible (panel == TopBarComponent::cue);
-    padPanel_.setVisible (panel == TopBarComponent::pads);
     if (cuePanel_.isVisible()) cuePanel_.sync();
     resized();
     topBar_.setLiveState (panel_, engine_.streamPreview(), engine_.getMixerParams().lowLatency);
@@ -731,6 +773,7 @@ void MainComponent::selectInspectorTarget (InspectorTarget target)
 {
     editorHidden_ = false;
     showPanel (TopBarComponent::inspector);
+    rack_.selectTrack (target == InspectorTarget::FxBus ? 2 : 0);
     inspector_.setTarget (target);
     micStrip_.setSelectedInspector (target);
     fxStrip_.setSelectedInspector (target);
@@ -1456,9 +1499,28 @@ void MainComponent::timerCallback()
     if (console_.isVisible()) console_.tick();
     topBar_.setConsoleActivity (engine_.console().links().online (MixConsole::Links::desktop), console_.returnEnabled());
     const auto levels = engine_.getMeterLevels();
-    topBar_.setLiveState (panel_, engine_.streamPreview(), engine_.getMixerParams().lowLatency);
+    if (transport_.isVisible()) transport_.tick (levels);
+    const auto mixer = engine_.getMixerParams();
+    topBar_.setLiveState (panel_, engine_.streamPreview(), mixer.lowLatency);
 
-    if (micStrip_.isVisible())
+    if (! audioOnline_ || ! mixer.softwareMonitorEnabled || engine_.silenced()
+        || engine_.streamPreview() || engine_.studio().playing())
+    {
+        routeHint_.setRoute ({});
+        routeCheckTicks_ = 0;
+    }
+    else
+    {
+        if (routeCheckTicks_ == 0)
+            routeHint_.setRoute (MonitorRoute::read (engine_.getPrimaryDeviceManager()));
+        routeCheckTicks_ = (routeCheckTicks_ + 1) % 15;
+        routeHint_.observe (levels.micPeakDb, levels.monitorPeakDb);
+    }
+    topBar_.setRouteHint (routeHint_.visible() ? &routeHint_.devices() : nullptr);
+
+    rack_.tick (levels);
+    browser_.tick (activePresetId_);
+    if (rack_.isVisible())
     {
         micStrip_.updateMeter (levels.micPeakDb);
         bgmStrip_.updateRealtime (levels.bgmPeakDb, levels.duckGrDb);
@@ -1502,8 +1564,28 @@ void MainComponent::paint (juce::Graphics& g)
 
 void MainComponent::resized()
 {
-    topBar_.setBounds (getLocalBounds());
-    auto body = topBar_.workspaceBounds().reduced (8);
+    auto content = getLocalBounds();
+    transport_.setVisible (rack_.isVisible() || getHeight() >= 720);
+    if (transport_.isVisible()) transport_.setBounds (content.removeFromBottom (48));
+    topBar_.setBounds (content);
+    auto body = topBar_.workspaceBounds().reduced (6);
+    const bool rack = rack_.isVisible();
+    rack_.setBounds (body);
+    const bool overlay = ! rack && getWidth() < 1240;
+    browser_.setVisible (overlay ? compactBrowserOpen_ : rack_.hasBrowser());
+    if (browser_.isVisible())
+    {
+        if (rack)
+            browser_.setBounds (rack_.browserBounds().translated (body.getX(), body.getY()));
+        else
+        {
+            const int width = std::clamp (body.getWidth()/6, 205, 305);
+            browser_.setBounds (body.withLeft (body.getRight()-width));
+            if (! overlay) body.removeFromRight (width+5);
+        }
+        browser_.toFront (false);
+    }
+    topBar_.setDocks (rack && rack_.hasInspector(), browser_.isVisible());
     guide_.setBounds (body);
     live_.setBounds (body);
     singing_.setBounds (body);
@@ -1511,33 +1593,6 @@ void MainComponent::resized()
     stage_.setBounds (body);
     console_.setBounds (body);
     if (professional_.getParentComponent() == this) professional_.setBounds (body);
-
-    // Bottom docked effect inspector (~208px)
-    const int inspectorH = std::clamp (static_cast<int> (static_cast<float> (body.getHeight()) * 0.31f), 192, 232);
-    const bool hideDock = editorHidden_ && panel_ == TopBarComponent::inspector;
-    const auto dock = body.removeFromBottom (hideDock ? 0 : inspectorH);
-    if (! hideDock)
-    {
-        inspector_.setBounds (dock);
-        cuePanel_.setBounds (dock);
-        padPanel_.setBounds (dock);
-        body.removeFromBottom (8);
-    }
-
-    // 4 vertical channel strips side-by-side
-    const int gap = 8;
-    const float totalW = static_cast<float> (body.getWidth() - gap * 3);
-    const int micW = static_cast<int> (totalW * 0.30f);
-    const int bgmW = static_cast<int> (totalW * 0.26f);
-    const int fxW = static_cast<int> (totalW * 0.22f);
-
-    micStrip_.setBounds (body.removeFromLeft (micW));
-    body.removeFromLeft (gap);
-    bgmStrip_.setBounds (body.removeFromLeft (bgmW));
-    body.removeFromLeft (gap);
-    fxStrip_.setBounds (body.removeFromLeft (fxW));
-    body.removeFromLeft (gap);
-    masterStrip_.setBounds (body);
 }
 
 } // namespace voxrack

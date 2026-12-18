@@ -31,7 +31,7 @@ private:
     void paintListBoxItem (int, juce::Graphics&, int, int, bool) override;
     void selectedRowsChanged (int) override;
     void listBoxItemDoubleClicked (int, const juce::MouseEvent&) override;
-    void changeListenerCallback (juce::ChangeBroadcaster*) override { repaint (waves_); }
+    void changeListenerCallback (juce::ChangeBroadcaster*) override { repaint (waves_); repaint (overview_); }
     void filter();
     void load (int index, bool compare = false);
     void assign (int);
@@ -44,7 +44,11 @@ private:
     void play();
     void pause();
     void restart();
-    void zoom (double);
+    void zoom (double, int focusX = -1);
+    void navigate (int x);
+    Rect overview_;
+    bool navigating_ = false;
+    juce::TextButton zoomSelection_ { u8 ("放大选区") };
     Frame frameAt (int) const;
     int xFor (Frame) const;
     void drawWaves (juce::Graphics&);

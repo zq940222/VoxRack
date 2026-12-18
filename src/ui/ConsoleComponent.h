@@ -34,6 +34,9 @@ private:
     void optionsMenu();
     void inputMenu();
     void pluginMenu (int);
+    void browseEffects (int channel, int slot);
+    void toggleRoute (int channel, int bus);
+    void setPan (int channel, int x);
     void deviceMenu (Links::Port);
     void presets();
     void savePreset (bool routes);
@@ -53,6 +56,10 @@ private:
     juce::File storage_;
     std::unique_ptr<juce::FileChooser> chooser_;
     int selected_ = 0, first_ = 0, last_ = 0, drag_ = -1;
+    int panDrag_ = -1;
+    float dragGain_ = 0;
+    bool fineGain_ = false;
+    Rect pans_[P::count];
     uint64_t revision_ = 0;
     bool matrix_ = false, groups_ = false, failedRestore_ = false;
     Rect area_, sidebar_, bus_, strips_[P::count], routes_[P::count][4], faders_[P::count];

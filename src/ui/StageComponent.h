@@ -21,6 +21,7 @@ public:
     void save();
     void excludeSongOverrides (ScenePreset&) const;
     void seek (double seconds);
+    void togglePlay() { play_.onClick(); }
     void tick();
     Setlist& songs() { return set_; }
     bool chooseSong (int index) { return select (index, player_.isPlaying()); }

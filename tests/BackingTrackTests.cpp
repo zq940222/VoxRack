@@ -118,6 +118,21 @@ private:
         strip.updateRealtime (-18, 0);
         expectWithinAbsoluteError (seek->getValue(), 0.75, 0.001);
 
+        beginTest ("Stage seeks only when the left click starts and ends on its waveform");
+        stage.setSize (1012, 572);
+        auto release = [&] (int modifiers, float startY)
+        {
+            const juce::Point<float> end { 638, 150 };
+            stage.mouseUp ({ juce::Desktop::getInstance().getMainMouseSource(), end,
+                             juce::ModifierKeys (modifiers), 1, 0, 0, 0, 0, &stage, &stage,
+                             {}, { end.x, startY }, {}, 1, false });
+        };
+        release (juce::ModifierKeys::rightButtonModifier, 150);
+        release (juce::ModifierKeys::leftButtonModifier, 50);
+        expectWithinAbsoluteError (player.getPositionSeconds(), 1.5, 0.001);
+        release (juce::ModifierKeys::leftButtonModifier, 150);
+        expectWithinAbsoluteError (player.getPositionSeconds(), 1.0, 0.01);
+
         beginTest ("Rack seeks outside A-B leave the loop and keep the song's markers");
         auto& options = stage.songs().active()->options;
         options = { 0, 1, 0.5, 1.0, true };

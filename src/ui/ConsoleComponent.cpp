@@ -1,4 +1,5 @@
 #include "ui/ConsoleComponent.h"
+#include "ui/PluginBrowser.h"
 
 namespace voxrack {
 namespace {
@@ -387,6 +388,7 @@ void ConsoleComponent::pluginMenu (int slot)
 {
     auto& rack = desk_.rack (selected_);
     juce::PopupMenu menu;
+    if (! rack.isSlotOccupied (slot) && ! locked()) return browseEffects (selected_, slot);
     if (rack.isSlotOccupied (slot))
     {
         menu.addItem (1, u8 ("打开编辑器"));
@@ -395,12 +397,10 @@ void ConsoleComponent::pluginMenu (int slot)
         menu.addItem (4, u8 ("下移"), ! locked() && slot < 3);
         menu.addItem (5, u8 ("移除"), ! locked());
     }
-    const auto types = plugins_.getKnownPlugins().getTypes();
+    menu.addItem (7, u8 ("浏览 / 替换效果…"), ! locked());
     menu.addItem (6, u8 ("扫描 / 管理插件"));
-    for (int i = 0; i < types.size(); ++i)
-        if (! types[i].isInstrument) menu.addItem (10 + i, types[i].name + u8 (" · ") + types[i].pluginFormatName, ! locked());
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (inserts_[slot]),
-        [self = Safe (this), slot, i = selected_, rev = revision_, types] (int id)
+        [self = Safe (this), slot, i = selected_, rev = revision_] (int id)
     {
         if (! self || self->revision_ != rev || ! id) return;
         auto& chain = self->desk_.rack (i);
@@ -410,20 +410,27 @@ void ConsoleComponent::pluginMenu (int slot)
         if (id == 2) chain.setSlotBypassed (slot, ! chain.isSlotBypassed (slot));
         if (id == 3 || id == 4) chain.moveSlot (slot, id == 3 ? slot - 1 : slot + 1);
         if (id == 5) chain.clearSlot (slot);
-        if (id >= 10)
+        if (id == 7) return self->browseEffects (i, slot);
+        self->sync();
+    });
+}
+
+void ConsoleComponent::browseEffects (int i, int slot)
+{
+    auto self = Safe (this);
+    PluginBrowser::open (*this, plugins_, p_.channels[i].name + u8 ("   /   插槽 ") + Str (slot + 1),
+        [self, i, slot, rev = revision_] (const auto& desc)
         {
-            const auto desc = types[id - 10];
-            chain.insertAsync (slot, desc,
-                [self, rev] { return self && self->revision_ == rev && ! self->locked(); },
+            if (! self || self->revision_ != rev || self->locked() || ! self->isEnabled()) return;
+            self->desk_.rack (i).insertAsync (slot, desc,
+                [self, rev] { return self && self->revision_ == rev && ! self->locked() && self->isEnabled(); },
                 [self, desc, rev] (bool loaded)
                 {
                     if (! self || self->revision_ != rev) return;
                     if (! loaded) return self->report (u8 ("隔离加载失败或已取消，未替换插槽 ") + desc.name, true);
                     self->sync();
                 });
-        }
-        self->sync();
-    });
+        }, [self] { if (self && self->onPlugins) self->onPlugins(); });
 }
 
 void ConsoleComponent::deviceMenu (Links::Port port)
@@ -612,7 +619,12 @@ void ConsoleComponent::resized()
             const auto& c = p_.channels[i];
             if (c.source == P::empty || c.hidden) continue;
             auto r = strips_[i] = strips.removeFromLeft (c.folded ? 64 : width).reduced (3, 0);
-            faders_[i] = r.withTrimmedTop (119).withTrimmedBottom (79);
+            auto route = r.reduced (7, 6).withTrimmedTop (78).withHeight (21);
+            if (! c.folded)
+                for (int d = 0; d < 4; ++d)
+                    routes_[i][d] = route.removeFromLeft (route.getWidth() / (4-d)).reduced (2, 1);
+            pans_[i] = r.reduced (11, 0).withTrimmedTop (109).withHeight (18);
+            faders_[i] = r.withTrimmedTop (146).withTrimmedBottom (79);
         }
     }
     prev_.setEnabled (first_ > 0);
@@ -675,6 +687,8 @@ void ConsoleComponent::drawStrip (juce::Graphics& g, int i)
         g.setColour (accent);
         g.drawRoundedRectangle (r.toFloat().reduced (0.75f), 9, 1.5f);
     }
+    g.setColour (accent);
+    g.fillRect (r.reduced (3, 0).withHeight (3));
     r = r.reduced (7, 6);
     auto header = r.removeFromTop (23);
     fill (g, header, accent.withAlpha (0.14f), 4);
@@ -683,17 +697,28 @@ void ConsoleComponent::drawStrip (juce::Graphics& g, int i)
     if (! c.folded)
     {
         auto row = r.removeFromTop (23);
-        text (g, row, portName (c), kTextSecondary, 12, false, centre);
-        row = r.removeFromTop (21);
+        const auto source = portName (c);
+        text (g, row, source == c.name ? groupName (c.group) : source, kTextSecondary, 12, false, centre);
+        r.removeFromTop (21);
         for (int d = 0; d < 4; ++d)
         {
-            auto cell = row.removeFromLeft (row.getWidth() / (4-d)).reduced (2, 1);
+            auto cell = routes_[i][d];
             const bool on = (c.routes & (1 << d)) && (d != 3 || ! p_.sharesGuestInput (i, ! engine_.getMixerParams().micMonoToStereo));
             fill (g, cell, on ? colours[d].withAlpha (0.16f) : kControlBg, 4);
-            text (g, cell, u8 ("耳播录连").substring (d, d + 1), on ? colours[d] : kTextMuted, 11, true, centre);
+            const auto routeName = cell.getWidth() >= 32 ? u8 (std::array { "耳机", "直播", "录音", "回送" }[static_cast<size_t> (d)])
+                                                         : u8 ("耳播录连").substring (d, d + 1);
+            text (g, cell, i == 3 && ! on ? u8 ("—") : routeName, on ? colours[d] : kTextMuted, 11, true, centre);
         }
     }
     else text (g, r.removeFromTop (42), groupName (c.group), kTextSecondary, 12, false, centre);
+    const auto pan = pans_[i];
+    const int handle = pan.getCentreX() + juce::roundToInt (c.pan * static_cast<float> (pan.getWidth()/2 - 3));
+    fill (g, pan.withSizeKeepingCentre (pan.getWidth(), 5), kControlBg, 2);
+    g.setColour (kTextMuted);
+    g.fillRect (pan.getCentreX(), pan.getY()+3, 1, 12);
+    g.setColour (accent);
+    g.fillRect (std::min (pan.getCentreX(), handle), pan.getCentreY()-1, std::abs (pan.getCentreX()-handle), 2);
+    g.fillRoundedRectangle (static_cast<float> (handle-3), static_cast<float> (pan.getY()+3), 6, 12, 2);
     auto bar = faders_[i].reduced (c.folded ? 5 : 12, 0);
     auto meter = bar.removeFromRight (c.folded ? 7 : 12);
     fill (g, meter, kControlBg, 3);
@@ -761,7 +786,7 @@ void ConsoleComponent::drawMatrix (juce::Graphics& g)
             const auto cell = routes_[i][d];
             fill (g, cell, on ? colours[d].withAlpha (0.19f) : kControlBg, 5);
             text (g, cell, fixed ? (i == 3 ? (on ? u8 ("仅耳机") : u8 ("—")) : u8 ("防回传")) : on ? u8 ("✓") : u8 ("·"),
-                  on ? colours[d] : kTextMuted, fixed ? 12 : 18, true, centre);
+                  on ? colours[d] : kTextMuted, fixed ? 12.f : 18.f, true, centre);
         }
     }
 }
@@ -817,12 +842,30 @@ void ConsoleComponent::drawSidebar (juce::Graphics& g)
     {
         r.setTop (knobs_[2].getBottom() + 24);
         text (g, r.removeFromTop (28), u8 ("信号路径"), kTextPrimary, 15, true);
-        const char* paths[] { "人声效果链与空间返回", "伴奏播放器与自动闪避", "音效板与独立双路音量" };
-        text (g, r.removeFromTop (29), u8 (paths[selected_]), kTextSecondary);
+        auto chain = engine_.getVocalChainParams();
+        if (r.getHeight() > 300)
+        {
+            const char* titles[] { "噪声门", "均衡器", "压缩器", "去齿音", "动态 EQ", "多段压缩" };
+            for (auto module : chain.order)
+            {
+                auto row = r.removeFromTop (23);
+                const bool active = ! chain.bypass && chain.enabled (module);
+                text (g, row.removeFromLeft (78), u8 (titles[module]), active ? kTextPrimary : kTextMuted, 13);
+                const auto level = engine_.moduleMeter (module).outputDb;
+                text (g, row.removeFromRight (52), active ? db (level) : u8 ("旁通"), kTextSecondary, 12, false,
+                      juce::Justification::centredRight);
+                auto bar = row.withSizeKeepingCentre (row.getWidth(), 5);
+                fill (g, bar, kControlBg, 2);
+                if (active) fill (g, bar.withWidth (bar.proportionOfWidth (std::clamp (1.f + level/60.f, 0.f, 1.f))),
+                                  level >= 0 ? kRecordCrimson : kAccentCyan, 2);
+            }
+        }
+        else text (g, r.removeFromTop (29), chain.bypass ? u8 ("人声整链已旁通") : u8 ("人声效果链与空间返回"), kTextSecondary);
         text (g, r.removeFromTop (29), u8 ("通道增益  →  ") + groupName (c.group), kAccentCyan);
         for (int d = 0; d < 4; ++d)
         {
-            const bool on = (c.routes & (1 << d)) != 0;
+            const bool on = (c.routes & (1 << d)) != 0
+                && (d != 3 || ! p_.sharesGuestInput (selected_, ! engine_.getMixerParams().micMonoToStereo));
             text (g, r.removeFromTop (25), (on ? u8 ("●    ") : u8 ("○    ")) + u8 (outputs[d]), on ? colours[d] : kTextMuted, 13);
         }
     }
@@ -858,7 +901,7 @@ void ConsoleComponent::paint (juce::Graphics& g)
     auto header = getLocalBounds().withHeight (44).withTrimmedLeft (616).withTrimmedRight (100);
     const auto active = desk_.links().online (Links::desktop);
     const auto message = active ? u8 ("●  系统声音采集中") : p_.returnEnabled ? u8 ("●  连麦回送已开启") :
-        matrix_ ? u8 ("点选格子分配输出") : u8 ("双击推子归零    ·    右键通道选项");
+        matrix_ ? u8 ("点选格子分配输出") : u8 ("点击分配输出  ·  横拖声像  ·  Shift 微调推子");
     text (g, header, message, active || p_.returnEnabled ? kWarningAmber : kTextSecondary, 13);
     drawSidebar (g);
     fill (g, bus_, kPanelSurface);
@@ -887,28 +930,41 @@ void ConsoleComponent::setGain (int i, int y)
     repaint();
 }
 
+void ConsoleComponent::toggleRoute (int i, int d)
+{
+    if (i == 3) return report (u8 ("素材预听固定发送至耳机"));
+    if (d == 3 && p_.sharesGuestInput (i, ! engine_.getMixerParams().micMonoToStereo))
+        return report (u8 ("防回传 · 该通道使用连麦输入"), true);
+    p_.channels[i].routes ^= 1 << d;
+    commit();
+}
+
+void ConsoleComponent::setPan (int i, int x)
+{
+    const auto r = pans_[i];
+    const float offset = static_cast<float> (x - r.getCentreX()) / static_cast<float> (std::max (1, r.getWidth()/2-3));
+    knobs_[1].setValue (std::clamp (offset, -1.f, 1.f), juce::sendNotificationSync);
+    repaint();
+}
+
 void ConsoleComponent::mouseDown (const juce::MouseEvent& e)
 {
-    drag_ = -1;
+    panDrag_ = drag_ = -1;
     for (int i = first_; i < last_; ++i)
     {
         const auto r = strips_[i];
         if (! r.contains (e.getPosition())) continue;
         selected_ = i;
-        if (matrix_)
-        {
-            for (int d = 0; d < 4; ++d)
-                if (routes_[i][d].contains (e.getPosition()))
-                {
-                    if (d == 3 && p_.sharesGuestInput (i, ! engine_.getMixerParams().micMonoToStereo))
-                        return report (u8 ("防回传 · 该通道使用连麦输入"), true);
-                    p_.channels[i].routes ^= 1 << d;
-                }
-            commit();
-            return;
-        }
         sync();
-        if (e.mods.isPopupMenu()) { optionsMenu(); return; }
+        if (e.mods.isPopupMenu()) { if (! matrix_) optionsMenu(); return; }
+        for (int d = 0; d < 4; ++d)
+            if (routes_[i][d].contains (e.getPosition())) return toggleRoute (i, d);
+        if (matrix_) return;
+        if (pans_[i].contains (e.getPosition()))
+        {
+            panDrag_ = i;
+            return setPan (i, e.mods.isCommandDown() ? pans_[i].getCentreX() : e.x);
+        }
         auto& c = p_.channels[i];
         if (e.y >= r.getBottom()-35)
         {
@@ -916,7 +972,14 @@ void ConsoleComponent::mouseDown (const juce::MouseEvent& e)
             else if (i != 3) c.solo = ! c.solo;
             commit();
         }
-        else if (faders_[i].contains (e.getPosition())) { drag_ = i; setGain (i, e.y); }
+        else if (faders_[i].contains (e.getPosition()))
+        {
+            if (e.mods.isCommandDown()) { c.gain = 0; commit(); return; }
+            drag_ = i;
+            fineGain_ = e.mods.isShiftDown();
+            dragGain_ = c.gain;
+            if (! fineGain_) setGain (i, e.y);
+        }
         return;
     }
     if (! matrix_ && area_.contains (e.getPosition()) && ! locked())
@@ -928,12 +991,17 @@ void ConsoleComponent::mouseDown (const juce::MouseEvent& e)
 
 void ConsoleComponent::mouseDrag (const juce::MouseEvent& e)
 {
-    if (drag_ >= 0) setGain (drag_, e.y);
+    if (panDrag_ >= 0) return setPan (panDrag_, e.x);
+    if (drag_ < 0) return;
+    if (fineGain_)
+        knobs_[0].setValue (dragGain_ - e.getDistanceFromDragStartY() * .05, juce::sendNotificationSync);
+    else setGain (drag_, e.y);
 }
-void ConsoleComponent::mouseUp (const juce::MouseEvent&) { drag_ = -1; }
+void ConsoleComponent::mouseUp (const juce::MouseEvent&) { panDrag_ = drag_ = -1; }
 void ConsoleComponent::mouseDoubleClick (const juce::MouseEvent& e)
 {
     if (matrix_) return;
+    if (pans_[selected_].contains (e.getPosition())) { setPan (selected_, pans_[selected_].getCentreX()); return; }
     if (faders_[selected_].contains (e.getPosition())) { p_.channels[selected_].gain = 0; commit(); }
     else if (strips_[selected_].withHeight (55).contains (e.getPosition())) optionsMenu();
 }

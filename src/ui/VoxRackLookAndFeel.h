@@ -10,41 +10,37 @@ inline juce::String u8 (const char* utf8Text)
 }
 
 namespace theme {
-inline const juce::Colour kBackground     { 0xff0b1019 };
-inline const juce::Colour kPanelSurface   { 0xff151e2c };
-inline const juce::Colour kPanelElevated  { 0xff253348 };
-inline const juce::Colour kControlBg      { 0xff0b121e };
-inline const juce::Colour kBorder         { 0xff28374b };
-inline const juce::Colour kBorderLight    { 0xff42556f };
+inline const juce::Colour kBackground     { 0xff111418 };
+inline const juce::Colour kPanelSurface   { 0xff20252b };
+inline const juce::Colour kPanelElevated  { 0xff303840 };
+inline const juce::Colour kControlBg      { 0xff14181d };
+inline const juce::Colour kBorder         { 0xff373f47 };
+inline const juce::Colour kBorderLight    { 0xff4f5b66 };
 inline const juce::Colour kGlassRim       { 0x1affffff };
-inline const juce::Colour kTextPrimary    { 0xfff3f7ff };
-inline const juce::Colour kTextSecondary  { 0xffb4c5da };
-inline const juce::Colour kTextMuted      { 0xff8da1bc };
-inline const juce::Colour kAccentCyan     { 0xff82d3ff };
-inline const juce::Colour kAccentCyanDim  { 0xff1464bb };
-inline const juce::Colour kAccentViolet   { 0xffb9a8ff };
-inline const juce::Colour kAccentEmerald  { 0xff51ddb9 };
-inline const juce::Colour kRecordCrimson  { 0xffff647c };
-inline const juce::Colour kSuccessGreen   { 0xff51ddb9 };
-inline const juce::Colour kWarningAmber   { 0xffffb05c };
+inline const juce::Colour kTextPrimary    { 0xfff0f3f5 };
+inline const juce::Colour kTextSecondary  { 0xffbbc6ce };
+inline const juce::Colour kTextMuted      { 0xff91a0ac };
+inline const juce::Colour kAccentCyan     { 0xff64d8ec };
+inline const juce::Colour kAccentCyanDim  { 0xff176878 };
+inline const juce::Colour kAccentViolet   { 0xffbaabff };
+inline const juce::Colour kAccentEmerald  { 0xff63dfab };
+inline const juce::Colour kRecordCrimson  { 0xffff6272 };
+inline const juce::Colour kSuccessGreen   { 0xff63dfab };
+inline const juce::Colour kWarningAmber   { 0xffffbb68 };
 inline const juce::Colour kAccentBlue     { 0xff739eff };
-inline const juce::Colour kToolbar        { 0xff101925 };
-inline const juce::Colour kSelected       { 0xff1c477a };
-inline void drawPanel (juce::Graphics& g, juce::Rectangle<int> area, juce::Colour fill = kPanelSurface, float radius = 12.f)
+inline const juce::Colour kToolbar        { 0xff191e24 };
+inline const juce::Colour kSelected       { 0xff164756 };
+inline void drawPanel (juce::Graphics& g, juce::Rectangle<int> area, juce::Colour fill = kPanelSurface, float radius = 5.f)
 {
     if (area.isEmpty()) return;
-    if (fill == kPanelSurface)
-    {
-        const auto r = area.toFloat();
-        g.setGradientFill (juce::ColourGradient (kPanelElevated.interpolatedWith (fill,.52f), r.getX(), r.getY(),
-                           fill, r.getX(), r.getY() + std::min (r.getHeight(), 160.f), false));
-    }
-    else g.setColour (fill);
-    g.fillRoundedRectangle (area.toFloat(), radius);
+    const auto r = area.toFloat();
+    radius = std::min (radius, 5.f);
+    g.setColour (fill);
+    g.fillRoundedRectangle (r, radius);
     if (fill == kPanelSurface)
     {
         g.setColour (kBorder);
-        g.drawRoundedRectangle (area.toFloat().reduced (.5f), radius, 1.f);
+        g.drawRoundedRectangle (r.reduced (.5f), radius, 1.f);
     }
 }
 } // namespace theme
@@ -162,7 +158,7 @@ public:
     ~LabeledKnob() override = default;
 
     juce::Slider& getSlider() noexcept { return slider_; }
-    void setRange (double minVal, double maxVal, double interval = 0.01, double skewMidpoint = 0.0);
+    void setRange (double minVal, double maxVal, double interval, double reset, double skewMidpoint = 0.0);
     void setValue (double value, juce::NotificationType notification = juce::dontSendNotification);
     double getValue() const { return slider_.getValue(); }
 
@@ -170,7 +166,15 @@ public:
 
 private:
     juce::Label titleLabel_;
-    juce::Slider slider_;
+    struct Dial final : juce::Slider
+    {
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            setMouseDragSensitivity (e.mods.isShiftDown() ? 2000 : 250);
+            juce::Slider::mouseDown (e);
+        }
+    };
+    Dial slider_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LabeledKnob)
 };

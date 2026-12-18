@@ -1,4 +1,5 @@
 #include "ui/ChannelStripComponents.h"
+#include "ui/PluginBrowser.h"
 
 #include <algorithm>
 #include <cmath>
@@ -12,7 +13,7 @@ void configureStripHeader (juce::Label& label, const juce::String& text)
     label.setText (text, juce::dontSendNotification);
     label.setFont (VoxRackLookAndFeel::makeFont (17.5f, true));
     label.setColour (juce::Label::textColourId, theme::kTextPrimary);
-    label.setBorderSize (juce::BorderSize<int> (0, 15, 0, 0));
+    label.setBorderSize (juce::BorderSize<int> (0, 5, 0, 0));
     label.setJustificationType (juce::Justification::centredLeft);
 }
 
@@ -34,7 +35,7 @@ void drawStripCard (juce::Graphics& g, juce::Rectangle<int> bounds, juce::Colour
 {
     theme::drawPanel (g, bounds.reduced (1));
     g.setColour (accent);
-    g.fillRoundedRectangle (12, 11, 4, 16, 2);
+    g.fillRect (5, 1, bounds.getWidth() - 10, 3);
     g.setColour (theme::kBorder);
     g.fillRect (10, 34, bounds.getWidth() - 20, 1);
     g.setColour (accent);
@@ -110,18 +111,33 @@ void MicChannelStrip::BuiltInModuleRow::setSelected (bool selected)
     }
 }
 
+void MicChannelStrip::BuiltInModuleRow::setLevel (float db)
+{
+    const int pixels = juce::roundToInt (std::clamp ((db + 60.f) * .6f, 0.f, 36.f));
+    if (pixels != level_) { level_ = pixels; repaint(); }
+}
+
 void MicChannelStrip::BuiltInModuleRow::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat().reduced (0.5f);
 
     auto fill = selected_ ? theme::kSelected : theme::kPanelElevated;
     g.setColour (isMouseOver() ? fill.brighter (.08f) : fill);
-    g.fillRoundedRectangle (bounds, 5);
+    g.fillRoundedRectangle (bounds, 2);
     drawSwitch (g, dotBounds_, enabled_);
     g.setColour (selected_ ? theme::kAccentCyan : enabled_ ? theme::kTextPrimary : theme::kTextSecondary);
     g.setFont (VoxRackLookAndFeel::makeFont (13.5f, selected_));
-    g.drawFittedText (title_, getLocalBounds().withTrimmedLeft (37).withTrimmedRight (16),
+    const bool meter = getWidth() >= 155;
+    g.drawFittedText (title_, getLocalBounds().withTrimmedLeft (37).withTrimmedRight (meter ? 59 : 16),
                       juce::Justification::centredLeft, 1);
+    if (meter)
+    {
+        auto bar = juce::Rectangle<int> (getWidth()-56, getHeight()/2-2, 36, 4);
+        g.setColour (theme::kControlBg);
+        g.fillRect (bar);
+        g.setColour (level_ >= 35 ? theme::kWarningAmber : theme::kAccentEmerald);
+        g.fillRect (bar.withWidth (level_));
+    }
     const float x = bounds.getRight() - 11, y = bounds.getCentreY();
     g.drawLine (x, y - 3, x + 3, y, 1.3f);
     g.drawLine (x, y + 3, x + 3, y, 1.3f);
@@ -232,7 +248,7 @@ MicChannelStrip::MicChannelStrip (VoxRackEngine& engine, PluginManager& pluginMa
     configureStripHeader (headerLabel_, u8 ("人声通道"));
     addAndMakeVisible (headerLabel_);
 
-    inputGainKnob_.setRange (-24.0, 24.0, 0.1);
+    inputGainKnob_.setRange (-24.0, 24.0, 0.1, MixerParams{}.micGainDb);
     inputGainKnob_.getSlider().onValueChange = [this]
     {
         auto m = engine_.getMixerParams();
@@ -255,33 +271,26 @@ MicChannelStrip::MicChannelStrip (VoxRackEngine& engine, PluginManager& pluginMa
     builtInSectionLabel_.setColour (juce::Label::textColourId, theme::kTextSecondary);
     addAndMakeVisible (builtInSectionLabel_);
 
-    const std::array<juce::String, 4> modTitles { u8 ("噪声门"), u8 ("EQ 均衡"), u8 ("压缩器"), u8 ("去齿音") };
-    const std::array<InspectorTarget, 4> modTargets {
-        InspectorTarget::NoiseGate,
-        InspectorTarget::VocalEq,
-        InspectorTarget::Compressor,
-        InspectorTarget::DeEsser
-    };
-
-    for (size_t i = 0; i < 4; ++i)
+    using Chain = VocalChainParams;
+    constexpr const char* titles[] { "噪声门", "均衡器", "压缩器", "去齿音", "动态 EQ", "多段压缩" };
+    for (size_t i = 0; i < moduleRows_.size(); ++i)
     {
-        auto row = std::make_unique<BuiltInModuleRow> (modTitles[i]);
-        const auto target = modTargets[i];
-        row->onToggleEnabled = [this, i] (bool enabled)
+        const auto module = static_cast<Chain::Module> (i);
+        auto row = std::make_unique<BuiltInModuleRow> (u8 (titles[i]));
+        row->onToggleEnabled = [this, module] (bool enabled)
         {
             auto v = engine_.getVocalChainParams();
-            if (i == 0) v.gate.enabled = enabled;
-            else if (i == 1) v.eq.enabled = enabled;
-            else if (i == 2) v.comp.enabled = enabled;
-            else if (i == 3) v.deEsser.enabled = enabled;
+            v.enabled (module) = enabled;
             engine_.setVocalChainParams (v);
-            if (onParamsChanged)
-                onParamsChanged();
+            if (onParamsChanged) onParamsChanged();
         };
-        row->onSelectInspect = [this, target]
+        row->onSelectInspect = [this, module]
         {
-            if (onInspectModule)
-                onInspectModule (target);
+            if (module >= Chain::dynamic)
+            {
+                if (onAdvanced) onAdvanced (module);
+            }
+            else if (onInspectModule) onInspectModule (static_cast<InspectorTarget> (module));
         };
         addAndMakeVisible (*row);
         moduleRows_[i] = std::move (row);
@@ -332,7 +341,7 @@ MicChannelStrip::MicChannelStrip (VoxRackEngine& engine, PluginManager& pluginMa
         pluginSlotRows_[static_cast<size_t> (i)] = std::move (slotRow);
     }
 
-    reverbSendKnob_.setRange (-60.0, 0.0, 0.5, -18.0);
+    reverbSendKnob_.setRange (-60.0, 0.0, 0.5, MixerParams{}.reverbSendDb, -18.0);
     reverbSendKnob_.getSlider().onValueChange = [this]
     {
         auto m = engine_.getMixerParams();
@@ -341,7 +350,7 @@ MicChannelStrip::MicChannelStrip (VoxRackEngine& engine, PluginManager& pluginMa
     };
     addAndMakeVisible (reverbSendKnob_);
 
-    delaySendKnob_.setRange (-60.0, 0.0, 0.5, -18.0);
+    delaySendKnob_.setRange (-60.0, 0.0, 0.5, MixerParams{}.delaySendDb, -18.0);
     delaySendKnob_.getSlider().onValueChange = [this]
     {
         auto m = engine_.getMixerParams();
@@ -394,52 +403,14 @@ void MicChannelStrip::showAddPluginMenu (int slotIndex)
         return;
     }
 
-    juce::PopupMenu menu;
-    const auto types = pluginManager_.getKnownPlugins().getTypes();
-    std::vector<juce::PluginDescription> effectTypes;
-    for (const auto& desc : types)
-    {
-        if (! desc.isInstrument)
-            effectTypes.push_back (desc);
-    }
-
-    int itemId = 1;
-    for (const auto& desc : effectTypes)
-    {
-        const auto label = desc.name + " [" + desc.pluginFormatName + "]";
-        menu.addItem (itemId++, label);
-    }
-
-    if (effectTypes.empty())
-        menu.addItem (-1, u8 ("(暂无已扫描效果器插件)"), false);
-
-    menu.addSeparator();
-    constexpr int kScanItemId = 10000;
-    menu.addItem (kScanItemId, u8 ("扫描/管理插件..."));
-
-    juce::Component::SafePointer<MicChannelStrip> safeThis (this);
-    menu.showMenuAsync (juce::PopupMenu::Options(),
-                        [safeThis, slotIndex, capturedEffects = std::move (effectTypes)] (int chosenId)
-    {
-        if (safeThis == nullptr)
-            return;
-        if (chosenId == kScanItemId)
+    juce::Component::SafePointer<MicChannelStrip> self (this);
+    PluginBrowser::open (*this, pluginManager_, u8 ("人声通道   /   插槽 ") + juce::String (slotIndex + 1),
+        [self, slotIndex] (const auto& desc)
         {
-            if (safeThis->onOpenPluginSettings)
-                safeThis->onOpenPluginSettings();
-            return;
-        }
-        if (chosenId >= 1 && chosenId <= static_cast<int> (capturedEffects.size()))
-        {
-            if (safeThis->engine_.getRecorder().isRecording())
-            {
-                if (safeThis->onStatusMessage)
-                    safeThis->onStatusMessage (u8 ("录音进行中，无法插入或更改第三方插件，请先停止录音。"), true);
-                return;
-            }
-            safeThis->instantiatePluginAsync (slotIndex, capturedEffects[static_cast<size_t> (chosenId - 1)]);
-        }
-    });
+            if (self && ! self->engine_.getPluginRack().isSlotOccupied (slotIndex))
+                self->instantiatePluginAsync (slotIndex, desc);
+        },
+        [self] { if (self && self->onOpenPluginSettings) self->onOpenPluginSettings(); });
 }
 
 void MicChannelStrip::showOccupiedSlotMenu (int slotIndex)
@@ -533,11 +504,11 @@ void MicChannelStrip::syncFromEngine()
     muteButton_.setToggleState (m.micMute, juce::dontSendNotification);
     soloButton_.setToggleState (m.micSolo, juce::dontSendNotification);
 
-    moduleRows_[0]->setModuleEnabled (v.gate.enabled);
-    moduleRows_[1]->setModuleEnabled (v.eq.enabled);
-    moduleRows_[2]->setModuleEnabled (v.comp.enabled);
-    moduleRows_[3]->setModuleEnabled (v.deEsser.enabled);
-
+    const std::array states { v.gate.enabled, v.eq.enabled, v.comp.enabled, v.deEsser.enabled,
+                              v.dynamicEq.enabled, v.multi.enabled };
+    for (size_t i = 0; i < states.size(); ++i) moduleRows_[i]->setModuleEnabled (states[i]);
+    builtInSectionLabel_.setText (v.bypass ? u8 ("整链旁通") : u8 ("内置效果链"), juce::dontSendNotification);
+    if (order_ != v.order) { order_ = v.order; resized(); }
     refreshPluginSlots();
 }
 
@@ -552,6 +523,8 @@ void MicChannelStrip::setSelectedInspector (InspectorTarget target)
 void MicChannelStrip::updateMeter (float micPeakDb)
 {
     meter_.setLevelDb (micPeakDb);
+    for (auto module : order_)
+        moduleRows_[static_cast<size_t> (module)]->setLevel (engine_.moduleMeter (module).outputDb);
 }
 
 void MicChannelStrip::paint (juce::Graphics& g)
@@ -566,12 +539,12 @@ void MicChannelStrip::resized()
     area.removeFromTop (4);
 
     auto leftCol = layoutFader (area, fader_, meter_, muteButton_, &soloButton_);
-    const int extra = std::clamp (leftCol.getHeight() - 294, 0, 192);
-    const int gainH = 54 + extra / 6;
+    const int extra = std::clamp (leftCol.getHeight() - 328, 0, 192);
+    const int gainH = 56 + extra / 6;
     const int sendsH = gainH;
     const int sectionH = 15 + extra / 24;
-    const int modRowH = 19 + extra / 15;
-    const int slotRowH = 18 + extra / 17;
+    const int modRowH = 18 + extra / 16;
+    const int slotRowH = 18 + extra / 19;
     const bool compact = extra < 96;
 
     auto gainRow = leftCol.removeFromTop (gainH);
@@ -581,8 +554,8 @@ void MicChannelStrip::resized()
 
     leftCol.removeFromTop (compact ? 2 : 4);
     builtInSectionLabel_.setBounds (leftCol.removeFromTop (sectionH));
-    for (auto& row : moduleRows_)
-        row->setBounds (leftCol.removeFromTop (modRowH).reduced (0, 1));
+    for (auto module : order_)
+        moduleRows_[static_cast<size_t> (module)]->setBounds (leftCol.removeFromTop (modRowH).reduced (0, 1));
 
     leftCol.removeFromTop (compact ? 2 : 5);
     pluginSectionLabel_.setBounds (leftCol.removeFromTop (sectionH));
@@ -639,6 +612,7 @@ BgmChannelStrip::BgmChannelStrip (VoxRackEngine& engine)
     addAndMakeVisible (timeLabel_);
 
     playButton_.setTooltip (u8 ("播放伴奏"));
+    pauseButton_.setButtonText ("II");
     pauseButton_.setTooltip (u8 ("暂停伴奏"));
     stopButton_.setTooltip (u8 ("停止伴奏"));
     playButton_.setColour (juce::TextButton::buttonOnColourId, theme::kWarningAmber);
@@ -692,7 +666,7 @@ BgmChannelStrip::BgmChannelStrip (VoxRackEngine& engine)
     duckerToggle_.getProperties().set ("switch", true);
     addAndMakeVisible (duckerToggle_);
 
-    duckerDepthKnob_.setRange (-24.0, 0.0, 0.5);
+    duckerDepthKnob_.setRange (-24.0, 0.0, 0.5, AutoDuckerParams{}.depthDb);
     duckerDepthKnob_.getSlider().onValueChange = [this]
     {
         auto d = engine_.getAutoDuckerParams();
@@ -701,7 +675,7 @@ BgmChannelStrip::BgmChannelStrip (VoxRackEngine& engine)
     };
     addAndMakeVisible (duckerDepthKnob_);
 
-    duckerThresholdKnob_.setRange (-50.0, 0.0, 0.5);
+    duckerThresholdKnob_.setRange (-50.0, 0.0, 0.5, AutoDuckerParams{}.thresholdDb);
     duckerThresholdKnob_.getSlider().onValueChange = [this]
     {
         auto d = engine_.getAutoDuckerParams();
@@ -842,7 +816,7 @@ void BgmChannelStrip::WaveformSlider::paint (juce::Graphics& g)
     const int width = right - left;
     if (width <= 0) return;
     const int mid = getHeight() / 2;
-    const int cursor = juce::roundToInt (getPositionOfValue (getValue()));
+    const int playheadX = juce::roundToInt (getPositionOfValue (getValue()));
     g.setColour (theme::kBorder);
     g.fillRect (left, mid, width, 1);
     if (isEnabled())
@@ -854,7 +828,7 @@ void BgmChannelStrip::WaveformSlider::paint (juce::Graphics& g)
         const int end = std::clamp ((x + 2) * bins / width, start + 1, bins);
         const auto peak = *std::max_element (peaks.begin() + start, peaks.begin() + end);
         const int h = std::max (1, juce::roundToInt (std::sqrt (std::clamp (peak, 0.f, 1.f)) * static_cast<float> (mid-2)));
-        g.setColour (left+x < cursor ? theme::kAccentCyan : theme::kAccentBlue.withAlpha (.68f));
+        g.setColour (left+x < playheadX ? theme::kAccentCyan : theme::kAccentBlue.withAlpha (.68f));
         g.fillRect (left+x, mid-h, 1, 2*h);
     }
     if (! isEnabled())
@@ -877,8 +851,8 @@ void BgmChannelStrip::WaveformSlider::paint (juce::Graphics& g)
         return;
     }
     g.setColour (theme::kWarningAmber);
-    g.fillRect (cursor, 0, 1, getHeight());
-    g.fillEllipse (static_cast<float> (cursor)-3, 0, 6, 6);
+    g.fillRect (playheadX, 0, 1, getHeight());
+    g.fillEllipse (static_cast<float> (playheadX)-3, 0, 6, 6);
     if (hasKeyboardFocus (true) || isMouseOverOrDragging())
     {
         g.setColour (theme::kAccentCyan);
@@ -955,7 +929,7 @@ FxChannelStrip::FxChannelStrip (VoxRackEngine& engine)
     reverbEnableToggle_.getProperties().set ("switch", true);
     addAndMakeVisible (reverbEnableToggle_);
 
-    reverbRoomKnob_.setRange (0.0, 1.0, 0.01);
+    reverbRoomKnob_.setRange (0.0, 1.0, 0.01, ReverbParams{}.roomSize);
     reverbRoomKnob_.getSlider().onValueChange = [this]
     {
         auto r = engine_.getReverbParams();
@@ -966,7 +940,7 @@ FxChannelStrip::FxChannelStrip (VoxRackEngine& engine)
     };
     addAndMakeVisible (reverbRoomKnob_);
 
-    reverbWetKnob_.setRange (0.0, 1.0, 0.01);
+    reverbWetKnob_.setRange (0.0, 1.0, 0.01, ReverbParams{}.wetLevel);
     reverbWetKnob_.getSlider().onValueChange = [this]
     {
         auto r = engine_.getReverbParams();
@@ -988,7 +962,7 @@ FxChannelStrip::FxChannelStrip (VoxRackEngine& engine)
     delayEnableToggle_.getProperties().set ("switch", true);
     addAndMakeVisible (delayEnableToggle_);
 
-    delayTimeKnob_.setRange (20.0, 1000.0, 1.0, 250.0);
+    delayTimeKnob_.setRange (20.0, 1000.0, 1.0, DelayParams{}.timeMs, 250.0);
     delayTimeKnob_.getSlider().onValueChange = [this]
     {
         auto d = engine_.getDelayParams();
@@ -999,7 +973,7 @@ FxChannelStrip::FxChannelStrip (VoxRackEngine& engine)
     };
     addAndMakeVisible (delayTimeKnob_);
 
-    delayWetKnob_.setRange (0.0, 1.0, 0.01);
+    delayWetKnob_.setRange (0.0, 1.0, 0.01, DelayParams{}.wetLevel);
     delayWetKnob_.getSlider().onValueChange = [this]
     {
         auto d = engine_.getDelayParams();
@@ -1119,7 +1093,7 @@ MasterChannelStrip::MasterChannelStrip (VoxRackEngine& engine)
     limiterToggle_.getProperties().set ("switch", true);
     addAndMakeVisible (limiterToggle_);
 
-    limiterCeilingKnob_.setRange (-6.0, 0.0, 0.1);
+    limiterCeilingKnob_.setRange (-6.0, 0.0, 0.1, MixerParams{}.streamLimiterCeilingDb);
     limiterCeilingKnob_.getSlider().onValueChange = [this]
     {
         auto m = engine_.getMixerParams();
@@ -1128,7 +1102,7 @@ MasterChannelStrip::MasterChannelStrip (VoxRackEngine& engine)
     };
     addAndMakeVisible (limiterCeilingKnob_);
 
-    monitorVolKnob_.setRange (-60.0, 6.0, 0.1, -12.0);
+    monitorVolKnob_.setRange (-60.0, 6.0, 0.1, MixerParams{}.monitorVolumeDb, -12.0);
     monitorVolKnob_.getSlider().onValueChange = [this]
     {
         auto m = engine_.getMixerParams();
@@ -1137,7 +1111,7 @@ MasterChannelStrip::MasterChannelStrip (VoxRackEngine& engine)
     };
     addAndMakeVisible (monitorVolKnob_);
 
-    streamVolKnob_.setRange (-60.0, 6.0, 0.1, -12.0);
+    streamVolKnob_.setRange (-60.0, 6.0, 0.1, MixerParams{}.streamVolumeDb, -12.0);
     streamVolKnob_.getSlider().onValueChange = [this]
     {
         auto m = engine_.getMixerParams();

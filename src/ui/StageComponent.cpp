@@ -563,9 +563,9 @@ void StageComponent::choose (int action)
     chooser_ = std::make_unique<juce::FileChooser> (u8 (titles[action]), juce::File(),
         isList ? "*.json" : action == importLyrics ? "*.lrc" : audioFiles);
     using FB = juce::FileBrowserComponent;
-    const int flags = FB::canSelectFiles | (saveAs ? FB::saveMode | FB::warnAboutOverwriting : FB::openMode)
+    const int chooserFlags = FB::canSelectFiles | (saveAs ? FB::saveMode | FB::warnAboutOverwriting : FB::openMode)
                       | (action == addTracks ? FB::canSelectMultipleItems : 0);
-    chooser_->launchAsync (flags, [self = SafeStage (this), action, row, index = set_.current] (const auto& chooser)
+    chooser_->launchAsync (chooserFlags, [self = SafeStage (this), action, row, index = set_.current] (const auto& chooser)
     {
         if (! self || chooser.getResults().isEmpty()) return;
         const auto file = chooser.getResults().getFirst();
@@ -867,7 +867,7 @@ void StageComponent::drawWave (juce::Graphics& g)
         return area.getX() + juce::roundToInt (std::clamp (t / duration, 0.0, 1.0) * (area.getWidth() - 1));
     };
     const auto& o = song->options;
-    const int cursor = x (player_.getPositionSeconds());
+    const int playheadX = x (player_.getPositionSeconds());
     if (o.ab)
     {
         g.setColour (kAccentViolet.withAlpha (0.17f));
@@ -876,6 +876,19 @@ void StageComponent::drawWave (juce::Graphics& g)
     auto top = area.removeFromTop (19);
     auto bottom = area.removeFromBottom (18);
     const auto width = area.getWidth();
+    const double minimumStep = duration / std::max (1, width / 86);
+    double step = std::ceil (minimumStep / 3600.) * 3600.;
+    for (int s : { 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800 })
+        if (s >= minimumStep) { step = s; break; }
+    constexpr auto centre = juce::Justification::centred;
+    for (double seconds = step; seconds < duration - minimumStep * .75; seconds += step)
+    {
+        const int tickX = x (seconds);
+        g.setColour (kBorderLight.withAlpha (0.55f));
+        g.fillRect (tickX, area.getY(), 1, area.getHeight());
+        if (o.a <= 0 && o.b <= 0)
+            text (g, { tickX - 37, bottom.getY(), 74, bottom.getHeight() }, clockText (seconds), 12, kTextMuted, centre);
+    }
     if (peaks_.empty())
         text (g, area, scanning_ ? u8 ("正在生成波形…") : u8 ("波形不可用"), 12, kTextSecondary, juce::Justification::centred);
     else
@@ -886,7 +899,7 @@ void StageComponent::drawWave (juce::Graphics& g)
             const int lo = i * bins / width, hi = std::clamp ((i + 3) * bins / width, lo + 1, bins);
             const float peak = *std::max_element (peaks_.begin() + lo, peaks_.begin() + hi);
             const int h = std::max (2, juce::roundToInt (std::sqrt (std::min (1.0f, peak)) * static_cast<float> (area.getHeight())));
-            g.setColour (area.getX() + i < cursor ? kAccentCyan : kTextMuted);
+            g.setColour (area.getX() + i < playheadX ? kAccentCyan : kTextMuted);
             g.fillRect (area.getX() + i, area.getCentreY() - h / 2, 2, h);
         }
     }
@@ -900,8 +913,8 @@ void StageComponent::drawWave (juce::Graphics& g)
         g.setColour (kAccentEmerald.withAlpha (0.7f));
         g.drawVerticalLine (px, static_cast<float> (top.getY()), static_cast<float> (area.getBottom()));
     }
-    g.setColour (kTextPrimary);
-    g.fillRect (cursor, area.getY(), 2, area.getHeight());
+    g.setColour (kWarningAmber);
+    g.fillRect (playheadX, area.getY(), 2, area.getHeight());
     if (o.a > 0 || o.b > 0)
     {
         g.setColour (kAccentViolet);
@@ -910,13 +923,28 @@ void StageComponent::drawWave (juce::Graphics& g)
         text (g, bottom, "A  " + clockText (o.a) + "     B  " + (o.b > 0 ? clockText (o.b) : "--:--"),
               12, kAccentViolet, juce::Justification::centred);
     }
-    text (g, bottom.reduced (7, 0), clockText (player_.getPositionSeconds()), 12, kTextSecondary);
+    const auto pointer = getMouseXYRelative();
+    if (isMouseOver() && wave_.contains (pointer) && width >= 88)
+    {
+        const double seconds = duration * (pointer.x - area.getX()) / (width - 1);
+        const auto label = top.withWidth (88).withX (std::clamp (pointer.x - 44, top.getX(), top.getRight() - 88));
+        g.setColour (kAccentCyan);
+        g.fillRect (pointer.x, area.getY(), 1, area.getHeight());
+        g.fillRoundedRectangle (label.toFloat(), 3.f);
+        const auto tenths = static_cast<int> (seconds * 10) % 10;
+        text (g, label, clockText (seconds) + "." + juce::String (tenths), 13, kBackground, centre, true);
+    }
+    else if (song->markers.empty() && width >= 88)
+        text (g, top.withWidth (74).withX (std::clamp (playheadX - 37, top.getX(), top.getRight() - 74)),
+              clockText (player_.getPositionSeconds()), 13, kWarningAmber, centre, true);
+    text (g, bottom.reduced (7, 0), "00:00", 12, kTextSecondary);
     text (g, bottom.reduced (7, 0), clockText (duration), 12, kTextSecondary, juce::Justification::centredRight);
 }
 
 void StageComponent::mouseUp (const juce::MouseEvent& e)
 {
-    if (! wave_.contains (e.getPosition()) || ! set_.active()) return;
+    if (! e.mods.isLeftButtonDown() || ! wave_.contains (e.getMouseDownPosition())
+        || ! wave_.contains (e.getPosition()) || wave_.getWidth() < 2 || ! set_.active()) return;
     const double pos = player_.getLengthSeconds() * (e.x - wave_.getX()) / (wave_.getWidth() - 1);
     seek (pos);
 }
@@ -986,7 +1014,7 @@ void StageComponent::paint (juce::Graphics& g)
             text (g, row.removeFromLeft (row.getWidth() / 2).removeFromLeft (66), u8 (names.first), 13, kTextSecondary, middle);
             text (g, row.removeFromLeft (76), u8 (names.second), 13, kTextSecondary, middle);
         }
-        text (g, field, u8 ("点击波形定位   ·   双击推子复位"), 12, kTextSecondary, right);
+        text (g, field, u8 ("悬停看时间 · 点击定位 · 双击推子复位"), 12, kTextSecondary, right);
     }
     const auto next = set_.current + 1;
     const auto coming = next < set_.size() ? u8 ("下一首    ") + set_.songs[static_cast<size_t> (next)].title() : u8 ("歌单末尾");
