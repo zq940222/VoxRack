@@ -76,9 +76,12 @@ public:
     // Positional-arg /bin/sh swap script: $1=guiPid $2=cliPid $3=appPath $4=stagedPath $5=relaunchFlag("1"/"0")
     static juce::String buildPosixSwapScript();
 
-    static juce::String buildWindowsSwapPowerShellScript (const SwapPlan& plan);
-    static juce::String encodePowerShellBase64Utf16Le (const juce::String& script);
+   #if JUCE_WINDOWS
+    static int finishWindowsUpdate (const juce::StringArray& args);
+   #endif
 
+    // Windows commits synchronously and delegates cleanup/restart. macOS
+    // schedules bundle replacement after quit.
     static bool launchDetachedSwap (const SwapPlan& plan, juce::String& errorOut);
 };
 

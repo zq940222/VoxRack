@@ -1408,12 +1408,12 @@ bool MainComponent::executeStagedSwapAndQuit (const StageResult& staged, juce::S
             staged.stagedPath.deleteRecursively();
 
         controlServer_.start (storageDir_);
-        errorOut = swapErr.isNotEmpty() ? swapErr : u8 ("无法启动后台更新替换脚本。");
-        topBar_.setStatusMessage (u8 ("启动更新替换失败: ") + errorOut, true);
+        errorOut = swapErr.isNotEmpty() ? swapErr : u8 ("更新文件替换失败，请关闭占用程序后重试。");
+        topBar_.setStatusMessage (u8 ("更新未完成  ") + errorOut, true);
         juce::AlertWindow::showMessageBoxAsync (
             juce::MessageBoxIconType::WarningIcon,
             u8 ("更新替换失败"),
-            u8 ("无法启动后台更新替换脚本：") + errorOut,
+            u8 ("未完成更新。请关闭占用文件的程序后重试，或下载正式安装包覆盖安装。\n") + errorOut,
             u8 ("知道了"));
         return false;
     }

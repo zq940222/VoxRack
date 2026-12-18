@@ -897,8 +897,8 @@ void UpdateContentComponent::triggerSwapAndQuit (const StageResult& stageRes)
     {
         phase_ = InstallPhase::Succeeded;
         progressBar_->setProgressState (
-            1.0f, false, theme::kSuccessGreen, theme::kAccentEmerald, u8 ("正在替换并重启..."));
-        statusLabel_.setText (u8 ("✓ 校验并暂存成功，正在安全保存状态并重启 VoxRack..."),
+            1.0f, false, theme::kSuccessGreen, theme::kAccentEmerald, u8 ("正在重启..."));
+        statusLabel_.setText (u8 ("状态已保存，正在重启 VoxRack 以完成更新..."),
                               juce::dontSendNotification);
         statusLabel_.setColour (juce::Label::textColourId, theme::kSuccessGreen);
         updateActionButtons();
@@ -911,10 +911,10 @@ void UpdateContentComponent::triggerSwapAndQuit (const StageResult& stageRes)
     phase_ = InstallPhase::Failed;
     const juce::String errText = swapError.isNotEmpty()
                                      ? swapError
-                                     : u8 ("无法启动后台更新替换脚本。");
+                                     : u8 ("更新文件替换失败，请关闭占用程序后重试。");
     progressBar_->setProgressState (
-        1.0f, false, theme::kRecordCrimson, theme::kRecordCrimson.darker (0.25f), u8 ("替换启动失败"));
-    statusLabel_.setText (u8 ("启动更新替换失败：") + errText, juce::dontSendNotification);
+        1.0f, false, theme::kRecordCrimson, theme::kRecordCrimson.darker (0.25f), u8 ("更新未完成"));
+    statusLabel_.setText (u8 ("更新未完成，请重试或手动安装。") + errText, juce::dontSendNotification);
     statusLabel_.setColour (juce::Label::textColourId, theme::kRecordCrimson);
     updateActionButtons();
 }

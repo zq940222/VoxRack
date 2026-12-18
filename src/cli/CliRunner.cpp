@@ -1394,7 +1394,7 @@ int handleUpdate (const juce::StringArray& args,
         if (stageRes.stagedPath != juce::File() && stageRes.stagedPath.exists())
             stageRes.stagedPath.deleteRecursively();
 
-        writeUtf8Line (err, swapErr.isNotEmpty() ? swapErr : juce::String ("Failed to launch update swapper."));
+        writeUtf8Line (err, swapErr.isNotEmpty() ? swapErr : juce::String ("Update installation failed."));
         return 1;
     }
 
@@ -1415,7 +1415,8 @@ int handleUpdate (const juce::StringArray& args,
     }
     else
     {
-        writeUtf8Line (out, "Update v" + checkRes.latestVersion + " staged and swap scheduled.");
+        writeUtf8Line (out, "Update v" + checkRes.latestVersion
+                            + (platform == UpdatePlatform::WindowsX64 ? " installed." : " staged and swap scheduled."));
     }
 
     return 0;

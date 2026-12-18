@@ -22,8 +22,6 @@ int main (int argc, char* argv[])
         initialisePluginWorkerApp();
     }
    #endif
-    juce::ScopedJuceInitialiser_GUI juceInit;
-
     juce::StringArray args;
 
    #if JUCE_WINDOWS
@@ -41,6 +39,9 @@ int main (int argc, char* argv[])
         for (int i = 1; i < argc; ++i)
             args.add (juce::String::fromUTF8 (argv[i]));
     }
+
+    if (! args.isEmpty() && args[0] == "--finish-update")
+        return voxrack::UpdateInstaller::finishWindowsUpdate (args);
 
     auto isMcpCommand = [&args]() -> bool
     {
@@ -68,6 +69,7 @@ int main (int argc, char* argv[])
         args.add (juce::String::fromUTF8 (argv[i]));
    #endif
 
+    juce::ScopedJuceInitialiser_GUI juceInit;
     if (args.size() == 2 && args[0] == "--plugin-worker")
         return voxrack::runPluginWorker (args[1]);
 

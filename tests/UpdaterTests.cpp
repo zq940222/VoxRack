@@ -220,7 +220,7 @@ public:
         testInstallTargetInspectionAndReadOnlyFallback();
         testWindowsZipStagingAndZipSlipDefense();
         testMacOsStagingAndPosixSwapRollback();
-        testWindowsPowerShellScriptAndBase64Utf16Le();
+        testWindowsNativeUpdate();
         testPrepareUpdateQuitRecordingGuardAndSuccess();
         testCliUpdateCheckAndPromptModes();
         testCliUpdateEndToEndStagingAndQuitCoordination();
@@ -1649,58 +1649,80 @@ private:
 #endif
     }
 
-    void testWindowsPowerShellScriptAndBase64Utf16Le()
+    void testWindowsNativeUpdate()
     {
-        beginTest ("Windows PowerShell swap script single-quote escaping, .bak rollback, and UTF-16LE Base64");
+       #if JUCE_WINDOWS
+        using namespace voxrack;
+        beginTest ("Windows update fails closed if the helper cannot start or a file is locked");
+        const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+            .getChildFile ("VoxRack O'Connor " + juce::String::fromUTF8 ("升级 ") + juce::Uuid().toString());
+        const auto stage = dir.getChildFile (".voxrack-staged");
+        const auto gui = dir.getChildFile ("VoxRack.exe"), cli = dir.getChildFile ("voxrack-cli.exe");
+        const auto nextGui = stage.getChildFile ("VoxRack.exe"), nextCli = stage.getChildFile ("voxrack-cli.exe");
+        const auto builtCli = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getSiblingFile ("voxrack-cli.exe");
+        const auto backupCount = [&] { return dir.getNumberOfChildFiles (juce::File::findDirectories, ".voxrack-rollback-*"); };
+        expect (stage.createDirectory());
+        expect (gui.replaceWithText ("old gui"));
+        expect (cli.replaceWithText ("old cli"));
+        expect (nextGui.replaceWithText ("new gui"));
+        expect (nextCli.replaceWithText ("invalid image"));
+        const auto settings = dir.getChildFile ("session.json");
+        expect (settings.replaceWithText ("saved settings"));
+        SwapPlan plan { UpdatePlatform::WindowsX64, 0, 0, dir, stage, false };
+        juce::String error;
+        expect (! UpdateInstaller::launchDetachedSwap (plan, error));
+        expect (error.contains ("VoxRack.exe"), error);
+        expect (builtCli.copyFileTo (nextGui));
+        expect (! UpdateInstaller::launchDetachedSwap (plan, error));
+        expect (error.contains ("voxrack-cli.exe"), error);
+        expectEquals (gui.loadFileAsString(), juce::String ("old gui"));
+        expectEquals (cli.loadFileAsString(), juce::String ("old cli"));
+        expect (nextGui.hasIdenticalContentTo (builtCli));
+        expectEquals (backupCount(), 0);
 
-        const juce::File oConnorRoot = juce::File::getSpecialLocation (juce::File::tempDirectory)
-            .getChildFile ("O'Connor")
-            .getChildFile ("VoxRack");
-
-        voxrack::SwapPlan plan;
-        plan.platform = voxrack::UpdatePlatform::WindowsX64;
-        plan.waitGuiPid = 1234;
-        plan.waitCliPid = 5678;
-        plan.targetRoot = oConnorRoot;
-        plan.stagedPath = oConnorRoot.getChildFile (".voxrack-staged");
-        plan.relaunchGui = true;
-
-        const juce::String psScript = voxrack::UpdateInstaller::buildWindowsSwapPowerShellScript (plan);
-        expect (psScript.isNotEmpty());
-        expect (psScript.contains ("O''Connor"));
-        expect (psScript.contains ("'" + oConnorRoot.getFullPathName().replace ("'", "''") + "'"));
-        expect (! psScript.contains ("'O'Connor"));
-        expect (psScript.contains ("VoxRack.exe"));
-        expect (psScript.contains ("voxrack-cli.exe"));
-        expect (psScript.contains (".bak"));
-        expect (psScript.contains ("catch"));
-        expect (psScript.contains ("1234"));
-        expect (psScript.contains ("5678"));
-
-        // Verify UTF-16LE Base64 encoding for "A" -> [0x41, 0x00]
+        expect (builtCli.copyFileTo (nextCli));
+        const auto lock = CreateFileW (gui.getFullPathName().toWideCharPointer(), GENERIC_READ,
+                                       FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        expect (lock != INVALID_HANDLE_VALUE);
+        if (lock != INVALID_HANDLE_VALUE)
         {
-            const juce::String b64 = voxrack::UpdateInstaller::encodePowerShellBase64Utf16Le ("A");
-            juce::MemoryOutputStream decoded;
-            expect (juce::Base64::convertFromBase64 (decoded, b64));
-            expectEquals (static_cast<int> (decoded.getDataSize()), 2);
-            const auto* bytes = static_cast<const juce::uint8*> (decoded.getData());
-            expectEquals (static_cast<int> (bytes[0]), 0x41);
-            expectEquals (static_cast<int> (bytes[1]), 0x00);
+            expect (! UpdateInstaller::launchDetachedSwap (plan, error));
+            CloseHandle (lock);
+            expect (error.contains ("VoxRack.exe"), error);
+            expectEquals (cli.loadFileAsString(), juce::String ("old cli"));
+            expectEquals (backupCount(), 0);
         }
 
-        // Verify supplementary plane character (U+1F3B5) -> UTF-16LE surrogate pair [0x3C, 0xD8, 0xB5, 0xDF]
+        beginTest ("Windows swaps a running image and defers cleanup until the process exits");
+        expect (builtCli.copyFileTo (gui));
+        std::wstring command ((gui.getFullPathName().quoted() + " --version").toWideCharPointer());
+        STARTUPINFOW startup {};
+        startup.cb = sizeof (startup);
+        PROCESS_INFORMATION old {};
+        const bool started = CreateProcessW (gui.getFullPathName().toWideCharPointer(), command.data(),
+            nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &startup, &old) != 0;
+        expect (started);
+        if (started)
         {
-            const juce::String note = juce::String::fromUTF8 ("\xF0\x9F\x8E\xB5");
-            const juce::String b64 = voxrack::UpdateInstaller::encodePowerShellBase64Utf16Le (note);
-            juce::MemoryOutputStream decoded;
-            expect (juce::Base64::convertFromBase64 (decoded, b64));
-            expectEquals (static_cast<int> (decoded.getDataSize()), 4);
-            const auto* bytes = static_cast<const juce::uint8*> (decoded.getData());
-            expectEquals (static_cast<int> (bytes[0]), 0x3C);
-            expectEquals (static_cast<int> (bytes[1]), 0xD8);
-            expectEquals (static_cast<int> (bytes[2]), 0xB5);
-            expectEquals (static_cast<int> (bytes[3]), 0xDF);
+            plan.waitGuiPid = static_cast<int> (old.dwProcessId);
+            const auto swapped = UpdateInstaller::launchDetachedSwap (plan, error);
+            const int pending = backupCount();
+            ResumeThread (old.hThread);
+            CloseHandle (old.hThread);
+            expect (WaitForSingleObject (old.hProcess, 10000) == WAIT_OBJECT_0);
+            CloseHandle (old.hProcess);
+            expect (swapped, error);
+            expectEquals (pending, 1);
+            for (int i = 0; i < 200 && backupCount() != 0; ++i) juce::Thread::sleep (25);
+            expectEquals (backupCount(), 0);
+            expect (gui.hasIdenticalContentTo (builtCli));
+            expect (cli.hasIdenticalContentTo (builtCli));
+            expect (! stage.exists());
+            expectEquals (settings.loadFileAsString(), juce::String ("saved settings"));
         }
+        for (int i = 0; i < 60 && dir.exists() && ! dir.deleteRecursively(); ++i) juce::Thread::sleep (50);
+        expect (! dir.exists());
+       #endif
     }
 
     static juce::String makeReleaseJsonWithSizes (const juce::String& macDigestField,

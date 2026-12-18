@@ -1,4 +1,5 @@
 #include "update/UpdateInstaller.h"
+#include "VoxRackVersion.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -331,10 +332,9 @@ bool hasSymbolicParent (const juce::File& root, const juce::File& dir)
     return false;
 }
 
-juce::String escapePowerShellSingleQuoted (const juce::String& value)
-{
-    return value.replace ("'", "''");
-}
+#if JUCE_WINDOWS
+bool isReparsePoint (const juce::File&);
+#endif
 
 } // namespace
 
@@ -445,6 +445,13 @@ bool UpdateInstaller::extractWindowsZipToStaging (const juce::File& zipFile,
         return false;
     }
 
+   #if JUCE_WINDOWS
+    if (isReparsePoint (stagingDir))
+    {
+        errorOut = "Refusing to replace a linked staging directory";
+        return false;
+    }
+   #endif
     if (stagingDir.exists() && ! stagingDir.deleteRecursively())
     {
         errorOut = "Failed to remove stale staging directory";
@@ -935,119 +942,219 @@ juce::String UpdateInstaller::buildPosixSwapScript()
         "exit 0\n";
 }
 
-juce::String UpdateInstaller::buildWindowsSwapPowerShellScript (const SwapPlan& plan)
+#if JUCE_WINDOWS
+namespace {
+constexpr const char* payload[] = { "voxrack-cli.exe", "VoxRack.exe", "vrlinear-LICENSE.txt", "vrstretch-LICENSE.txt" };
+
+bool isReparsePoint (const juce::File& path)
 {
-    const juce::String escapedTarget = escapePowerShellSingleQuoted (plan.targetRoot.getFullPathName());
-    const juce::String escapedStaged = escapePowerShellSingleQuoted (plan.stagedPath.getFullPathName());
-
-    juce::String script;
-    script << "$ErrorActionPreference = 'Stop'\n"
-           << "function Wait-VoxRackPid([int]$procId) {\n"
-           << "    if ($procId -le 0) { return $true }\n"
-           << "    for ($i = 0; $i -lt 150; $i++) {\n"
-           << "        if (-not (Get-Process -Id $procId -ErrorAction SilentlyContinue)) { return $true }\n"
-           << "        Start-Sleep -Milliseconds 100\n"
-           << "    }\n"
-           << "    return $false\n"
-           << "}\n"
-           << "if (-not (Wait-VoxRackPid " << plan.waitGuiPid << ")) { exit 1 }\n"
-           << "if (-not (Wait-VoxRackPid " << plan.waitCliPid << ")) { exit 1 }\n"
-           << "$targetDir = '" << escapedTarget << "'\n"
-           << "$stagedDir = '" << escapedStaged << "'\n"
-           << "$relaunch = " << (plan.relaunchGui ? "$true" : "$false") << "\n"
-           << "if (-not (Test-Path -LiteralPath $stagedDir -PathType Container)) { exit 1 }\n"
-           << "$requiredFiles = @('VoxRack.exe', 'voxrack-cli.exe')\n"
-           << "foreach ($req in $requiredFiles) {\n"
-           << "    if (-not (Test-Path -LiteralPath (Join-Path $stagedDir $req) -PathType Leaf)) { exit 1 }\n"
-           << "}\n"
-           << "$stagedItems = @(Get-ChildItem -LiteralPath $stagedDir -Force)\n"
-           << "$backedUp = New-Object System.Collections.Generic.List[string]\n"
-           << "$installed = New-Object System.Collections.Generic.List[string]\n"
-           << "try {\n"
-           << "    foreach ($item in $stagedItems) {\n"
-           << "        $name = $item.Name\n"
-           << "        $dest = Join-Path $targetDir $name\n"
-           << "        $bak = \"$dest.bak\"\n"
-           << "        if (Test-Path -LiteralPath $bak) {\n"
-           << "            Remove-Item -LiteralPath $bak -Recurse -Force\n"
-           << "        }\n"
-           << "        if (Test-Path -LiteralPath $dest) {\n"
-           << "            Move-Item -LiteralPath $dest -Destination $bak -Force\n"
-           << "            $backedUp.Add($name)\n"
-           << "        }\n"
-           << "    }\n"
-           << "    foreach ($item in $stagedItems) {\n"
-           << "        $name = $item.Name\n"
-           << "        $dest = Join-Path $targetDir $name\n"
-           << "        Move-Item -LiteralPath $item.FullName -Destination $dest -Force\n"
-           << "        $installed.Add($name)\n"
-           << "    }\n"
-           << "} catch {\n"
-           << "    foreach ($name in $installed) {\n"
-           << "        $dest = Join-Path $targetDir $name\n"
-           << "        if (Test-Path -LiteralPath $dest) {\n"
-           << "            Remove-Item -LiteralPath $dest -Recurse -Force -ErrorAction SilentlyContinue\n"
-           << "        }\n"
-           << "    }\n"
-           << "    foreach ($name in $backedUp) {\n"
-           << "        $dest = Join-Path $targetDir $name\n"
-           << "        $bak = \"$dest.bak\"\n"
-           << "        if ((Test-Path -LiteralPath $bak) -and (-not (Test-Path -LiteralPath $dest))) {\n"
-           << "            Move-Item -LiteralPath $bak -Destination $dest -Force -ErrorAction SilentlyContinue\n"
-           << "        }\n"
-           << "    }\n"
-           << "    exit 1\n"
-           << "}\n"
-           << "foreach ($name in $backedUp) {\n"
-           << "    $bak = (Join-Path $targetDir $name) + '.bak'\n"
-           << "    if (Test-Path -LiteralPath $bak) {\n"
-           << "        Remove-Item -LiteralPath $bak -Recurse -Force -ErrorAction SilentlyContinue\n"
-           << "    }\n"
-           << "}\n"
-           << "Remove-Item -LiteralPath $stagedDir -Recurse -Force -ErrorAction SilentlyContinue\n"
-           << "if ($relaunch) {\n"
-           << "    $guiExe = Join-Path $targetDir 'VoxRack.exe'\n"
-           << "    if (Test-Path -LiteralPath $guiExe -PathType Leaf) {\n"
-           << "        Start-Process -FilePath $guiExe -WorkingDirectory $targetDir\n"
-           << "    }\n"
-           << "}\n"
-           << "exit 0\n";
-
-    return script;
+    const auto attrs = GetFileAttributesW (path.getFullPathName().toWideCharPointer());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 }
 
-juce::String UpdateInstaller::encodePowerShellBase64Utf16Le (const juce::String& script)
+// A rename on the same volume can move an in-use Windows image to a new
+// name. Never overwrite a pre-existing backup, or fall back to copy/delete.
+bool renameUpdateFile (const juce::File& from, const juce::File& to, juce::String& error)
 {
-    if (script.isEmpty())
-        return {};
-
-    std::vector<juce::uint8> utf16LeBytes;
-    utf16LeBytes.reserve (static_cast<size_t> (script.length()) * 2u);
-
-    auto appendUnit = [&utf16LeBytes] (juce::uint16 codeUnit)
+    for (int i = 0;; ++i)
     {
-        utf16LeBytes.push_back (static_cast<juce::uint8> (codeUnit & 0xFFu));
-        utf16LeBytes.push_back (static_cast<juce::uint8> ((codeUnit >> 8) & 0xFFu));
-    };
+        if (MoveFileW (from.getFullPathName().toWideCharPointer(), to.getFullPathName().toWideCharPointer()))
+            return true;
+        const auto code = GetLastError();
+        if (i == 10 || (code != ERROR_SHARING_VIOLATION && code != ERROR_LOCK_VIOLATION && code != ERROR_ACCESS_DENIED))
+        {
+            error = from.getFileName() + " (Win32 " + juce::String ((int) code) + ")";
+            return false;
+        }
+        Sleep (80);
+    }
+}
 
-    auto ptr = script.getCharPointer();
-    while (! ptr.isEmpty())
+juce::String eventName (const juce::String& token)
+{
+    return "Local\\VoxRackUpdate-" + token;
+}
+
+bool startFinaliser (const SwapPlan& plan, const juce::String& token, juce::String& error)
+{
+    const auto name = eventName (token);
+    const auto ready = CreateEventW (nullptr, TRUE, FALSE, name.toWideCharPointer());
+    const auto commit = CreateEventW (nullptr, TRUE, FALSE, (name + "-commit").toWideCharPointer());
+    auto closeEvents = makeScopedExit ([&] { if (ready) CloseHandle (ready); if (commit) CloseHandle (commit); });
+    if (! ready || ! commit)
     {
-        const juce::uint32 cp = static_cast<juce::uint32> (ptr.getAndAdvance());
-        if (cp <= 0xFFFFu)
-        {
-            appendUnit (static_cast<juce::uint16> (cp));
-        }
-        else if (cp <= 0x10FFFFu)
-        {
-            const juce::uint32 offset = cp - 0x10000u;
-            appendUnit (static_cast<juce::uint16> (0xD800u + (offset >> 10)));
-            appendUnit (static_cast<juce::uint16> (0xDC00u + (offset & 0x3FFu)));
-        }
+        error = "Cannot initialise update confirmation";
+        return false;
     }
 
-    return juce::Base64::toBase64 (utf16LeBytes.data(), utf16LeBytes.size());
+    const auto cli = plan.targetRoot.getChildFile ("voxrack-cli.exe").getFullPathName();
+    std::wstring cmd ((cli.quoted() + " --finish-update " + token + " " + juce::String (plan.waitGuiPid)
+                   + " " + juce::String (plan.waitCliPid) + (plan.relaunchGui ? " 1" : " 0")).toWideCharPointer());
+    STARTUPINFOW startup {};
+    startup.cb = sizeof (startup);
+    PROCESS_INFORMATION process {};
+    if (! CreateProcessW (cli.toWideCharPointer(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                          nullptr, plan.targetRoot.getFullPathName().toWideCharPointer(), &startup, &process))
+    {
+        const auto code = GetLastError();
+        error = "voxrack-cli.exe (Win32 " + juce::String ((int) code) + ")";
+        return false;
+    }
+    CloseHandle (process.hThread);
+    auto closeProcess = makeScopedExit ([&] { CloseHandle (process.hProcess); });
+    const HANDLE signals[] = { process.hProcess, ready };
+    if (WaitForMultipleObjects (2, signals, FALSE, 6000) != WAIT_OBJECT_0 + 1 || ! SetEvent (commit))
+    {
+        error = "Update helper did not confirm startup";
+        return false;
+    }
+    return true;
 }
+
+bool installWindowsPayload (const SwapPlan& plan, juce::String& error)
+{
+    const auto& root = plan.targetRoot;
+    const auto& stage = plan.stagedPath;
+    if (stage != root.getChildFile (".voxrack-staged") || isReparsePoint (stage))
+    {
+        error = "Invalid Windows update directory";
+        return false;
+    }
+
+    struct Change { juce::File source, dest, saved; bool moved = false, installed = false; };
+    const auto token = juce::Uuid().toString();
+    const auto backup = root.getChildFile (".voxrack-rollback-" + token);
+    std::vector<Change> changes;
+    for (const auto* name : payload)
+    {
+        const auto source = stage.getChildFile (name);
+        const auto dest = root.getChildFile (name);
+        if (isReparsePoint (source) || isReparsePoint (dest) || dest.isDirectory()
+            || (source.exists() && (! source.existsAsFile() || source.getSize() <= 0))
+            || (! source.exists() && juce::String (name).endsWith (".exe")))
+        {
+            error = "Invalid update file: " + juce::String (name);
+            return false;
+        }
+        if (source.exists()) changes.push_back ({ source, dest, backup.getChildFile (name) });
+    }
+    DWORD type = 0;
+    if (! GetBinaryTypeW (stage.getChildFile ("VoxRack.exe").getFullPathName().toWideCharPointer(), &type)
+        || type != SCS_64BIT_BINARY)
+    {
+        error = "Invalid Windows x64 application: VoxRack.exe";
+        return false;
+    }
+    if (! CreateDirectoryW (backup.getFullPathName().toWideCharPointer(), nullptr))
+    {
+        error = "Cannot create rollback directory";
+        return false;
+    }
+
+    // Run the critical section before the caller quits. Failures are now
+    // observable by both the update dialog and the command-line client.
+    auto rollback = makeScopedExit ([&]
+    {
+        juce::String failure;
+        for (auto i = changes.rbegin(); i != changes.rend(); ++i)
+        {
+            if (i->installed && ! renameUpdateFile (i->dest, i->source, failure)) continue;
+            if (i->moved) renameUpdateFile (i->saved, i->dest, failure);
+        }
+        if (failure.isNotEmpty())
+            error += ". Rollback incomplete: " + failure + ". Backup: " + backup.getFullPathName();
+        else
+            RemoveDirectoryW (backup.getFullPathName().toWideCharPointer());
+    });
+
+    for (auto& f : changes)
+    {
+        if (f.dest.exists())
+        {
+            if (! renameUpdateFile (f.dest, f.saved, error)) return false;
+            f.moved = true;
+        }
+        if (! renameUpdateFile (f.source, f.dest, error)) return false;
+        f.installed = true;
+    }
+    if (! startFinaliser (plan, token, error)) return false;
+    rollback.release();
+    RemoveDirectoryW (stage.getFullPathName().toWideCharPointer());
+    return true;
+}
+} // namespace
+
+// The freshly installed CLI only handles cleanup and restart. Paths never
+// come from command-line input and the caller must confirm the transaction.
+int UpdateInstaller::finishWindowsUpdate (const juce::StringArray& args)
+{
+    if (args.size() != 5 || args[1].length() != 32 || ! args[1].containsOnly ("0123456789abcdef"))
+        return 1;
+    const auto name = eventName (args[1]);
+    const auto ready = OpenEventW (EVENT_MODIFY_STATE, FALSE, name.toWideCharPointer());
+    const auto commit = OpenEventW (SYNCHRONIZE, FALSE, (name + "-commit").toWideCharPointer());
+    auto closeEvents = makeScopedExit ([&] { if (ready) CloseHandle (ready); if (commit) CloseHandle (commit); });
+    if (! ready || ! commit) return 1;
+
+    HANDLE parents[2] {};
+    DWORD count = 0;
+    auto closeParents = makeScopedExit ([&] { for (DWORD i = 0; i < count; ++i) CloseHandle (parents[i]); });
+    for (int i : { 2, 3 })
+    {
+        const auto pid = args[i].getIntValue();
+        if (pid <= 0) continue;
+        if (const auto process = OpenProcess (SYNCHRONIZE, FALSE, static_cast<DWORD> (pid)))
+            parents[count++] = process;
+        else if (GetLastError() != ERROR_INVALID_PARAMETER)
+            return 1;
+    }
+    if (! SetEvent (ready) || WaitForSingleObject (commit, 10000) != WAIT_OBJECT_0) return 1;
+    const auto root = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory();
+    const auto backup = root.getChildFile (".voxrack-rollback-" + args[1]);
+    const bool restart = args[4] == "1";
+    const auto report = [&] (const juce::String& message)
+    {
+        root.getChildFile ("VoxRack-update.log").appendText (juce::Time::getCurrentTime().toISO8601 (true) + " " + message + "\n");
+        if (restart) MessageBoxW (nullptr, message.toWideCharPointer(), L"VoxRack", MB_ICONWARNING | MB_OK);
+        return 1;
+    };
+    if (count && WaitForMultipleObjects (count, parents, TRUE, 60000) != WAIT_OBJECT_0)
+        return report (juce::String::fromUTF8 ("更新已安装。旧程序尚未退出，请退出后手动打开 VoxRack。"));
+
+    // Portable copies must not change a separate Inno Setup installation.
+    const juce::String key = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VoxRack_is1\\";
+    auto installed = juce::WindowsRegistry::getValue (key + "InstallLocation");
+    if (installed.isNotEmpty() && juce::File::isAbsolutePath (installed) && juce::File (installed) == root)
+    {
+        const auto oldVersion = juce::WindowsRegistry::getValue (key + "DisplayVersion");
+        const auto title = juce::WindowsRegistry::getValue (key + "DisplayName");
+        const juce::String version (getAppVersion());
+        if (oldVersion.isNotEmpty() && title.endsWith (oldVersion))
+            juce::WindowsRegistry::setValue (key + "DisplayName", title.dropLastCharacters (oldVersion.length()) + version);
+        juce::WindowsRegistry::setValue (key + "DisplayVersion", version);
+    }
+
+    if (! isReparsePoint (backup))
+    {
+        for (const auto* file : payload)
+            DeleteFileW (backup.getChildFile (file).getFullPathName().toWideCharPointer());
+        RemoveDirectoryW (backup.getFullPathName().toWideCharPointer());
+    }
+    if (restart)
+    {
+        const auto exe = root.getChildFile ("VoxRack.exe").getFullPathName();
+        STARTUPINFOW startup {};
+        startup.cb = sizeof (startup);
+        PROCESS_INFORMATION process {};
+        if (! CreateProcessW (exe.toWideCharPointer(), nullptr, nullptr, nullptr, FALSE, 0,
+                              nullptr, root.getFullPathName().toWideCharPointer(), &startup, &process))
+            return report (juce::String::fromUTF8 ("更新已安装，请手动打开 ") + exe);
+        CloseHandle (process.hThread);
+        CloseHandle (process.hProcess);
+    }
+    return 0;
+}
+#endif
 
 bool UpdateInstaller::launchDetachedSwap (const SwapPlan& plan, juce::String& errorOut)
 {
@@ -1072,63 +1179,7 @@ bool UpdateInstaller::launchDetachedSwap (const SwapPlan& plan, juce::String& er
     }
 
    #if JUCE_WINDOWS
-    const juce::String psScript = buildWindowsSwapPowerShellScript (plan);
-    const juce::String encoded = encodePowerShellBase64Utf16Le (psScript);
-    if (encoded.isEmpty())
-    {
-        errorOut = "Failed to encode Windows swap PowerShell command";
-        return false;
-    }
-
-    wchar_t sysDir[MAX_PATH] = {};
-    const UINT sysLen = GetSystemDirectoryW (sysDir, MAX_PATH);
-    if (sysLen == 0 || sysLen >= MAX_PATH)
-    {
-        errorOut = "Failed to locate Windows system directory for PowerShell";
-        return false;
-    }
-
-    const juce::File candidate = juce::File (juce::String (sysDir))
-        .getChildFile ("WindowsPowerShell")
-        .getChildFile ("v1.0")
-        .getChildFile ("powershell.exe");
-    if (! candidate.existsAsFile())
-    {
-        errorOut = "Windows PowerShell executable not found at: " + candidate.getFullPathName();
-        return false;
-    }
-
-    const juce::String psExe = candidate.getFullPathName();
-
-    const juce::String cmdLine = "\"" + psExe
-        + "\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand "
-        + encoded;
-    std::wstring mutableCmdLine (cmdLine.toWideCharPointer());
-
-    STARTUPINFOW si = {};
-    si.cb = sizeof (si);
-    PROCESS_INFORMATION pi = {};
-
-    const DWORD creationFlags = CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT;
-    if (! CreateProcessW (psExe.toWideCharPointer(),
-                          mutableCmdLine.data(),
-                          nullptr,
-                          nullptr,
-                          FALSE,
-                          creationFlags,
-                          nullptr,
-                          nullptr,
-                          &si,
-                          &pi))
-    {
-        errorOut = "CreateProcessW failed with Win32 error "
-            + juce::String (static_cast<unsigned long> (GetLastError()));
-        return false;
-    }
-
-    CloseHandle (pi.hThread);
-    CloseHandle (pi.hProcess);
-    return true;
+    return installWindowsPayload (plan, errorOut);
    #else
     const juce::String wrappedScript = "( " + buildPosixSwapScript() + "\n) </dev/null >/dev/null 2>&1 &";
 
