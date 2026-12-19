@@ -230,6 +230,12 @@ TopBarComponent::TopBarComponent()
     routeButton_.onClick = [this] { if (routeButton_.isEnabled() && onCheckOutput) onCheckOutput(); };
     addChildComponent (routeButton_);
 
+    guideButton_.setComponentID ("guide");
+    studioButton_.setComponentID ("studio");
+    stageButton_.setComponentID ("stage");
+    proButton_.setComponentID ("professional");
+    recordButton_.setComponentID ("record");
+    liveButton_.setComponentID ("live");
     rackButton_.setComponentID ("rack");
     panicButton_.setComponentID ("panic");
     updatePillButton_.setComponentID ("update");
@@ -372,6 +378,12 @@ void TopBarComponent::setSafety (bool locked, bool silent)
 {
     panicButton_.setToggleState (silent, juce::dontSendNotification);
     panicButton_.setButtonText (silent ? u8 ("恢复输出") : u8 ("紧急静音"));
+    showLocked_ = locked;
+    if (beginner_)
+    {
+        liveButton_.setVisible (locked);
+        resized();
+    }
     liveButton_.setButtonText (locked ? u8 ("演出锁定") : u8 ("现场控制"));
     settingsButton_.setEnabled (! locked);
     routeButton_.setEnabled (! locked);
@@ -588,7 +600,7 @@ void TopBarComponent::paint (juce::Graphics& g)
     g.fillRect (0, top, getWidth(), height-top);
     g.setColour (kBorder);
     g.fillRect (0, height-1, getWidth(), 1);
-    g.fillRect (liveButton_.getRight()+3, top+6, 1, height-top-12);
+    if (! beginner_) g.fillRect (liveButton_.getRight()+3, top+6, 1, height-top-12);
     constexpr float h[] { 8,16,23,14,6 };
     for (int i=0;i<5;++i)
     {
@@ -604,14 +616,27 @@ void TopBarComponent::paint (juce::Graphics& g)
     g.fillRect (recordTimerLabel_.getRight()+2,top/2-9,1,18);
 }
 
+void TopBarComponent::setBeginner (bool enabled)
+{
+    beginner_ = enabled;
+    liveButton_.setVisible (! enabled || showLocked_);
+    for (auto* b : { &proButton_, &consoleButton_, &sidebarButton_, &editorButton_,
+                     &cueButton_, &padButton_, &browserButton_ }) b->setVisible (! enabled);
+    guideButton_.setTooltip (u8 (enabled ? "新手模式 · 使用引导与切换模式   F1" : "使用引导   F1"));
+    resized();
+    repaint();
+}
+
 void TopBarComponent::resized()
 {
     const int height = workspaceBounds().getY();
     const int header = height == 70 ? 40 : 46;
     auto tabs = Rect (4,header,getWidth()-8,height-header);
-    const int tabWidth = std::min (123, (tabs.getWidth()-16)/14);
+    const int tabWidth = beginner_ ? std::min (182, (tabs.getWidth()-16)/(showLocked_ ? 8 : 7))
+                                   : std::min (123, (tabs.getWidth()-16)/14);
     for (auto* b : { &rackButton_, &proButton_, &consoleButton_, &stageButton_, &singingButton_, &studioButton_, &liveButton_ })
-        b->setBounds (tabs.removeFromLeft (tabWidth));
+        if (b->isVisible()) b->setBounds (tabs.removeFromLeft (tabWidth));
+    if (beginner_) guideButton_.setBounds (tabs.removeFromLeft (tabWidth));
     for (auto* b : { &previewButton_, &lowLatencyButton_ })
         b->setBounds (tabs.removeFromRight (tabWidth));
     tabs.removeFromLeft (8);
@@ -631,7 +656,7 @@ void TopBarComponent::resized()
     if (hasUpgrade()) put (updatePillButton_,90);
     else updatePillButton_.setBounds ({});
     put (settingsButton_,32);
-    put (guideButton_,32);
+    if (! beginner_) put (guideButton_,32);
     put (feedbackButton_,32);
     put (panicButton_,compact ? 77 : 92);
     put (monitorToggleButton_,compact ? 73 : 82);
@@ -661,7 +686,7 @@ void TopBarComponent::resized()
     }
     for (auto& btn : sceneButtons_)
     {
-        const bool fits = top.getWidth() >= 300;
+        const bool fits = ! beginner_ && top.getWidth() >= 300;
         btn->setVisible (fits && ! btn->getToggleState());
         btn->setBounds (btn->isVisible() ? top.removeFromLeft (90).reduced (2,1) : Rect());
     }

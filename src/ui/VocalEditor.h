@@ -13,6 +13,7 @@ public:
     ~VocalEditor() override;
     void tick();
     void suspend();
+    bool changed() const { return score_.changed(); }
     bool closed() const { return close_; }
     bool accepted() const { return accepted_; }
     const StudioTake& result() const { return rendered_; }

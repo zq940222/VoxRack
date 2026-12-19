@@ -14,6 +14,9 @@ public:
     StudioComponent (VoxRackEngine&, PluginManager&, juce::File root);
     ~StudioComponent() override;
     std::function<void (const juce::String&, bool)> onStatus;
+    std::function<void()> onNotesApplied;
+    const VocalEditor* noteEditor() const { return vocalEditor_.get(); }
+    const ProductionPanel* productionPanel() const { return production_.get(); }
     bool editingNotes() const { return vocalEditor_ != nullptr; }
     bool producing() const { return production_ != nullptr; }
     bool busy() const { return job_ || editingNotes() || producing(); }

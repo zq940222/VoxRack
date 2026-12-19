@@ -4,7 +4,7 @@ if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS deployment version")
 endif()
 
-project(VoxRack VERSION 2.0.0)
+project(VoxRack VERSION 2.1.0)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -230,6 +230,7 @@ target_sources(VoxRack
         src/ui/MainComponent.h
         src/ui/MainComponent.cpp
         src/ui/ProjectControls.cpp
+        src/ui/LearningControls.cpp
         src/ui/LivePanels.cpp
         src/ui/StageComponent.cpp
         src/ui/BackingPanel.cpp
@@ -244,6 +245,7 @@ target_sources(VoxRack
         src/ui/LiveDesk.cpp
         src/ui/MacroPanel.cpp
         src/ui/GuideComponent.cpp
+        src/ui/LessonBar.cpp
 )
 
 target_link_libraries(VoxRack
@@ -329,6 +331,9 @@ target_sources(VoxRackTests
         src/ui/LiveDesk.cpp
         src/ui/MacroPanel.cpp
         tests/ReleaseTests.cpp
+        tests/LearningTests.cpp
+        src/ui/GuideComponent.cpp
+        src/ui/LessonBar.cpp
         tests/InterfaceTests.cpp
         src/ui/ConsoleComponent.cpp
         src/ui/BusPanel.cpp

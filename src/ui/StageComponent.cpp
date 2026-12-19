@@ -82,6 +82,9 @@ StageComponent::StageComponent (VoxRackEngine& engine)
     addAndMakeVisible (override_);
     addChildComponent (cue_);
     addChildComponent (partPanel_);
+    add_.setComponentID ("addTrack");
+    play_.setComponentID ("playTrack");
+    stop_.setComponentID ("stopTrack");
     layers_.setComponentID ("partsButton");
     addAndMakeVisible (layers_);
     layers_.onClick = [this]

@@ -15,6 +15,9 @@ public:
     bool finish (const SessionState&);
     int guidePage() const;
     bool rememberPage (int) const;
+    bool newToGuide() const { return ! file ("welcome-v1.txt").existsAsFile(); }
+    bool beginner() const;
+    bool setBeginner (bool);
     bool first = false, recovery = false, writable = true;
 private:
     juce::File file (const char* name) const { return root.getChildFile (name); }

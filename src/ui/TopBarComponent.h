@@ -21,6 +21,7 @@ public:
     TopBarComponent();
     juce::Rectangle<int> workspaceBounds() const;
     std::function<void()> onToggleInspector, onToggleBrowser, onToggleEditor;
+    void setBeginner (bool);
     void setDocks (bool inspectorOpen, bool browserOpen);
     void setEditorVisible (bool);
     void setConsoleActivity (bool capture, bool call);
@@ -128,6 +129,7 @@ private:
     NavButton feedbackButton_ { 27, "用户反馈" };
     UpdatePillButton updatePillButton_;
     juce::TextButton monitorToggleButton_;
+    bool beginner_ = false, showLocked_ = false;
     bool captureActive_ = false, returnActive_ = false;
     bool isRecording_ = false;
     bool monitorEnabled_ = true;

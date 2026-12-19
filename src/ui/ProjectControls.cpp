@@ -325,6 +325,7 @@ void MainComponent::activateProject (const File& folder, VoxProject doc)
         syncAllUiFromEngine();
         return topBar_.setStatusMessage (error, true);
     }
+    if (lesson_.isVisible()) lesson_.close();
     projectRoot_ = folder;
     if (folder == File())
     {

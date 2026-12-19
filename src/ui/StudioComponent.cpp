@@ -47,6 +47,7 @@ StudioComponent::StudioComponent (VoxRackEngine& e, PluginManager& plugins, File
     formats_.registerBasicFormats();
     initTimeline();
     addAndMakeVisible (editNotes_);
+    play_.setComponentID ("playTake");
     editNotes_.setComponentID ("editNotes");
     editNotes_.setColour (juce::TextButton::buttonColourId, kAccentCyanDim);
     editNotes_.setTooltip (u8 ("编辑所选人声轨的音高和节奏。若选中混音，则优先分析干声，其次湿声。"));
@@ -552,7 +553,10 @@ void StudioComponent::tick()
         {
             lane_ = session->track();
             const auto added = session->result().mask & ~take()->mask & StudioLane::harmonies;
+            bad_ = false;
             change (session->result().edit);
+            if (bad_) return;
+            if (onNotesApplied) onNotesApplied();
             pos_ = left_;
             status (added ? u8 ("已生成独立和声轨 · 可分别调整音量、独听或导出分轨")
                           : u8 ("已应用音符修正 · 可撤销，原始录音已保留"));

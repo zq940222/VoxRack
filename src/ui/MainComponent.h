@@ -18,7 +18,7 @@
 #include "ui/RackWorkspace.h"
 #include "ui/LivePanels.h"
 #include "ui/LiveDesk.h"
-#include "ui/GuideComponent.h"
+#include "ui/LessonBar.h"
 #include "ui/StudioComponent.h"
 #include "ui/SingingComponent.h"
 #include "ui/StageComponent.h"
@@ -48,6 +48,7 @@ public:
     bool protectedShow() const { return engine_.showLocked(); }
     bool keyPressed (const juce::KeyPress&) override;
     void paint (juce::Graphics& g) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
 
 private:
@@ -73,6 +74,12 @@ private:
     void chooseChain (bool save);
     void transferChain (const juce::File&, bool save);
     void showPanel (TopBarComponent::Panel);
+    void openGuide();
+    void setBeginner (bool);
+    bool startLesson (GuideComponent::Goal);
+    void locateLesson (TopBarComponent::Panel);
+    void updateLesson();
+    void updateHighlight();
     void toggleEditor();
     bool editorHidden_ = false;
     void selectInspectorTarget (InspectorTarget target);
@@ -146,6 +153,11 @@ private:
     ResourceBrowser browser_ { stage_.songs() };
     bool compactBrowserOpen_ = false;
     GuideComponent guide_ { engine_, release_ };
+    LessonBar lesson_;
+    juce::Rectangle<int> highlight_;
+    juce::File lessonTake_;
+    bool beginner_ = false, appliedNotes_ = false;
+    int tipContext_ = -1, seenTips_ = 0;
     LiveDesk live_ { engine_, stage_, storageDir_ };
     std::optional<ScenePreset> checkpoint_;
     ProfessionalChannel professional_ { engine_ };

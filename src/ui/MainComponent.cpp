@@ -71,6 +71,18 @@ MainComponent::MainComponent()
     };
     addChildComponent (console_);
     addChildComponent (guide_);
+    addChildComponent (lesson_);
+    lesson_.onLayout = [this]
+    {
+        repaint (highlight_);
+        highlight_ = {};
+        if (! lesson_.active()) lessonTake_ = juce::File();
+        resized();
+    };
+    lesson_.navigate = [this] (auto panel) { locateLesson (panel); };
+    studio_.onNotesApplied = [this] { if (lesson_.active()) appliedNotes_ = true; };
+    guide_.start = [this] (auto goal) { return startLesson (goal); };
+    guide_.modeChanged = [this] (bool enabled) { setBeginner (enabled); };
     guide_.settings = [this] (int tab) { openSettingsWindow (tab); };
     guide_.sync = [this] { syncAllUiFromEngine(); };
     guide_.enter = [this] (auto panel) { showPanel (panel); };
@@ -178,7 +190,11 @@ MainComponent::MainComponent()
         resized();
     };
     topBar_.onToggleEditor = [this] { toggleEditor(); };
-    topBar_.onPanel = [this] (auto panel) { showPanel (panel); };
+    topBar_.onPanel = [this] (auto panel)
+    {
+        if (panel == TopBarComponent::guide) openGuide();
+        else showPanel (panel);
+    };
     topBar_.onPreview = [this] (bool enabled)
     {
         engine_.setStreamPreview (enabled);
@@ -258,6 +274,8 @@ MainComponent::MainComponent()
     hotkeys_.onAction = [this] (GlobalHotkeys::Action action) { performAction (action); };
     topBar_.onManageScenes = [this] { openSceneMenu(); };
     initializeAudioAndState();
+    seenTips_ = storageDir_.getChildFile ("workspace-tips.txt").loadFileAsString().getIntValue();
+    setBeginner (release_.beginner());
     console_.restore (storageDir_, release_.recovery);
     stage_.restore (storageDir_.getChildFile ("setlist.json"));
     auto* device = engine_.getPrimaryDeviceManager().getCurrentAudioDevice();
@@ -768,7 +786,7 @@ void MainComponent::showPanel (TopBarComponent::Panel panel)
         return;
     }
     if (panel_ == TopBarComponent::studio && panel != panel_) studio_.leave();
-    if (panel == TopBarComponent::studio && panel != panel_) studio_.refresh();
+    if (panel == TopBarComponent::studio && panel != panel_) studio_.refresh (lessonTake_);
     guide_.setVisible (panel == TopBarComponent::guide);
     live_.setVisible (panel == TopBarComponent::live);
     singing_.setVisible (panel == TopBarComponent::singing);
@@ -1090,7 +1108,10 @@ void MainComponent::handleToggleRecord()
         }
         recorder.stopRecording();
         wasRecording_ = false;
-        const auto dry = recorder.getLastRecordingDirectory().getChildFile ("voxrack_dry.wav");
+        const auto dry = recorder.getLastRecordingDirectory().getChildFile (Stem::fileName (Stem::dry));
+        if (lesson_.recordingLesson() && ! recorder.hasWriteError() && recorder.getDroppedSamples() == 0
+            && dry.getSize() > 64 && dry.getSiblingFile (Stem::fileName (Stem::backing)).getSize() > 64)
+            lessonTake_ = recorder.getLastRecordingDirectory();
         if (dry.existsAsFile()) singing_.inspect (dry, false);
         if (studio_.isVisible()) studio_.refresh (recorder.getLastRecordingDirectory());
         topBar_.setRecordingState (false, 0.0);
@@ -1530,6 +1551,7 @@ void MainComponent::timerCallback()
     singing_.tick();
     studio_.tick();
     stage_.tick();
+    updateLesson();
     if (console_.isVisible()) console_.tick();
     topBar_.setConsoleActivity (engine_.console().links().online (MixConsole::Links::desktop), console_.returnEnabled());
     const auto levels = engine_.getMeterLevels();
@@ -1581,7 +1603,7 @@ void MainComponent::timerCallback()
 
 bool MainComponent::keyPressed (const juce::KeyPress& key)
 {
-    if (key == juce::KeyPress::F1Key) { showPanel (TopBarComponent::guide); return true; }
+    if (key == juce::KeyPress::F1Key) { openGuide(); return true; }
     if (key.getModifiers() != juce::ModifierKeys::commandModifier) return false;
     if (key.getKeyCode() == 'S') { saveProject(); return true; }
     if (key.getKeyCode() == 'O') { chooseProject (ProjectAction::open); return true; }
@@ -1602,7 +1624,8 @@ void MainComponent::paint (juce::Graphics& g)
 void MainComponent::resized()
 {
     auto content = getLocalBounds();
-    transport_.setVisible (rack_.isVisible() || getHeight() >= 720);
+    if (lesson_.isVisible()) lesson_.setBounds (content.removeFromBottom (48));
+    transport_.setVisible (! lesson_.isVisible() && (rack_.isVisible() || getHeight() >= 720));
     if (transport_.isVisible()) transport_.setBounds (content.removeFromBottom (48));
     topBar_.setBounds (content);
     auto body = topBar_.workspaceBounds().reduced (6);
@@ -1630,6 +1653,7 @@ void MainComponent::resized()
     stage_.setBounds (body);
     console_.setBounds (body);
     if (professional_.getParentComponent() == this) professional_.setBounds (body);
+    if (lesson_.active()) updateHighlight();
 }
 
 } // namespace voxrack

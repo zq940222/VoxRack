@@ -80,6 +80,8 @@ ProductionPanel::ProductionPanel (StudioTransport& transport, StudioTake take, F
     }
     for (auto* b : { &analyse_, &master_, &apply_ }) b->setColour (Button::buttonColourId, kAccentCyanDim);
     deliver_.setColour (Button::buttonColourId, kAccentEmerald.darker (.3f));
+    deliver_.setComponentID ("deliver");
+    locate_.setComponentID ("locateDelivery");
     analyse_.setComponentID ("analyseMix");
     master_.setComponentID ("previewMaster");
     stop_.setComponentID ("stopProduction");
@@ -280,12 +282,17 @@ void ProductionPanel::chooseFolder()
     chooser_->launchAsync (Browser::openMode | Browser::canSelectDirectories,
         [self = juce::Component::SafePointer<ProductionPanel> (this)] (const auto& picker)
         {
-            if (! self || self->job_ || self->closed_ || ! picker.getResult().isDirectory()) return;
-            auto name = File::createLegalFileName (self->title_.getText().trim()).substring (0, 64);
-            if (name.isEmpty()) name = "VoxRack";
-            self->output_ = picker.getResult().getNonexistentChildFile (name + " - Delivery", "");
-            self->run (Task::deliver);
+            if (self) self->deliverTo (picker.getResult());
         });
+}
+
+void ProductionPanel::deliverTo (const File& directory)
+{
+    if (job_ || closed_ || ! directory.isDirectory()) return;
+    auto name = File::createLegalFileName (title_.getText().trim()).substring (0, 64);
+    if (name.isEmpty()) name = "VoxRack";
+    output_ = directory.getNonexistentChildFile (name + " - Delivery", "");
+    run (Task::deliver);
 }
 
 void ProductionPanel::run (Task task)

@@ -18,6 +18,7 @@ bool ReleaseSession::begin (SessionState& s)
     recovery = marker.existsAsFile();
     first = ! clean.existsAsFile() && ! recovery;
     writable = root.createDirectory().wasOk() && marker.replaceWithText ("running");
+    if (first && newToGuide() && ! file ("workspace-mode.txt").existsAsFile()) setBeginner (true);
     if (recovery && readSession (autosave, s))
     {
         s.save (file ("session.recovered.json"));
@@ -61,6 +62,18 @@ int ReleaseSession::guidePage() const
 bool ReleaseSession::rememberPage (int n) const
 {
     return file ("welcome-v1.txt").replaceWithText (n < 0 ? juce::String ("done") : juce::String (std::clamp (n,0,4)));
+}
+
+bool ReleaseSession::beginner() const
+{
+    const auto mode = file ("workspace-mode.txt").loadFileAsString().trim();
+    if (mode.isEmpty()) return newToGuide() && ! file ("session.json").existsAsFile();
+    return mode == "beginner";
+}
+
+bool ReleaseSession::setBeginner (bool enabled)
+{
+    return file ("workspace-mode.txt").replaceWithText (enabled ? "beginner" : "professional");
 }
 
 double AudioHealth::rateFor (const juce::Array<double>& rates, double target)

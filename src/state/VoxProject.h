@@ -14,6 +14,7 @@ struct VoxProject
     juce::var console;
     std::vector<ScenePreset> scenes;
 
+    static juce::Result createPractice (const juce::File& destination);
     static juce::File recordings (const juce::File& root) { return root.getChildFile ("Recordings"); }
     juce::Result save (const juce::File& root, bool automatic = false) const;
     juce::Result load (const juce::File& document, juce::File* missing = nullptr);

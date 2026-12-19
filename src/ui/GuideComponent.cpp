@@ -59,7 +59,58 @@ GuideComponent::GuideComponent (VoxRackEngine& engine, ReleaseSession& store) : 
     next_.onClick = [this] { if (page_ == 4) finish (Panel::inspector); else page (page_+1); };
     back_.onClick = [this] { page (page_-1); };
     skip_.onClick = [this] { finish (Panel::inspector); };
+    constexpr const char* names[] { "唱歌排练", "直播试音", "录一首歌", "专业制作", "打开示例工程" };
+    constexpr const char* ids[] { "startSing", "startLive", "startRecord", "startMix", "startSample" };
+    for (int i = 0; i < 5; ++i)
+    {
+        auto& goal = goals_[i];
+        addChildComponent (goal);
+        goal.setComponentID (ids[i]);
+        goal.setButtonText (u8 (names[i]));
+        goal.setColour (Button::buttonColourId, i == 4 ? kAccentEmerald.darker (.35f) : kAccentCyanDim);
+        goal.onClick = [this, i]
+        {
+            if (start && start (static_cast<Goal> (i))) store_.rememberPage (-1);
+        };
+    }
+    addChildComponent (setup_);
+    addChildComponent (homeButton_);
+    addAndMakeVisible (mode_);
+    mode_.setComponentID ("toggleMode");
+    setup_.setComponentID ("deviceSetup");
+    homeButton_.setComponentID ("learningHome");
+    mode_.onClick = [this] { toggleMode(); };
+    setup_.onClick = [this] { page (0); };
+    homeButton_.onClick = [this] { home(); };
     page_ = std::max (0,store_.guidePage());
+    showHome (store_.newToGuide());
+}
+
+void GuideComponent::toggleMode()
+{
+    const bool enabled = ! store_.beginner();
+    if (! store_.setBeginner (enabled)) return status (u8 ("无法保存工作区模式"));
+    if (modeChanged) modeChanged (enabled);
+    showHome (home_);
+}
+
+void GuideComponent::home()
+{
+    deadline_ = 0;
+    engine_.cancelHeadphones();
+    showHome (true);
+}
+
+void GuideComponent::showHome (bool home)
+{
+    home_ = home;
+    mode_.setButtonText (store_.beginner() ? u8 ("切换专业模式") : u8 ("切换新手模式"));
+    for (auto& goal : goals_) goal.setVisible (home);
+    for (auto& b : steps_) b.setVisible (! home);
+    for (auto& b : actions_) b.setVisible (! home);
+    setup_.setVisible (home);
+    for (auto* b : { &back_, &next_, &homeButton_ }) b->setVisible (! home);
+    resized();
     refresh();
 }
 
@@ -71,6 +122,7 @@ void GuideComponent::finish (Panel::Panel target)
 
 void GuideComponent::page (int n)
 {
+    if (home_) showHome (false);
     page_ = std::clamp (n,0,4);
     deadline_ = 0;
     noticeTicks_ = 0;
@@ -109,6 +161,7 @@ void GuideComponent::refresh()
         actions_[i].setToggleState (false,quiet);
         actions_[i].setEnabled (editable() || page_ == 4 || (page_ == 3 && i == 2));
     }
+    actions_[3].setComponentID (page_ == 2 ? "streamPreview" : "");
     if (page_ == 0)
     {
         actions_[2].setEnabled (editable() && on);
@@ -307,6 +360,29 @@ void GuideComponent::resized()
     box = box.withSizeKeepingCentre (std::min (1200, box.getWidth()), std::min (680, box.getHeight()));
     header_ = box.removeFromTop (60);
     skip_.setBounds (header_.reduced (0,12).removeFromRight (110));
+    auto tools = header_.reduced (0,12).withTrimmedRight (118);
+    mode_.setBounds (tools.removeFromRight (130));
+    homeButton_.setBounds (tools.withTrimmedRight (8).removeFromRight (110));
+    if (home_)
+    {
+        box.reduce (12, 8);
+        box.removeFromTop (58);
+        auto foot = box.removeFromBottom (56);
+        setup_.setBounds (foot.removeFromRight (170).withTrimmedTop (16));
+        sample_ = box.removeFromRight (box.getWidth() / 3).reduced (6, 5);
+        goals_[4].setBounds (sample_.reduced (20).removeFromBottom (40));
+        for (int row = 0; row < 2; ++row)
+        {
+            auto line = box.removeFromTop (box.getHeight() / (2 - row));
+            for (int col = 0; col < 2; ++col)
+            {
+                const int i = 2 * row + col;
+                choices_[i] = line.removeFromLeft (line.getWidth() / (2 - col)).reduced (6, 5);
+                goals_[i].setBounds (choices_[i].reduced (16, 14).removeFromBottom (35));
+            }
+        }
+        return;
+    }
     auto nav = box.removeFromTop (42);
     for (int i=0;i<5;++i) steps_[i].setBounds (nav.removeFromLeft (nav.getWidth()/(5-i)).reduced (3,1));
     box.removeFromTop (14);
@@ -324,9 +400,45 @@ void GuideComponent::resized()
     }
 }
 
+void GuideComponent::paintHome (juce::Graphics& g)
+{
+    auto head = header_.withTrimmedRight (260).withTrimmedLeft (16);
+    text (g, head, u8 ("欢迎使用 VoxRack"), 26, kTextPrimary, true);
+    text (g, head.translated (0, 53), u8 ("今天想做什么？选一个目标，跟着高亮按钮操作。"), 17, kTextSecondary);
+    constexpr const char* steps[] { "01     排练", "02     直播", "03     录歌", "04     后期" };
+    constexpr const char* detail[] { "添加伴奏，跟着播放练习演唱。", "检查耳机，试听观众听到的声音。",
+        "从伴奏与分轨录音，到修音、混音和导出。", "用已有录音练习智能混音和母带交付。" };
+    for (int i = 0; i < 4; ++i)
+    {
+        panel (g, choices_[i], kPanelSurface);
+        auto r = choices_[i].reduced (18, 12).withTrimmedBottom (42);
+        text (g, r.removeFromTop (30), u8 (steps[i]), 17, kAccentCyan, true);
+        text (g, r, u8 (detail[i]), 15, kTextSecondary, false, 2);
+    }
+    panel (g, sample_, kPanelElevated);
+    auto r = sample_.reduced (21, 16).withTrimmedBottom (56);
+    text (g, r.removeFromTop (28), u8 ("示例工程    /    120 BPM"), 15, kAccentEmerald, true);
+    auto wave = r.removeFromTop (r.getHeight() / 3);
+    g.setColour (kAccentEmerald);
+    for (int i = 0; i < 48; ++i)
+    {
+        auto bar = wave.removeFromLeft (wave.getWidth() / (48 - i));
+        const double h = .12 + .78 * std::abs (std::sin (.23*i) * std::cos (.71*i));
+        g.fillRoundedRectangle (bar.withSizeKeepingCentre (3, juce::roundToInt (bar.getHeight()*h)).toFloat(), 1.4f);
+    }
+    text (g, r.removeFromTop (38), u8 ("初夏 · 练习片段"), 21, kTextPrimary, true);
+    text (g, r, u8 ("内含合成人声与独立伴奏。无需麦克风，每次新建一份练习工程，原录音保持不变。"), 15, kTextSecondary, false, 4);
+    auto note = setup_.getBounds().withLeft (choices_[0].getX()).withRight (setup_.getX()-10);
+    const bool warning = noticeTicks_ > 0 || startup.isNotEmpty();
+    text (g, note, noticeTicks_ > 0 ? notice_ : startup.isNotEmpty() ? startup :
+          u8 ("初次连接设备？先选择输入输出，再做 5 秒话筒校准。按 F1 可返回教学首页。"),
+          14, warning ? kWarningAmber : kTextSecondary, false, 2);
+}
+
 void GuideComponent::paint (juce::Graphics& g)
 {
-    auto heading = header_.withTrimmedRight (125);
+    if (home_) return paintHome (g);
+    auto heading = header_.withTrimmedRight (380);
     text (g,heading.removeFromLeft (130),u8 ("使用引导"),25,kTextPrimary,true);
     text (g,heading,store_.recovery ? u8 ("安全启动   /   已跳过插件和混音台自动载入") :
           Str ("VoxRack   ")+getAppVersion()+u8 ("     ·     按 F1 随时返回引导"),15,

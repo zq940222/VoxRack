@@ -14,6 +14,10 @@ public:
     void suspend();
     bool closed() const { return closed_; }
     bool accepted() const { return accepted_; }
+    bool hasAnalysis() const { return analysis_.measured != 0; }
+    bool hasMaster() const { return previewReady_; }
+    bool delivered() const { return lastDelivery_ != juce::File(); }
+    void deliverTo (const juce::File& directory);
     bool running() const { return job_ != nullptr; }
     const StudioTake& result() const { return draft_; }
     static juce::String prompt (const StudioTake&, const MixAnalysis&);

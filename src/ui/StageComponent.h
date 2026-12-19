@@ -24,6 +24,7 @@ public:
     void setProjectMode (bool active) { projectMode_ = active; }
     void excludeSongOverrides (ScenePreset&) const;
     void seek (double seconds);
+    void prepareLesson() { partPanel_.setVisible (false); mode (0); }
     void togglePlay() { play_.onClick(); }
     void tick();
     Setlist& songs() { return set_; }
