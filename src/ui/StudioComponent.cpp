@@ -2,6 +2,7 @@
 #include "ui/StudioComponent.h"
 #include "ui/VocalEditor.h"
 #include "ui/ProductionPanel.h"
+#include "ui/SeparationPanel.h"
 #include "ui/LayerPanel.h"
 #include "ui/TempoPanel.h"
 
@@ -230,6 +231,18 @@ StudioComponent::StudioComponent (VoxRackEngine& e, PluginManager& plugins, File
     diagnose_.onClick = [this] { if (take() && onDiagnose) onDiagnose (take()->files[0]); };
     tune_.onClick = [this] { chooseChain(); };
     version_.onClick = [this] { versions(); };
+    addAndMakeVisible (separate_);
+    separate_.setComponentID ("separate");
+    separate_.setColour (juce::TextButton::buttonColourId, kAccentCyanDim);
+    separate_.onClick = [this]
+    {
+        if (busy() || engine_.getRecorder().isRecording()) return status (u8 ("请先结束录音或当前任务"), true);
+        pause();
+        separation_ = std::make_unique<SeparationPanel> (root_, take() ? *take() : StudioTake {}, left_, right_,
+                                                         backingSource ? backingSource() : File());
+        addAndMakeVisible (*separation_);
+        separation_->setBounds (getLocalBounds());
+    };
     addAndMakeVisible (produce_);
     produce_.setComponentID ("produce");
     produce_.setColour (juce::TextButton::buttonColourId, kAccentCyanDim);
@@ -275,7 +288,7 @@ void StudioComponent::status (const Str& msg, bool error)
 
 void StudioComponent::refresh (const File& preferred)
 {
-    if (vocalEditor_ || production_ || layers_ || tempo_) return;
+    if (separation_ || vocalEditor_ || production_ || layers_ || tempo_) return;
     auto& recorder = engine_.getRecorder();
     const auto folder = preferred == File() && take() ? take()->folder : preferred;
     pause();
@@ -557,6 +570,22 @@ void StudioComponent::stopLayers()
 
 void StudioComponent::tick()
 {
+    if (separation_)
+    {
+        separation_->tick();
+        if (! separation_->closed()) return;
+        const auto result = separation_->result();
+        separation_.reset();
+        if (result != File())
+        {
+            search_.clear();
+            starred_.setToggleState (false, quiet);
+            refresh (result);
+            status (u8 ("分离完成 · 点击 S 独听，或选择「逐轨 WAV」导出各轨。"));
+        }
+        if (isShowing()) grabKeyboardFocus();
+        return;
+    }
     if (tempo_)
     {
         tempo_->tick();
@@ -667,6 +696,7 @@ void StudioComponent::sync()
     const bool stems = format_.getSelectedId() == 4;
     target_.setEnabled (! stems);
     export_.setButtonText (stems ? u8 ("导出全部轨") : u8 ("导出音频"));
+    separate_.setEnabled (! job_);
     produce_.setEnabled (t && ! t->invalidTimeline && ! job_);
     export_.setEnabled ((stems ? exists : play_.isEnabled()) && ! job_);
     cancel_.setVisible (job_ != nullptr);
@@ -874,6 +904,7 @@ void StudioComponent::finishJob()
 
 void StudioComponent::resized()
 {
+    if (separation_) separation_->setBounds (getLocalBounds());
     if (tempo_) tempo_->setBounds (getLocalBounds());
     if (layers_) layers_->setBounds (getLocalBounds());
     if (production_) production_->setBounds (getLocalBounds());
@@ -901,7 +932,8 @@ void StudioComponent::resized()
     auto meter = side.removeFromBottom (34);
     snap_.setBounds (meter.removeFromRight (62).reduced (2, 2));
     musicButton_.setBounds (meter.reduced (1, 2));
-    list_.setBounds (side.reduced (0, 8));
+    separate_.setBounds (side.removeFromTop (38).reduced (1, 3));
+    list_.setBounds (side.reduced (0, 5));
 
     area.removeFromLeft (9);
     title_ = area.removeFromTop (52);
@@ -1301,7 +1333,7 @@ void StudioComponent::mouseWheelMove (const juce::MouseEvent& e, const juce::Mou
 
 bool StudioComponent::keyPressed (const juce::KeyPress& key)
 {
-    if (vocalEditor_ || production_ || layers_ || tempo_) return false;
+    if (separation_ || vocalEditor_ || production_ || layers_ || tempo_) return false;
     if (search_.hasKeyboardFocus (true) || ! take()) return false;
     const auto code = key.getKeyCode();
     if (! key.getModifiers().isAnyModifierKeyDown() && (code == '[' || code == ']'))

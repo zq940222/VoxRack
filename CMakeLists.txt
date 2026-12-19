@@ -4,7 +4,7 @@ if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS deployment version")
 endif()
 
-project(VoxRack VERSION 2.4.0)
+project(VoxRack VERSION 2.5.0)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -39,7 +39,11 @@ FetchContent_MakeAvailable(vrstretch vrlinear)
 # ------------------------------------------------------------------------------
 # VoxRackCore (static library shared by VoxRack GUI app and VoxRackTests)
 # ------------------------------------------------------------------------------
+juce_add_binary_data(VoxRackSeparation NAMESPACE SeparationData HEADER_NAME SeparationData.h
+    SOURCES src/audio/separate.py)
+
 add_library(VoxRackCore STATIC
+    src/audio/Separation.cpp
     src/VoxRackVersion.h
     src/VoxRackVersion.cpp
     src/agent/VocalPatchProtocol.h
@@ -171,6 +175,7 @@ target_compile_options(VoxRackCore
 )
 
 target_link_libraries(VoxRackCore
+    PRIVATE VoxRackSeparation
     PUBLIC
         juce::juce_audio_basics
         juce::juce_audio_devices
@@ -240,6 +245,7 @@ target_sources(VoxRack
         src/ui/ConsoleComponent.cpp
         src/ui/BusPanel.cpp
         src/ui/ProductionPanel.cpp
+        src/ui/SeparationPanel.cpp
         src/ui/StudioComponent.cpp
         src/ui/StudioMusic.cpp
         src/ui/TempoPanel.cpp
@@ -326,10 +332,12 @@ target_sources(VoxRackTests
         tests/TestMain.cpp
         tests/StudioTests.cpp
         tests/LayerTests.cpp
+        tests/SeparationTests.cpp
         tests/MusicTimeTests.cpp
         tests/ProductionTests.cpp
         tests/VocalScoreTests.cpp
         src/ui/ProductionPanel.cpp
+        src/ui/SeparationPanel.cpp
         src/ui/StudioComponent.cpp
         src/ui/StudioMusic.cpp
         src/ui/TempoPanel.cpp
