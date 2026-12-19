@@ -1,6 +1,7 @@
 #pragma once
 
 #include "audio/MultiStemRecorder.h"
+#include "audio/MusicMap.h"
 #include <array>
 #include <atomic>
 #include <memory>
@@ -91,6 +92,7 @@ struct StudioEdit
     bool useVersion = false;
     StudioTimeline timeline;
     MasterSettings master;
+    MusicMap music;
     int audible (int mask) const;
     void validate (Frame length, int mask);
     float envelope (Frame) const noexcept;

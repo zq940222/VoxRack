@@ -148,6 +148,27 @@ juce::Result TakeLayer::splice (StudioJob& job, StudioTake& draft, Frame first, 
     return juce::Result::ok();
 }
 
+// Precompute the beat schedule in device samples. A is often a weak beat
+// or even between beats, so wrapping must not introduce a new downbeat.
+void TakeLayer::prepareClicks (PunchPlan& plan, const MusicMap& map, double begin)
+{
+    plan.clicks.clear();
+    plan.mappedLead = -1;
+    if (! map.enabled) return;
+    const int bar = map.barAt (begin);
+    const double offset = (begin - map.timeOf (bar)) / map.at (begin).duration();
+    const double prior = map.timeOf (bar - plan.bars);
+    const double start = prior + offset * map.at (prior).duration();
+    plan.mappedLead = juce::roundToInt ((begin - start) * plan.rate);
+    // Include beats just before the mathematical boundary that round to
+    // the same device frame. The integer bounds below exclude the next pass.
+    for (auto tick : map.grid (start - .5 / plan.rate, begin + plan.length / plan.rate, 1))
+    {
+        const int f = juce::roundToInt ((tick.time - begin) * plan.rate);
+        if (f >= -plan.mappedLead && f < plan.length) plan.clicks.push_back ({ f, tick.downbeat });
+    }
+}
+
 // Prepare the lead-in and one guide loop outside the audio callback. Only
 // the independent backing stem repeats, never the previous lead or mix.
 bool TakeLayer::prepareGuide (PunchPlan& plan, const StudioTake& take, Frame first, Frame last)

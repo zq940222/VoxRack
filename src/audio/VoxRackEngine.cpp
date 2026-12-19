@@ -542,9 +542,9 @@ int VoxRackEngine::deviceRoundTrip()
     return 0;
 }
 
-void VoxRackEngine::previewClick (int bpm, int beats, float gain) noexcept
+void VoxRackEngine::previewClick (double bpm, int beats, float gain) noexcept
 {
-    if (bpm < 40 || bpm > 240 || beats < 2 || beats > 7 || !(gain >= 0 && gain <= 1)
+    if (!(bpm >= 20 && bpm <= 960) || beats < 1 || beats > 16 || !(gain >= 0 && gain <= 1)
         || calibrating() || showLocked() || silenced() || recorder_.isRecording()) return;
     clickBeats_ = beats;
     clickGain_ = gain;
@@ -1039,7 +1039,7 @@ void VoxRackEngine::processChunk (const float* const* micInputChannelData,
 
     // Studio audition replaces only the headphone mix, downstream of all sends.
     studio_.monitor (monitorView, revSendGains_.data(), ceiling);
-    if (const int bpm = clickBpm_.load(); bpm && ! stemMask && ! silenced())
+    if (const double bpm = clickBpm_.load(); bpm > 0 && ! stemMask && ! silenced())
     {
         const auto rate = getCurrentSampleRate();
         const int beats = clickBeats_.load(), bar = juce::roundToInt (rate * 60 * beats / bpm);

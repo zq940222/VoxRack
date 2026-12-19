@@ -121,6 +121,7 @@ VoxProject MainComponent::captureProject()
 {
     const juce::ScopedLock lock (controlServer_.getControlMutex());
     VoxProject doc;
+    doc.music = studio_.music();
     doc.session = captureSession (true);
     doc.setlist = stage_.songs();
     doc.console = engine_.console().snapshot();
@@ -214,6 +215,7 @@ void MainComponent::chooseProject (ProjectAction action)
         if (file.exists() || file.isAChildOf (self->recordingDir_))
             return self->topBar_.setStatusMessage (u8 ("请使用新工程名，保存到录音库以外的目录"), true);
         auto doc = self->captureProject();
+        if (action != ProjectAction::saveAs) doc.music.enabled = true;
         auto r = doc.save (file);
         if (r.wasOk() && action == ProjectAction::saveAs)
             for (const auto& take : StudioTake::scan (self->recordingDir_))
@@ -341,7 +343,7 @@ void MainComponent::activateProject (const File& folder, VoxProject doc)
         storageDir_.getChildFile ("last-project.txt").replaceWithText (folder.getFullPathName());
     }
     stage_.setProjectMode (workspace_.has_value());
-    studio_.setRoot (recordingDir_);
+    studio_.setRoot (recordingDir_, workspace_ ? std::optional<MusicMap> (doc.music) : std::nullopt);
     singing_.setRecordingRoot (recordingDir_);
     topBar_.setProjectName (folder.getFileNameWithoutExtension());
     checkpoint_.reset();

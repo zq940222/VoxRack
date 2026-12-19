@@ -300,7 +300,7 @@ void StudioComponent::beginClipDrag (const juce::MouseEvent& e)
     repaint();
 }
 
-void StudioComponent::dragClip (int x)
+void StudioComponent::dragClip (int x, bool bypass)
 {
     if (! take() || anchor_ < 0 || job_) return;
     if (! dragging_ && std::abs (x - xFor (anchor_)) < 3) return;
@@ -310,9 +310,11 @@ void StudioComponent::dragClip (int x)
     if (static_cast<size_t> (dragIndex_) >= clips.size()) return;
     const auto& c = clips[static_cast<size_t> (dragIndex_)];
     const auto delta = frameAt (x) - anchor_;
-    if (drag_ == Drag::left) preview_ = c.slice (std::clamp (c.at + delta, c.at, c.end() - 1), c.end());
-    else if (drag_ == Drag::right) preview_ = c.slice (c.at, std::clamp (c.end() + delta, c.at + 1, c.end()));
-    else preview_.at = std::clamp<Frame> (c.at + delta, 0, take()->frames);
+    const auto edge = drag_ == Drag::right ? c.end() : c.at;
+    const auto target = bypass ? edge + delta : music_.snapped (edge + delta, take()->rate);
+    if (drag_ == Drag::left) preview_ = c.slice (std::clamp (target, c.at, c.end() - 1), c.end());
+    else if (drag_ == Drag::right) preview_ = c.slice (c.at, std::clamp (target, c.at + 1, c.end()));
+    else preview_.at = std::clamp<Frame> (target, 0, take()->frames);
     status ((drag_ == Drag::move ? u8 ("移动并覆盖") : u8 ("裁剪片段")) + Str ("    ")
             + Str (static_cast<double> (preview_.at) / take()->rate, 3) + " s  –  "
             + Str (static_cast<double> (preview_.end()) / take()->rate, 3) + " s");

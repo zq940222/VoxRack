@@ -39,7 +39,7 @@ struct VocalScore
     void tune (size_t, int root, bool minor, double amount);
     float correction (const VocalNote&, float midi) const;
     struct Tempo { double bpm; Frame phase; };
-    std::optional<Tempo> detectTempo() const;
+    std::optional<Tempo> detectTempo (int minBpm = 60, int maxBpm = 200) const;
     void moveEnd (size_t, Frame offset);
     void quantizeEnd (size_t, Frame origin, double gridFrames, double strength);
     size_t find (Frame source) const;

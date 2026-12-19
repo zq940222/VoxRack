@@ -173,6 +173,7 @@ juce::Result VoxProject::save (const File& root, bool automatic) const
     juce::var data (new juce::DynamicObject());
     auto& doc = *data.getDynamicObject();
     doc.setProperty ("voxproject", 1);
+    doc.setProperty ("music", music.encode());
     doc.setProperty ("session", state.encode());
     doc.setProperty ("setlist", songs.encode());
     doc.setProperty ("console", console.clone());
@@ -220,6 +221,7 @@ juce::Result VoxProject::load (const File& document, File* missing)
     if (result.failed()) return result;
     VoxProject next;
     if (! next.session.decode (data["session"]) || ! next.setlist.decode (data["setlist"])) return invalid;
+    if (data.hasProperty ("music") && ! next.music.decode (data["music"])) return invalid;
     next.console = data["console"];
     next.console.getDynamicObject()->setProperty ("returnEnabled", false);
     next.session.snapshot.mixer.softwareMonitorEnabled = false;

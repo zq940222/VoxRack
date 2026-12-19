@@ -210,16 +210,16 @@ float VocalScore::correction (const VocalNote& n, float midi) const
     return static_cast<float> (n.shift) * .01f + adjust;
 }
 
-std::optional<VocalScore::Tempo> VocalScore::detectTempo() const
+std::optional<VocalScore::Tempo> VocalScore::detectTempo (int minBpm, int maxBpm) const
 {
-    if (beats.size() < 4 || rate <= 0) return {};
+    if (beats.size() < 4 || rate <= 0 || minBpm < 1 || maxBpm > 960) return {};
     // Fit a constant beat to the first 128 attacks. Count missing beats
     // against a candidate and reject sparse or inconsistent patterns.
     const auto count = std::min<size_t> (128, beats.size());
     const auto origin = beats.front();
     double best = 0;
     Tempo estimate {};
-    for (int tenth = 600; tenth <= 2000; ++tenth)
+    for (int tenth = minBpm * 10; tenth <= maxBpm * 10; ++tenth)
     {
         const double period = 600. * rate / tenth;
         double sx = 0, sy = 0, xx = 0, xy = 0, quality = 0;

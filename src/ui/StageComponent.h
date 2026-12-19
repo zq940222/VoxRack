@@ -16,6 +16,7 @@ public:
     std::function<void (juce::String, bool)> onStatus;
     std::function<bool (const juce::String&)> onScene;
     std::function<void()> onSync;
+    std::function<const MusicMap&()> music;
     std::function<void (const std::vector<float>&)> onWaveform;
     void restore (const juce::File&);
     void save();

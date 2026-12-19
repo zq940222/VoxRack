@@ -80,6 +80,12 @@ MainComponent::MainComponent()
         resized();
     };
     lesson_.navigate = [this] (auto panel) { locateLesson (panel); };
+    studio_.backingSource = [this]
+    {
+        const auto* song = stage_.songs().active();
+        return song ? juce::File (song->path) : juce::File();
+    };
+    stage_.music = [this]() -> const MusicMap& { return studio_.music(); };
     studio_.deviceReady = [this]
     {
         auto* device = engine_.getPrimaryDeviceManager().getCurrentAudioDevice();

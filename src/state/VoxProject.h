@@ -9,6 +9,7 @@ namespace voxrack {
 // takes, independent of revisions to the mix and song document.
 struct VoxProject
 {
+    MusicMap music;
     SessionState session;
     Setlist setlist;
     juce::var console;

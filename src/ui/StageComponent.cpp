@@ -808,12 +808,29 @@ void StageComponent::markMenu()
         menu.addSubMenu (u8 ("删除标记"), removeMenu);
     }
     menu.addItem (count * 3 + 1, u8 ("在此添加段落"));
+    const int firstProject = count * 3 + 2;
+    if (music && music().enabled && ! music().sections.empty())
+    {
+        menu.addSectionHeader (u8 ("工程段落"));
+        int i = 0;
+        for (const auto& m : music().sections)
+            menu.addItem (firstProject + i++, clockText (m.time) + "   " + m.name, m.time < player_.getLengthSeconds());
+    }
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&marks_),
         [self = SafeStage (this), count, index = set_.current] (int id)
         {
             if (! self || id <= 0 || self->set_.current != index) return;
             auto* song = self->set_.active();
             if (! song || static_cast<int> (song->markers.size()) != count) return;
+            if (id > count * 3 + 1 && self->music)
+            {
+                const auto k = static_cast<size_t> (id - count * 3 - 2);
+                auto o = song->options;
+                o.ab = false;
+                self->applyOptions (o);
+                if (k < self->music().sections.size()) self->seek (self->music().sections[k].time);
+                return;
+            }
             if (id > count * 3) { self->addMark(); return; }
             const auto i = static_cast<size_t> ((id - 1) % count);
             if (id > count * 2)
@@ -1022,7 +1039,31 @@ void StageComponent::drawWave (juce::Graphics& g)
     for (int s : { 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800 })
         if (s >= minimumStep) { step = s; break; }
     constexpr auto centre = juce::Justification::centred;
-    for (double seconds = step; seconds < duration - minimumStep * .75; seconds += step)
+    if (music && music().enabled && music().bars)
+    {
+        const auto& map = music();
+        int previous = -100;
+        for (auto tick : map.grid (0, duration, map.division, duration * 6 / std::max (1, width)))
+        {
+            const int px = x (tick.time);
+            g.setColour (tick.downbeat ? kAccentCyan.withAlpha (.4f) : kBorderLight.withAlpha (.45f));
+            g.fillRect (px, area.getY(), 1, area.getHeight());
+            if (tick.downbeat && px > previous + 46 && o.a <= 0 && o.b <= 0)
+            {
+                text (g, { px, bottom.getY(), 44, bottom.getHeight() }, juce::String (tick.bar), 12, kAccentCyan);
+                previous = px;
+            }
+        }
+        for (const auto& section : map.sections)
+        {
+            if (section.time >= duration) break;
+            const int px = x (section.time);
+            g.setColour (kAccentEmerald);
+            g.fillRect (px, top.getY(), 2, top.getHeight());
+            if (song->markers.empty()) text (g, { px + 4, top.getY(), std::min (100, top.getRight()-px), 19 }, section.name, 12, kAccentEmerald);
+        }
+    }
+    else for (double seconds = step; seconds < duration - minimumStep * .75; seconds += step)
     {
         const int tickX = x (seconds);
         g.setColour (kBorderLight.withAlpha (0.55f));
@@ -1087,7 +1128,9 @@ void StageComponent::mouseUp (const juce::MouseEvent& e)
     if (! e.mods.isLeftButtonDown() || ! wave_.contains (e.getMouseDownPosition())
         || ! wave_.contains (e.getPosition()) || wave_.getWidth() < 2 || ! set_.active()) return;
     const double pos = player_.getLengthSeconds() * (e.x - wave_.getX()) / (wave_.getWidth() - 1);
-    seek (pos);
+    if (music && music().enabled && music().snap && ! e.mods.isAltDown())
+        seek (std::clamp (music().nearest (pos, music().division), 0., player_.getLengthSeconds()));
+    else seek (pos);
 }
 
 void StageComponent::paint (juce::Graphics& g)

@@ -58,7 +58,7 @@ bool MultiStemRecorder::startRecording (const juce::File& baseDir,
             || p.id.length() != 32 || ! p.id.containsOnly ("0123456789abcdef")
             || p.length < 1 || p.length > sampleRate_ * 120 || p.passes < 1 || p.passes > 32
             || int64_t (p.length) * p.passes > 500000000 || p.bpm < 40 || p.bpm > 240
-            || p.beats < 2 || p.beats > 7 || p.bars < 0 || p.bars > 2 || !(p.click >= 0 && p.click <= 1)
+            || p.beats < 1 || p.beats > 16 || p.bars < 0 || p.bars > 2 || !(p.click >= 0 && p.click <= 1)
             || (p.guide.getNumSamples() && (p.guide.getNumChannels() != 2 || p.guide.getNumSamples() != p.lead() + p.length)))
             return false;
     }
@@ -231,7 +231,7 @@ juce::File MultiStemRecorder::getLastRecordingDirectory() const
     return lastRecordingDirectory_;
 }
 
-float PunchPlan::pulse (int phase, double rate, int bpm, int beats, float gain) noexcept
+float PunchPlan::pulse (int phase, double rate, double bpm, int beats, float gain) noexcept
 {
     const double period = 60.0 * rate / bpm;
     const int beat = static_cast<int> ((phase + .5) / period);
@@ -246,11 +246,29 @@ void MultiStemRecorder::renderGuide (juce::AudioBuffer<float>& cue, const float*
 {
     const auto& plan = *punch_;
     const int lead = plan.lead();
+    auto click = plan.clicks.end();
     for (int i = 0; i < cue.getNumSamples() && pos < int64_t (plan.length) * plan.passes; ++i, ++pos)
     {
         const int local = pos < 0 ? static_cast<int> (pos) : static_cast<int> (pos % plan.length);
         const int phase = local < 0 ? local + lead : local;
-        const auto sample = local < 0 || plan.metronome ? PunchPlan::pulse (phase, plan.rate, plan.bpm, plan.beats, plan.click) : 0.f;
+        float sample = 0;
+        if (plan.mappedLead >= 0)
+        {
+            if (! i || local == 0)
+                click = std::upper_bound (plan.clicks.begin(), plan.clicks.end(), local,
+                                          [] (int f, const auto& beat) { return f < beat.frame; });
+            else if (click != plan.clicks.end() && click->frame <= local) ++click;
+            if (click != plan.clicks.begin() && (local < 0 || plan.metronome))
+            {
+                const auto& last = *std::prev (click);
+                const double t = (local - last.frame) / plan.rate;
+                if (t < .035 && (local < 0 || last.frame >= 0))
+                    sample = plan.click * (last.accent ? 1.f : .65f) * static_cast<float> (std::exp (-140 * t)
+                             * std::sin (juce::MathConstants<double>::twoPi * (last.accent ? 1500 : 1000) * t));
+            }
+        }
+        else if (local < 0 || plan.metronome)
+            sample = PunchPlan::pulse (phase, plan.rate, plan.bpm, plan.beats, plan.click);
         for (int c = 0; c < std::min (2, cue.getNumChannels()); ++c)
         {
             const float bed = plan.guide.getNumSamples() ? plan.guide.getSample (c, local + lead) : 0;

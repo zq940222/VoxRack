@@ -3,6 +3,7 @@
 #include "ui/VocalEditor.h"
 #include "ui/ProductionPanel.h"
 #include "ui/LayerPanel.h"
+#include "ui/TempoPanel.h"
 
 namespace voxrack {
 namespace {
@@ -76,6 +77,7 @@ StudioComponent::StudioComponent (VoxRackEngine& e, PluginManager& plugins, File
     addAndMakeVisible (search_);
     search_.setTextToShowWhenEmpty (u8 ("搜索名称或日期"), kTextSecondary);
     search_.onTextChange = [this] { filter(); };
+    initMusic();
     addAndMakeVisible (recordLayers_);
     recordLayers_.setComponentID ("recordLayers");
     recordLayers_.setColour (juce::TextButton::buttonColourId, kAccentCyanDim);
@@ -83,7 +85,9 @@ StudioComponent::StudioComponent (VoxRackEngine& e, PluginManager& plugins, File
     {
         if (busy() || engine_.getRecorder().isRecording()) return status (u8 ("请先结束录音或当前任务"), true);
         pause();
-        layers_ = std::make_unique<LayerPanel> (engine_, root_, take() ? *take() : StudioTake {}, left_, right_);
+        auto target = take() ? *take() : StudioTake {};
+        target.edit.music = music_;
+        layers_ = std::make_unique<LayerPanel> (engine_, root_, std::move (target), left_, right_);
         layers_->deviceReady = deviceReady;
         addAndMakeVisible (*layers_);
         layers_->setBounds (getLocalBounds());
@@ -271,7 +275,7 @@ void StudioComponent::status (const Str& msg, bool error)
 
 void StudioComponent::refresh (const File& preferred)
 {
-    if (vocalEditor_ || production_ || layers_) return;
+    if (vocalEditor_ || production_ || layers_ || tempo_) return;
     auto& recorder = engine_.getRecorder();
     const auto folder = preferred == File() && take() ? take()->folder : preferred;
     pause();
@@ -305,6 +309,8 @@ void StudioComponent::load (int index, bool compare)
     redo_.clear();
     if (auto* t = take())
     {
+        if (project_) t->edit.music = music_;
+        else music_ = t->edit.music;
         if (! compare || !(t->mask & (1 << lane_)))
             lane_ = std::countr_zero (static_cast<unsigned> (t->edit.audible (t->mask) ? t->edit.audible (t->mask) : t->mask));
         if (t->invalidTimeline) status (u8 ("时间线损坏，已禁用编辑和导出以保护原文件"), true);
@@ -415,6 +421,7 @@ void StudioComponent::rename()
 
 void StudioComponent::save()
 {
+    if (take()) music_ = take()->edit.music;
     if (take() && ! take()->save()) status (u8 ("无法保存编辑，请检查录音目录写入权限"), true);
 }
 
@@ -550,6 +557,26 @@ void StudioComponent::stopLayers()
 
 void StudioComponent::tick()
 {
+    if (tempo_)
+    {
+        tempo_->tick();
+        if (! tempo_->closed()) return;
+        auto session = std::move (tempo_);
+        if (session->accepted())
+        {
+            bad_ = false;
+            if (take())
+            {
+                auto edit = take()->edit;
+                edit.music = session->result();
+                change (std::move (edit));
+                jump (std::llround (session->cursor() * take()->rate));
+            }
+            else { music_ = session->result(); sync(); }
+            if (! bad_) status (u8 ("已应用节拍地图 · Alt / Option 临时关闭吸附 · [ 和 ] 跳转段落"));
+        }
+        if (isShowing()) grabKeyboardFocus();
+    }
     if (layers_)
     {
         layers_->tick();
@@ -602,7 +629,11 @@ void StudioComponent::tick()
     if (! isVisible()) return;
     if (wasPlaying_)
     {
+        const auto old = pos_;
         pos_ = transport_.position();
+        if (auto* t = take(); t && music_.points.size() > 1
+            && &music_.at (static_cast<double> (pos_) / t->rate) != &music_.at (static_cast<double> (old) / t->rate))
+            showTempo();
         if (! transport_.playing())
         {
             wasPlaying_ = false;
@@ -620,6 +651,7 @@ void StudioComponent::tick()
 
 void StudioComponent::sync()
 {
+    syncMusic();
     auto* t = take();
     const bool exists = t != nullptr;
     for (auto* b : { &play_, &stop_, &loop_, &all_, &zoomIn_, &zoomOut_, &assignA_, &assignB_, &fav_, &rename_, &reset_ })
@@ -842,6 +874,7 @@ void StudioComponent::finishJob()
 
 void StudioComponent::resized()
 {
+    if (tempo_) tempo_->setBounds (getLocalBounds());
     if (layers_) layers_->setBounds (getLocalBounds());
     if (production_) production_->setBounds (getLocalBounds());
     if (vocalEditor_) vocalEditor_->setBounds (getLocalBounds());
@@ -861,6 +894,13 @@ void StudioComponent::resized()
     folder_.setBounds (actions.reduced (2, 1));
     side.removeFromBottom (4);
     row (side.removeFromBottom (32), { &assignA_, &assignB_ });
+    auto nav = side.removeFromBottom (34);
+    prevSection_.setBounds (nav.removeFromLeft (32).reduced (1, 2));
+    nextSection_.setBounds (nav.removeFromRight (32).reduced (1, 2));
+    sections_.setBounds (nav.reduced (2, 2));
+    auto meter = side.removeFromBottom (34);
+    snap_.setBounds (meter.removeFromRight (62).reduced (2, 2));
+    musicButton_.setBounds (meter.reduced (1, 2));
     list_.setBounds (side.reduced (0, 8));
 
     area.removeFromLeft (9);
@@ -1065,20 +1105,35 @@ void StudioComponent::drawWaves (juce::Graphics& g)
             g.strokePath (env, juce::PathStrokeType (1.4f));
         }
     }
-    const auto spacing = (end - start) * 96 / std::max (1, ruler_.getWidth());
-    double step = std::pow (10., std::floor (std::log10 (spacing)));
-    if (step < spacing) step *= 2;
-    if (step < spacing) step *= 2.5;
-    if (step < spacing) step *= 2;
-    for (double sec = std::ceil (start / step) * step; sec < end; sec += step)
+    if (music_.enabled && music_.bars) drawGrid (g, start, end);
+    else
     {
-        const auto p = std::llround (sec * t.rate);
-        const int x = xFor (p);
-        if (x + 73 < ruler_.getRight())
-            text (g, { x + 3, ruler_.getY(), 85, ruler_.getHeight() }, stamp (p, t.rate, step < 1), kTextSecondary, 13);
-        g.setColour (kTextSecondary.withAlpha (0.14f));
-        g.fillRect (x, ruler_.getY(), 1, ruler_.getHeight() + waves_.getHeight());
+        const auto spacing = (end - start) * 96 / std::max (1, ruler_.getWidth());
+        double step = std::pow (10., std::floor (std::log10 (spacing)));
+        if (step < spacing) step *= 2;
+        if (step < spacing) step *= 2.5;
+        if (step < spacing) step *= 2;
+        for (double sec = std::ceil (start / step) * step; sec < end; sec += step)
+        {
+            const auto p = std::llround (sec * t.rate);
+            const int x = xFor (p);
+            if (x + 73 < ruler_.getRight())
+                text (g, { x + 3, ruler_.getY(), 85, ruler_.getHeight() }, stamp (p, t.rate, step < 1), kTextSecondary, 13);
+            g.setColour (kTextSecondary.withAlpha (0.14f));
+            g.fillRect (x, ruler_.getY(), 1, ruler_.getHeight() + waves_.getHeight());
+        }
     }
+    if (music_.enabled)
+        for (const auto& s : music_.sections)
+        {
+            const auto frame = std::llround (s.time * t.rate);
+            if (frame > t.frames) continue;
+            const int x = at (frame);
+            g.setColour (kAccentEmerald.withAlpha (.8f));
+            g.fillRect (x, overview_.getY(), 2, overview_.getHeight());
+            text (g, { x + 4, overview_.getY(), std::min (110, overview_.getRight()-x-5), overview_.getHeight() },
+                  s.name, kAccentEmerald, 13, true);
+        }
     if (left_ != edit.start || right_ != edit.end)
     {
         g.setColour (kAccentCyan.withAlpha (0.13f));
@@ -1177,20 +1232,33 @@ void StudioComponent::navigate (int x)
 void StudioComponent::mouseDown (const juce::MouseEvent& e)
 {
     navigating_ = take() && overview_.contains (e.getPosition());
-    if (navigating_) { grabKeyboardFocus(); navigate (e.x); return; }
+    if (navigating_)
+    {
+        grabKeyboardFocus();
+        for (const auto& s : music_.sections)
+        {
+            const auto f = std::llround (s.time * take()->rate);
+            const int px = overview_.getX() + juce::roundToInt (s.time * take()->rate * overview_.getWidth() / static_cast<double> (take()->frames));
+            if (f >= take()->edit.start && f < take()->edit.end && std::abs (px - e.x) < 7)
+            { navigating_ = false; jump (f); return; }
+        }
+        navigate (e.x);
+        return;
+    }
     if (! take() || ! (waves_.contains (e.getPosition()) || ruler_.contains (e.getPosition()))) return;
     grabKeyboardFocus();
     anchor_ = std::clamp (frameAt (e.x), take()->edit.start, take()->edit.end);
     dragging_ = false;
     beginClipDrag (e);
+    if (anchor_ >= 0 && dragIndex_ < 0) anchor_ = snapFrame (anchor_, e.mods.isAltDown());
 }
 
 void StudioComponent::mouseDrag (const juce::MouseEvent& e)
 {
     if (navigating_) return navigate (e.x);
-    if (dragIndex_ >= 0) return dragClip (e.x);
+    if (dragIndex_ >= 0) return dragClip (e.x, e.mods.isAltDown());
     if (anchor_ < 0 || ! take() || (! dragging_ && std::abs (e.getDistanceFromDragStartX()) < 3)) return;
-    const auto p = std::clamp (frameAt (e.x), take()->edit.start, take()->edit.end);
+    const auto p = snapFrame (frameAt (e.x), e.mods.isAltDown());
     if (p == anchor_) return;
     if (! dragging_) pause();
     dragging_ = true;
@@ -1199,11 +1267,12 @@ void StudioComponent::mouseDrag (const juce::MouseEvent& e)
     sync();
 }
 
-void StudioComponent::mouseUp (const juce::MouseEvent&)
+void StudioComponent::mouseUp (const juce::MouseEvent& e)
 {
     if (navigating_) { navigating_ = false; return; }
     if (anchor_ < 0 || ! take()) return;
     if (dragIndex_ >= 0 && dragging_) return dropClip();
+    if (dragIndex_ >= 0) anchor_ = snapFrame (anchor_, e.mods.isAltDown());
     dragIndex_ = -1;
     if (! dragging_)
     {
@@ -1232,9 +1301,11 @@ void StudioComponent::mouseWheelMove (const juce::MouseEvent& e, const juce::Mou
 
 bool StudioComponent::keyPressed (const juce::KeyPress& key)
 {
-    if (vocalEditor_ || production_ || layers_) return false;
+    if (vocalEditor_ || production_ || layers_ || tempo_) return false;
     if (search_.hasKeyboardFocus (true) || ! take()) return false;
     const auto code = key.getKeyCode();
+    if (! key.getModifiers().isAnyModifierKeyDown() && (code == '[' || code == ']'))
+    { stepSection (code == '[' ? -1 : 1); return true; }
     if (key.getModifiers().isCommandDown())
     {
         if (code == 'Z') { history (key.getModifiers().isShiftDown()); return true; }

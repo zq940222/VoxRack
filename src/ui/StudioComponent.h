@@ -9,6 +9,7 @@ namespace voxrack {
 class VocalEditor;
 class ProductionPanel;
 class LayerPanel;
+class TempoPanel;
 class StudioComponent final : public juce::Component, private juce::ListBoxModel, private juce::ChangeListener
 {
 public:
@@ -23,8 +24,11 @@ public:
     bool layering() const { return layers_ != nullptr; }
     void stopLayers();
     std::function<bool()> deviceReady;
-    bool busy() const { return layering() || job_ || editingNotes() || producing(); }
-    void setRoot (juce::File dir) { clipboard_.reset(); root_ = dir; search_.clear(); starred_.setToggleState (false, juce::dontSendNotification); refresh(); }
+    const MusicMap& music() const { return music_; }
+    Frame position() const { return pos_; }
+    std::function<juce::File()> backingSource;
+    bool busy() const { return tempo_ || layering() || job_ || editingNotes() || producing(); }
+    void setRoot (juce::File dir, std::optional<MusicMap> project = {});
     void refresh (const juce::File& preferred = {});
     void setScenes (const std::vector<ScenePreset>& factories, const std::vector<ScenePreset>& users);
     void leave();
@@ -79,7 +83,19 @@ private:
     void finishPaste();
     int clipAt (Frame) const;
     void beginClipDrag (const juce::MouseEvent&);
-    void dragClip (int x);
+    void dragClip (int x, bool bypass);
+    void initMusic();
+    void syncMusic();
+    void showTempo();
+    void jump (Frame);
+    void stepSection (int);
+    Frame snapFrame (Frame, bool) const;
+    void drawGrid (juce::Graphics&, double start, double end);
+    MusicMap music_;
+    bool project_ = false;
+    std::unique_ptr<TempoPanel> tempo_;
+    juce::TextButton musicButton_ { u8 ("节拍与段落") }, snap_ { u8 ("吸附") }, prevSection_ { "<" }, nextSection_ { ">" };
+    juce::ComboBox sections_;
     void dropClip();
     void updateView();
     juce::TextButton link_ { u8 ("联动剪切") }, split_ { u8 ("分割") }, erase_ { u8 ("清除") },

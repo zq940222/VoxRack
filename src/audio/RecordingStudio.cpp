@@ -99,6 +99,7 @@ std::vector<StudioTake> StudioTake::scan (const juce::File& root, const juce::Fi
             edit.end = meta["end"];
             edit.fadeIn = meta["fadeIn"];
             edit.fadeOut = meta["fadeOut"];
+            if (meta.hasProperty ("music")) edit.music.decode (meta["music"]);
             edit.master = MasterSettings::decode (meta["master"]);
             edit.solo = meta["solo"];
             edit.mute = meta["mute"];
@@ -131,6 +132,7 @@ bool StudioTake::save() const
     o.setProperty ("fadeOut", edit.fadeOut);
     o.setProperty ("mute", edit.mute);
     o.setProperty ("master", edit.master.encode());
+    o.setProperty ("music", edit.music.encode());
     o.setProperty ("solo", edit.solo);
     o.setProperty ("version", edit.version);
     o.setProperty ("useVersion", edit.useVersion);

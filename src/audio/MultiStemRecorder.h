@@ -49,9 +49,12 @@ struct PunchPlan
     int length = 0, passes = 1, bpm = 120, beats = 4, bars = 1;
     float click = .18f;
     bool metronome = true;
-    static float pulse (int phase, double rate, int bpm, int beats, float gain) noexcept;
+    static float pulse (int phase, double rate, double bpm, int beats, float gain) noexcept;
     juce::AudioBuffer<float> guide;
-    int lead() const { return juce::roundToInt (bars * beats * 60.0 * rate / bpm); }
+    struct Click { int frame; bool accent; };
+    std::vector<Click> clicks;
+    int mappedLead = -1;
+    int lead() const { return mappedLead >= 0 ? mappedLead : juce::roundToInt (bars * beats * 60.0 * rate / bpm); }
     juce::String file (int lane) const { return "layer_" + id + "_" + juce::String (lane) + ".wav"; }
 };
 

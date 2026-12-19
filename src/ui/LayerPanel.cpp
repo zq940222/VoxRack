@@ -53,6 +53,13 @@ LayerPanel::LayerPanel (VoxRackEngine& engine, juce::File root, StudioTake take,
     test_.onClick = [this]
     {
         if (engine_.clickPlaying()) return stop();
+        if (draft_.edit.music.enabled)
+        {
+            const auto& p = draft_.edit.music.at (seconds (first_, draft_.rate));
+            engine_.studio().stop();
+            engine_.previewClick (60. / p.beat(), p.beats, juce::Decibels::decibelsToGain (static_cast<float> (level_.getValue())));
+            return sync();
+        }
         const auto bpm = tempo_.getText().getIntValue();
         if (bpm < 40 || bpm > 240) return status (u8 ("速度范围为 40 至 240 BPM"), true);
         engine_.studio().stop();
@@ -61,7 +68,12 @@ LayerPanel::LayerPanel (VoxRackEngine& engine, juce::File root, StudioTake take,
     };
     level_.onValueChange = meter_.onChange = [this]
     {
-        if (engine_.clickPlaying())
+        if (engine_.clickPlaying() && draft_.edit.music.enabled)
+        {
+            const auto& p = draft_.edit.music.at (seconds (first_, draft_.rate));
+            engine_.previewClick (60. / p.beat(), p.beats, juce::Decibels::decibelsToGain (static_cast<float> (level_.getValue())));
+        }
+        else if (engine_.clickPlaying())
             engine_.previewClick (tempo_.getText().getIntValue(), meter_.getSelectedId(), juce::Decibels::decibelsToGain (static_cast<float> (level_.getValue())));
     };
     tempo_.onReturnKey = tempo_.onFocusLost = level_.onValueChange;
@@ -103,7 +115,9 @@ LayerPanel::LayerPanel (VoxRackEngine& engine, juce::File root, StudioTake take,
     fresh_.onClick = [this]
     {
         stop();
+        const auto music = draft_.edit.music;
         draft_ = {};
+        draft_.edit.music = music;
         draft_.rate = engine_.getCurrentSampleRate();
         resetRange (0, std::llround (draft_.rate * 8));
         reload();
@@ -164,6 +178,7 @@ void LayerPanel::readRange()
     };
     first_ = frame (a_);
     last_ = frame (b_);
+    if (draft_.edit.music.enabled) sync();
     repaint();
 }
 
@@ -173,6 +188,17 @@ void LayerPanel::sync()
     for (auto* b : { &back_, &punch_, &loop_, &test_, &click_ }) b->setEnabled (ready);
     for (auto* field : { &a_, &b_, &tempo_ }) field->setEnabled (ready);
     for (auto* box : { &meter_, &count_, &loops_ }) box->setEnabled (ready);
+    if (draft_.edit.music.enabled)
+    {
+        const auto& p = draft_.edit.music.at (seconds (first_, draft_.rate));
+        tempo_.setText (Str (p.bpm, 2), false);
+        tempo_.setEnabled (false);
+        meter_.clear (quiet);
+        meter_.addItem (Str (p.beats) + "/" + Str (p.unit), p.beats);
+        meter_.setSelectedId (p.beats, quiet);
+        meter_.setEnabled (false);
+        tempo_.setTooltip (u8 ("A 点速度 · 跟随工作室的速度轨和拍号变化"));
+    }
     level_.setEnabled (ready);
     a_.setEnabled (ready && draft_.frames > 0);
     stop_.setEnabled (recording_ || engine_.studio().playing() || engine_.clickPlaying());
@@ -231,6 +257,7 @@ void LayerPanel::start (int passes)
     plan_.metronome = click_.getToggleState();
     plan_.click = juce::Decibels::decibelsToGain (static_cast<float> (level_.getValue()));
     plan_.passes = passes;
+    TakeLayer::prepareClicks (plan_, draft_.edit.music, seconds (first_, draft_.rate));
     auto prepared = std::make_unique<PunchPlan> (plan_);
     if (! TakeLayer::prepareGuide (*prepared, draft_, first_, last_))
         return status (u8 ("无法预读伴奏，请检查工程文件。"), true);
@@ -273,9 +300,12 @@ void LayerPanel::finish()
         return status (u8 ("录音层保存失败，原始音频保留在录音目录中。"), true);
     if (fresh)
     {
+        const auto music = draft_.edit.music;
         for (auto& take : StudioTake::scan (root_))
             if (take.folder == folder_) { draft_ = std::move (take); break; }
         if (! draft_.frames) return status (u8 ("新录音无法读取"), true);
+        draft_.edit.music = music;
+        if (music.enabled && ! draft_.save()) return status (u8 ("录音已保存，节拍地图写入失败。"), true);
         resetRange (0, draft_.frames);
     }
     reload();
@@ -415,7 +445,8 @@ void LayerPanel::mouseDown (const juce::MouseEvent& e)
         if (e.x < xFor (begin) || e.x > xFor (end) || begin >= end) return;
         if (e.getNumberOfClicks() > 1) return promote (i, begin, end);
         drag_ = i;
-        anchor_ = cursor_ = std::clamp (frameAt (e.x), begin, end);
+        const auto f = frameAt (e.x);
+        anchor_ = cursor_ = std::clamp (e.mods.isAltDown() ? f : draft_.edit.music.snapped (f, draft_.rate), begin, end);
         repaint();
         return;
     }
@@ -425,7 +456,9 @@ void LayerPanel::mouseDrag (const juce::MouseEvent& e)
 {
     if (drag_ < 0) return;
     const auto& layer = rows_[static_cast<size_t> (drag_)];
-    cursor_ = std::clamp (frameAt (e.x), std::max (first_, layer.at), std::min (last_, layer.end()));
+    const auto f = frameAt (e.x);
+    cursor_ = std::clamp (e.mods.isAltDown() ? f : draft_.edit.music.snapped (f, draft_.rate),
+                          std::max (first_, layer.at), std::min (last_, layer.end()));
     repaint();
 }
 
@@ -500,8 +533,26 @@ void LayerPanel::paint (juce::Graphics& g)
     label (summary_.reduced (12, 0), u8 ("拼接草稿"), kTextPrimary, 14, true);
     if (first_ < 0 || last_ <= first_) return;
     const int x = xFor (first_), right = xFor (last_);
-    label (ruler_.withWidth (110), u8 ("时间  /  秒"), kTextMuted, 13);
-    for (int i = 0; i <= 4; ++i)
+    const auto& map = draft_.edit.music;
+    const bool bars = map.enabled && map.bars && seconds (last_, draft_.rate) <= 86400.;
+    label (ruler_.withWidth (110), bars ? u8 ("小节 / 拍") : u8 ("时间  /  秒"), kTextMuted, 13);
+    if (bars)
+    {
+        int previous = -100;
+        for (auto tick : map.grid (seconds (first_, draft_.rate), seconds (last_, draft_.rate), map.division,
+                                   seconds (last_ - first_, draft_.rate) * 6. / std::max (1, right - x)))
+        {
+            const int px = xFor (std::llround (tick.time * draft_.rate));
+            g.setColour (tick.downbeat ? kAccentCyan : kBorderLight);
+            g.fillRect (px, ruler_.getBottom() - (tick.downbeat ? 18 : 8), 1, tick.downbeat ? 18 : 8);
+            if (px - previous > 55 && px + 40 < right)
+            {
+                label (ruler_.withX (px + 3).withWidth (50), Str (tick.bar) + "." + Str (tick.beat), kTextSecondary, 13);
+                previous = px;
+            }
+        }
+    }
+    else for (int i = 0; i <= 4; ++i)
     {
         auto f = first_ + (last_ - first_) * i / 4;
         label (ruler_.withX (xFor (f) - (i == 4 ? 72 : 0)).withWidth (80), Str (seconds (f, draft_.rate), 3), kTextMuted, 13);
@@ -554,7 +605,12 @@ void LayerPanel::paint (juce::Graphics& g)
     if (recording_)
     {
         const auto pos = engine_.getRecorder().punchPosition();
-        if (pos < 0) state = u8 ("预备  ") + Str (static_cast<int> (std::ceil (seconds (-pos, plan_.rate) * plan_.bpm / 60)));
+        if (pos < 0 && plan_.mappedLead >= 0)
+        {
+            const auto remaining = std::count_if (plan_.clicks.begin(), plan_.clicks.end(), [pos] (auto c) { return c.frame > pos && c.frame < 0; });
+            state = u8 ("预备  ") + Str (1 + static_cast<int> (remaining));
+        }
+        else if (pos < 0) state = u8 ("预备  ") + Str (static_cast<int> (std::ceil (seconds (-pos, plan_.rate) * plan_.bpm / 60)));
         else
         {
             state = u8 ("录音  ") + Str (std::min (plan_.passes, static_cast<int> (pos / plan_.length) + 1)) + " / " + Str (plan_.passes);

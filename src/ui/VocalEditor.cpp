@@ -377,7 +377,14 @@ void VocalEditor::sync()
         stability_.setValue (n.stability, quiet);
         tail_.setValue (1000. * static_cast<double> (map_.outputAt (n.end) - n.end) / score_.rate, quiet);
         tail_.setEnabled (n.end < last_);
-        tempo_.setEnabled (score_.beats.size() >= 4);
+        const auto& music = original_.edit.music;
+        if (music.enabled)
+        {
+            bpm_.setValue (music.at (static_cast<double> (cursor_) / score_.rate).bpm, quiet);
+            tempo_.setButtonText (u8 ("工程速度"));
+            bpm_.setTooltip (u8 ("在录音工作室的节拍与段落中编辑"));
+        }
+        tempo_.setEnabled (! music.enabled && score_.beats.size() >= 4);
         tails_.setEnabled (division_.getSelectedId() != 5);
         const bool canGenerate = lane_ < StudioLane::upper;
         harmonyOne_.setEnabled (canGenerate);
@@ -402,7 +409,7 @@ void VocalEditor::sync()
         correctedPlay_.setEnabled (score_.changed());
         backing_.setEnabled ((original_.mask & (1 << Stem::backing)) != 0);
         division_.setItemEnabled (5, ! score_.beats.empty());
-        bpm_.setEnabled (division_.getSelectedId() != 5);
+        bpm_.setEnabled (! music.enabled && division_.getSelectedId() != 5);
         zero_.setEnabled (bpm_.isEnabled());
     }
     repaint();
@@ -455,14 +462,27 @@ void VocalEditor::align (bool all)
 {
     auto before = score_.notes;
     const double strength = amount_.getValue() / 100;
+    const auto& music = original_.edit.music;
+    const auto quantized = [&] (Frame f)
+    {
+        const int divisions[] { 1, 2, 4, 3, 1 };
+        const auto div = divisions[std::max (0, division_.getSelectedId() - 1)];
+        const auto time = music.nearest (static_cast<double> (f) / score_.rate, div, true);
+        return std::llround ((time * score_.rate - static_cast<double> (f)) * strength);
+    };
     for (size_t i = all ? 0 : index_; i < (all ? score_.notes.size() : index_ + 1); ++i)
     {
         if (division_.getSelectedId() == 5) score_.alignBacking (i, strength);
+        else if (music.enabled) score_.move (i, quantized (score_.notes[i].start));
         else score_.align (i, origin_, grid(), strength);
     }
     if (division_.getSelectedId() != 5 && tails_.getToggleState())
         for (size_t i = all ? 0 : index_; i < (all ? score_.notes.size() : index_ + 1); ++i)
-            score_.quantizeEnd (i, origin_, grid(), strength);
+        {
+            if (! music.enabled) score_.quantizeEnd (i, origin_, grid(), strength);
+            else if (i + 1 == score_.notes.size() || score_.notes[i].end != score_.notes[i+1].start)
+                score_.moveEnd (i, quantized (score_.notes[i].end));
+        }
     if (score_.notes == before) message_ = u8 ("没有可移动的起音，请检查参考点和对齐强度");
     remember (std::move (before));
 }
@@ -586,6 +606,15 @@ void VocalEditor::drawScore (juce::Graphics& g)
     if (division_.getSelectedId() == 5)
     {
         for (const auto p : score_.beats) marker (p, true);
+    }
+    else if (original_.edit.music.enabled)
+    {
+        const int divisions[] { 1, 2, 4, 3 };
+        const double a = static_cast<double> (view_) / score_.rate;
+        const double duration = static_cast<double> (width_) / score_.rate;
+        for (const auto tick : original_.edit.music.grid (a, a + duration, divisions[std::max (0, division_.getSelectedId()-1)],
+                                                            8 * duration / std::max (1, plot_.getWidth()), true))
+            marker (std::llround (tick.time * score_.rate), tick.downbeat);
     }
     else
     {

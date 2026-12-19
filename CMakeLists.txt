@@ -4,7 +4,7 @@ if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS deployment version")
 endif()
 
-project(VoxRack VERSION 2.2.0)
+project(VoxRack VERSION 2.3.0)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -59,6 +59,7 @@ add_library(VoxRackCore STATIC
     src/audio/LoopbackProbe.cpp
     src/audio/MultiStemRecorder.h
     src/audio/MultiStemRecorder.cpp
+    src/audio/MusicMap.cpp
     src/audio/TakeLayers.cpp
     src/audio/BackingTrackPlayer.h
     src/audio/BackingTrackPlayer.cpp
@@ -240,6 +241,8 @@ target_sources(VoxRack
         src/ui/BusPanel.cpp
         src/ui/ProductionPanel.cpp
         src/ui/StudioComponent.cpp
+        src/ui/StudioMusic.cpp
+        src/ui/TempoPanel.cpp
         src/ui/LayerPanel.cpp
         src/ui/StudioTimelineUI.cpp
         src/ui/VocalEditor.cpp
@@ -323,10 +326,13 @@ target_sources(VoxRackTests
         tests/TestMain.cpp
         tests/StudioTests.cpp
         tests/LayerTests.cpp
+        tests/MusicTimeTests.cpp
         tests/ProductionTests.cpp
         tests/VocalScoreTests.cpp
         src/ui/ProductionPanel.cpp
         src/ui/StudioComponent.cpp
+        src/ui/StudioMusic.cpp
+        src/ui/TempoPanel.cpp
         src/ui/LayerPanel.cpp
         src/ui/StudioTimelineUI.cpp
         src/ui/VocalEditor.cpp
