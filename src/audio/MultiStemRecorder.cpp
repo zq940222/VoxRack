@@ -54,12 +54,14 @@ bool MultiStemRecorder::startRecording (const juce::File& baseDir,
     if (punch)
     {
         const auto& p = *punch;
-        if (isRecording() || selection.mask() > 3 || ! juce::approximatelyEqual (p.rate, sampleRate_)
+        if (isRecording() || !(selection.mask() & 3) || (selection.mask() & ~0xfff3) || ! juce::approximatelyEqual (p.rate, sampleRate_)
             || p.id.length() != 32 || ! p.id.containsOnly ("0123456789abcdef")
-            || p.length < 1 || p.length > sampleRate_ * 120 || p.passes < 1 || p.passes > 32
-            || int64_t (p.length) * p.passes > 500000000 || p.bpm < 40 || p.bpm > 240
+            || p.length < 1 || p.length > sampleRate_ * 120 || p.passes < 0 || p.passes > 32
+            || p.captureLength() > PunchPlan::maxFrames
+            || p.preRoll < 0 || p.postRoll < 0 || p.preRoll > sampleRate_ * 10 || p.postRoll > sampleRate_ * 10
+            || p.mappedLead < -1 || p.mappedLead > sampleRate_ * 100 || p.bpm < 40 || p.bpm > 240
             || p.beats < 1 || p.beats > 16 || p.bars < 0 || p.bars > 2 || !(p.click >= 0 && p.click <= 1)
-            || (p.guide.getNumSamples() && (p.guide.getNumChannels() != 2 || p.guide.getNumSamples() != p.lead() + p.length)))
+            || (p.guide.getNumSamples() && (p.guide.getNumChannels() != 2 || p.guide.getNumSamples() != p.guideLength())))
             return false;
     }
     stopRecordingLocked();
@@ -141,6 +143,8 @@ bool MultiStemRecorder::startRecording (const juce::File& baseDir,
 
     punch_ = std::move (punch);
     clock_ = punch_ ? -punch_->lead() : 0;
+    finishAtB_ = false;
+    punchEnd_ = punch_ ? punch_->captureLength() : 0;
     done_ = false;
     mask_ = selection.mask();
     recording_.store (true, std::memory_order_seq_cst);
@@ -246,11 +250,15 @@ void MultiStemRecorder::renderGuide (juce::AudioBuffer<float>& cue, const float*
 {
     const auto& plan = *punch_;
     const int lead = plan.lead();
+    const auto end = punchEnd_.load (std::memory_order_relaxed);
+    const int countIn = plan.countIn();
     auto click = plan.clicks.end();
-    for (int i = 0; i < cue.getNumSamples() && pos < int64_t (plan.length) * plan.passes; ++i, ++pos)
+    for (int i = 0; i < cue.getNumSamples() && pos < end + plan.postRoll; ++i, ++pos)
     {
-        const int local = pos < 0 ? static_cast<int> (pos) : static_cast<int> (pos % plan.length);
-        const int phase = local < 0 ? local + lead : local;
+        const int local = pos >= end ? plan.length + static_cast<int> (pos - end)
+                                     : static_cast<int> (pos < 0 ? pos : pos % plan.length);
+        const int phase = local < 0 ? local + countIn : local;
+        const bool tick = local < 0 ? local >= -countIn : local < plan.length && plan.metronome;
         float sample = 0;
         if (plan.mappedLead >= 0)
         {
@@ -258,7 +266,7 @@ void MultiStemRecorder::renderGuide (juce::AudioBuffer<float>& cue, const float*
                 click = std::upper_bound (plan.clicks.begin(), plan.clicks.end(), local,
                                           [] (int f, const auto& beat) { return f < beat.frame; });
             else if (click != plan.clicks.end() && click->frame <= local) ++click;
-            if (click != plan.clicks.begin() && (local < 0 || plan.metronome))
+            if (click != plan.clicks.begin() && tick)
             {
                 const auto& last = *std::prev (click);
                 const double t = (local - last.frame) / plan.rate;
@@ -267,7 +275,7 @@ void MultiStemRecorder::renderGuide (juce::AudioBuffer<float>& cue, const float*
                              * std::sin (juce::MathConstants<double>::twoPi * (last.accent ? 1500 : 1000) * t));
             }
         }
-        else if (local < 0 || plan.metronome)
+        else if (tick)
             sample = PunchPlan::pulse (phase, plan.rate, plan.bpm, plan.beats, plan.click);
         for (int c = 0; c < std::min (2, cue.getNumChannels()); ++c)
         {
@@ -310,8 +318,16 @@ void MultiStemRecorder::pushAudioBlock (const juce::AudioBuffer<float>& dryVocal
         const auto pos = clock_.load (std::memory_order_relaxed);
         if (pos == -plan.lead())
             captureLag_ = static_cast<int> (dryDelaySamples_) + std::clamp (backingOffset, 0, juce::roundToInt (sampleRate_ * .25));
-        const auto end = int64_t (plan.length) * plan.passes + captureLag_;
-        if (pos < end && cue) renderGuide (*cue, trim, ceiling, pos);
+        auto end = punchEnd_.load (std::memory_order_relaxed);
+        if (finishAtB_.exchange (false) && pos < end)
+        {
+            end = std::min (end, (std::max<int64_t> (0, pos - 1) / plan.length + 1) * plan.length);
+            punchEnd_ = end;
+        }
+        // Playback can continue after punch-out. Delayed inputs still need
+        // their final samples even when post-roll is shorter than the PDC.
+        const auto stop = end + std::max (captureLag_, plan.postRoll);
+        if (pos < stop && cue) renderGuide (*cue, trim, ceiling, pos);
         // Warm up dry PDC even in the block that straddles punch-in. Keep
         // a continuous recording across wraps so no file switch is needed.
         skip = static_cast<int> (std::clamp<int64_t> (captureLag_ - pos, 0, count));
@@ -321,9 +337,9 @@ void MultiStemRecorder::pushAudioBlock (const juce::AudioBuffer<float>& dryVocal
             dryDelayRingR_[delayWritePos_] = i < dryVocal.getNumSamples() && dryVocal.getNumChannels() > 1 ? dryVocal.getSample (1, i) : dryDelayRingL_[delayWritePos_];
             delayWritePos_ = (delayWritePos_ + 1) & kDelayRingMask;
         }
-        clock_.store (std::min (end, pos + count));
-        if (pos + count >= end) done_ = true;
-        count = static_cast<int> (std::min<int64_t> (count, end - pos)) - skip;
+        clock_.store (std::min (stop, pos + count));
+        if (pos + count >= stop) done_ = true;
+        count = static_cast<int> (std::min<int64_t> (count, end + captureLag_ - pos)) - skip;
         if (count <= 0)
         {
             inFlightCallbacks_.fetch_sub (1, std::memory_order_release);

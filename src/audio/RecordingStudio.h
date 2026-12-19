@@ -161,7 +161,8 @@ public:
     juce::Result printVoices (StudioTake&, const VocalScore&, std::vector<juce::File>& created);
     juce::Result printNotes (StudioTake&, const VocalScore&, juce::File& created);
     juce::Result splice (StudioTake source, int sourceTrack, Frame first, Frame last,
-                         StudioTake& destination, int track, Frame at, Frame blend, Frame exactLength = 0);
+                         StudioTake& destination, int track, Frame at, Frame blend, Frame exactLength = 0,
+                         Frame blendOut = -1, bool equalPower = false);
     juce::Result suggestMix (StudioTake&, MixAnalysis&, bool useParts, float vocalFocus);
     juce::Result master (StudioTake, const juce::File&, MasterReport&);
     juce::Result deliver (StudioTake, const juce::File& folder, MasterReport&, bool mp3, bool stems);

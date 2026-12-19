@@ -176,7 +176,8 @@ Result StudioJob::printVoices (StudioTake& t, const VocalScore& score, std::vect
 // Capture just the selected material in the receiving folder. This avoids
 // dependencies on another take's edit history, absolute paths and sample rate.
 Result StudioJob::splice (StudioTake source, int sourceTrack, Frame first, Frame last,
-                          StudioTake& destination, int track, Frame at, Frame blend, Frame exactLength)
+                          StudioTake& destination, int track, Frame at, Frame blend, Frame exactLength,
+                          Frame blendOut, bool equalPower)
 {
     if (sourceTrack < 0 || sourceTrack >= StudioLane::count || track < 0 || track >= StudioLane::count
         || !(source.mask & (1 << sourceTrack)) || !(destination.mask & (1 << track))
@@ -232,10 +233,11 @@ Result StudioJob::splice (StudioTake source, int sourceTrack, Frame first, Frame
     edit.start = std::min (edit.start, at);
 
     blend = std::clamp<Frame> (blend, 0, length / 2);
-    const bool left = at > destination.edit.start;
-    const bool right = clip.end() < destination.edit.end;
+    blendOut = blendOut < 0 ? blend : std::min (blendOut, length / 2);
+    if (at <= destination.edit.start) blend = 0;
+    if (clip.end() >= destination.edit.end) blendOut = 0;
     StudioReader previous;
-    if (blend && (left || right))
+    if (blend || blendOut)
     {
         auto old = destination;
         isolate (old, track);
@@ -252,17 +254,19 @@ Result StudioJob::splice (StudioTake source, int sourceTrack, Frame first, Frame
         if (juce::approximatelyEqual (ratio, 1.0)) input.getNextAudioBlock ({ &audio, 0, n });
         else converter.getNextAudioBlock ({ &audio, 0, n });
         if (input.failed) return fail ("读取拼接源失败");
-        if (blend && ((left && pos < blend) || (right && pos + n > length - blend)))
+        if (pos < blend || pos + n > length - blendOut)
         {
             if (! previous.read (old, at + pos, n)) return fail ("读取接缝失败");
             for (int j = 0; j < n; ++j)
             {
                 const auto p = pos + j;
-                const auto distance = std::min (left ? p : blend, right ? length - p - 1 : blend);
-                if (distance >= blend) continue;
-                const float weight = fraction (distance, blend);
+                if (p >= blend && p < length - blendOut) continue;
+                const float t = p < blend ? fraction (p, blend) : fraction (length - p - 1, blendOut);
+                const float angle = t * juce::MathConstants<float>::halfPi;
+                const float weight = equalPower ? std::sin (angle) : t;
+                const float previousWeight = equalPower ? std::cos (angle) : 1.f - t;
                 for (int ch = 0; ch < 2; ++ch)
-                    audio.setSample (ch, j, audio.getSample (ch, j) * weight + old.getSample (ch, j) * (1 - weight));
+                    audio.setSample (ch, j, audio.getSample (ch, j) * weight + old.getSample (ch, j) * previousWeight);
             }
         }
         if (! writer->writeFromAudioSampleBuffer (audio, 0, n)) return fail ("拼接写入失败");
