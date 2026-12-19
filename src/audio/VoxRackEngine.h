@@ -101,6 +101,9 @@ public:
     bool setBackingCompensation (bool enable);
     bool backingCompensation() const noexcept { return compensate_.load(); }
 
+    void previewClick (int bpm, int beats, float gain) noexcept;
+    void stopClick() noexcept { clickBpm_ = 0; }
+    bool clickPlaying() const noexcept { return clickBpm_.load() != 0; }
     void checkHeadphones() noexcept { if (! silenced() && ! showLocked()) toneRequest_ = 1; }
     void cancelHeadphones() noexcept { toneRequest_ = -1; }
     float takeInputPeak() noexcept { return rawPeak_.exchange (0.f); }
@@ -187,6 +190,9 @@ private:
    #endif
     void handleAsyncUpdate() override;
     std::atomic<bool> deviceErrorPending_ {};
+    std::atomic<int> clickBpm_ {}, clickBeats_ { 4 };
+    std::atomic<float> clickGain_ {};
+    int clickFrame_ = 0;
     std::atomic<int> toneRequest_ {};
     int toneFrame_ = -1;
     std::atomic<float> rawPeak_ {};

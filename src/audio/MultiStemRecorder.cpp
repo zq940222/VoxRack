@@ -47,9 +47,21 @@ void MultiStemRecorder::prepare (double sampleRate, int /*maxBlockSize*/)
 
 bool MultiStemRecorder::startRecording (const juce::File& baseDir,
                                         RecordStemSelection selection,
-                                        int vocalChainLatencySamples, const Stem::Names& names)
+                                        int vocalChainLatencySamples, const Stem::Names& names,
+                                        std::unique_ptr<PunchPlan> punch)
 {
     const juce::ScopedLock lock (stateMutex_);
+    if (punch)
+    {
+        const auto& p = *punch;
+        if (isRecording() || selection.mask() > 3 || ! juce::approximatelyEqual (p.rate, sampleRate_)
+            || p.id.length() != 32 || ! p.id.containsOnly ("0123456789abcdef")
+            || p.length < 1 || p.length > sampleRate_ * 120 || p.passes < 1 || p.passes > 32
+            || int64_t (p.length) * p.passes > 500000000 || p.bpm < 40 || p.bpm > 240
+            || p.beats < 2 || p.beats > 7 || p.bars < 0 || p.bars > 2 || !(p.click >= 0 && p.click <= 1)
+            || (p.guide.getNumSamples() && (p.guide.getNumChannels() != 2 || p.guide.getNumSamples() != p.lead() + p.length)))
+            return false;
+    }
     stopRecordingLocked();
 
     if (! selection.mask())
@@ -70,7 +82,8 @@ bool MultiStemRecorder::startRecording (const juce::File& baseDir,
 
     const juce::String baseStamp = juce::Time::getCurrentTime().formatted ("%Y-%m-%d_%H-%M-%S");
     juce::File sessionDir = baseDir.getChildFile (baseStamp);
-    for (int suffix = 1; sessionDir.exists() && sessionDir.getNumberOfChildFiles (juce::File::findFilesAndDirectories) > 0; ++suffix)
+    if (punch) sessionDir = baseDir;
+    for (int suffix = 1; ! punch && sessionDir.exists() && sessionDir.getNumberOfChildFiles (juce::File::findFilesAndDirectories) > 0; ++suffix)
         sessionDir = baseDir.getChildFile (baseStamp + "_" + juce::String (suffix));
 
     if (! sessionDir.exists())
@@ -99,12 +112,14 @@ bool MultiStemRecorder::startRecording (const juce::File& baseDir,
         const auto k = static_cast<size_t> (i);
         titles.add (names[k].isEmpty() ? Stem::title (i) : names[k]);
         if (! (selection.mask() & (1 << i))) continue;
-        writers[k] = createWriter (sessionDir.getChildFile (Stem::fileName (i)), sampleRate_);
+        const auto file = sessionDir.getChildFile (punch ? punch->file (i) : Stem::fileName (i));
+        if (punch && (file.exists() || file.isSymbolicLink())) return false;
+        writers[k] = createWriter (file, sampleRate_);
         if (! writers[k]) return false;
         queueChannels_[k] = channels;
         channels += 2;
     }
-    if (! sessionDir.getChildFile ("tracks.json").replaceWithText (juce::JSON::toString (juce::var (titles))))
+    if (! punch && ! sessionDir.getChildFile ("tracks.json").replaceWithText (juce::JSON::toString (juce::var (titles))))
         return false;
     if (selection.recordBacking)
     {
@@ -124,6 +139,9 @@ bool MultiStemRecorder::startRecording (const juce::File& baseDir,
     writerThread_.addTimeSliceClient (this);
     lastRecordingDirectory_ = sessionDir;
 
+    punch_ = std::move (punch);
+    clock_ = punch_ ? -punch_->lead() : 0;
+    done_ = false;
     mask_ = selection.mask();
     recording_.store (true, std::memory_order_seq_cst);
     return true;
@@ -143,6 +161,7 @@ void MultiStemRecorder::stopRecordingLocked()
     while (inFlightCallbacks_.load (std::memory_order_seq_cst) > 0)
         std::this_thread::yield();
 
+    punch_.reset();
     writerThread_.removeTimeSliceClient (this);
     while (fifo_.getNumReady() > 0)
         useTimeSlice();
@@ -212,11 +231,41 @@ juce::File MultiStemRecorder::getLastRecordingDirectory() const
     return lastRecordingDirectory_;
 }
 
+float PunchPlan::pulse (int phase, double rate, int bpm, int beats, float gain) noexcept
+{
+    const double period = 60.0 * rate / bpm;
+    const int beat = static_cast<int> ((phase + .5) / period);
+    const double t = (phase - juce::roundToInt (beat * period)) / rate;
+    if (t < 0 || t >= .035) return 0;
+    const bool accent = beat % beats == 0;
+    return gain * (accent ? 1.f : .65f) * static_cast<float> (std::exp (-140 * t)
+           * std::sin (juce::MathConstants<double>::twoPi * (accent ? 1500 : 1000) * t));
+}
+
+void MultiStemRecorder::renderGuide (juce::AudioBuffer<float>& cue, const float* trim, float ceiling, int64_t pos) const noexcept
+{
+    const auto& plan = *punch_;
+    const int lead = plan.lead();
+    for (int i = 0; i < cue.getNumSamples() && pos < int64_t (plan.length) * plan.passes; ++i, ++pos)
+    {
+        const int local = pos < 0 ? static_cast<int> (pos) : static_cast<int> (pos % plan.length);
+        const int phase = local < 0 ? local + lead : local;
+        const auto sample = local < 0 || plan.metronome ? PunchPlan::pulse (phase, plan.rate, plan.bpm, plan.beats, plan.click) : 0.f;
+        for (int c = 0; c < std::min (2, cue.getNumChannels()); ++c)
+        {
+            const float bed = plan.guide.getNumSamples() ? plan.guide.getSample (c, local + lead) : 0;
+            const float sum = cue.getSample (c, i) + (sample + bed) * (trim ? trim[i] : 1.f);
+            cue.setSample (c, i, std::clamp (sum, -ceiling, ceiling));
+        }
+    }
+}
+
 void MultiStemRecorder::pushAudioBlock (const juce::AudioBuffer<float>& dryVocal,
                                         const juce::AudioBuffer<float>& wetVocal,
                                         const juce::AudioBuffer<float>& fullMix,
                                         int currentLatencySamples,
-                                        const Stem::Inputs& sources, int backingOffset) noexcept
+                                        const Stem::Inputs& sources, int backingOffset,
+                                        juce::AudioBuffer<float>* cue, const float* trim, float ceiling) noexcept
 {
     if (! recording_.load (std::memory_order_acquire))
         return;
@@ -235,7 +284,34 @@ void MultiStemRecorder::pushAudioBlock (const juce::AudioBuffer<float>& dryVocal
     inputs[Stem::dry] = &dryVocal;
     inputs[Stem::wet] = &wetVocal;
     inputs[Stem::mix] = &fullMix;
-    const int count = std::max ({ dryVocal.getNumSamples(), wetVocal.getNumSamples(), fullMix.getNumSamples() });
+    int count = std::max ({ dryVocal.getNumSamples(), wetVocal.getNumSamples(), fullMix.getNumSamples() });
+    int skip = 0;
+    if (punch_)
+    {
+        const auto& plan = *punch_;
+        const auto pos = clock_.load (std::memory_order_relaxed);
+        if (pos == -plan.lead())
+            captureLag_ = static_cast<int> (dryDelaySamples_) + std::clamp (backingOffset, 0, juce::roundToInt (sampleRate_ * .25));
+        const auto end = int64_t (plan.length) * plan.passes + captureLag_;
+        if (pos < end && cue) renderGuide (*cue, trim, ceiling, pos);
+        // Warm up dry PDC even in the block that straddles punch-in. Keep
+        // a continuous recording across wraps so no file switch is needed.
+        skip = static_cast<int> (std::clamp<int64_t> (captureLag_ - pos, 0, count));
+        for (int i = 0; i < skip && writers_[0]; ++i)
+        {
+            dryDelayRingL_[delayWritePos_] = i < dryVocal.getNumSamples() && dryVocal.getNumChannels() ? dryVocal.getSample (0, i) : 0;
+            dryDelayRingR_[delayWritePos_] = i < dryVocal.getNumSamples() && dryVocal.getNumChannels() > 1 ? dryVocal.getSample (1, i) : dryDelayRingL_[delayWritePos_];
+            delayWritePos_ = (delayWritePos_ + 1) & kDelayRingMask;
+        }
+        clock_.store (std::min (end, pos + count));
+        if (pos + count >= end) done_ = true;
+        count = static_cast<int> (std::min<int64_t> (count, end - pos)) - skip;
+        if (count <= 0)
+        {
+            inFlightCallbacks_.fetch_sub (1, std::memory_order_release);
+            return;
+        }
+    }
     const auto delayBacking = [&] (int offset, int length, int destination)
     {
         if (! writers_[Stem::backing]) return;
@@ -323,8 +399,8 @@ void MultiStemRecorder::pushAudioBlock (const juce::AudioBuffer<float>& dryVocal
                 }
             }
         };
-        copyRange (write.startIndex1, write.blockSize1, 0);
-        copyRange (write.startIndex2, write.blockSize2, write.blockSize1);
+        copyRange (write.startIndex1, write.blockSize1, skip);
+        copyRange (write.startIndex2, write.blockSize2, skip + write.blockSize1);
     }
     recordedSamples_.fetch_add (count, std::memory_order_relaxed);
     inFlightCallbacks_.fetch_sub (1, std::memory_order_release);

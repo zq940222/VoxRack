@@ -2,6 +2,7 @@
 #include "ui/StudioComponent.h"
 #include "ui/VocalEditor.h"
 #include "ui/ProductionPanel.h"
+#include "ui/LayerPanel.h"
 
 namespace voxrack {
 namespace {
@@ -75,6 +76,18 @@ StudioComponent::StudioComponent (VoxRackEngine& e, PluginManager& plugins, File
     addAndMakeVisible (search_);
     search_.setTextToShowWhenEmpty (u8 ("搜索名称或日期"), kTextSecondary);
     search_.onTextChange = [this] { filter(); };
+    addAndMakeVisible (recordLayers_);
+    recordLayers_.setComponentID ("recordLayers");
+    recordLayers_.setColour (juce::TextButton::buttonColourId, kAccentCyanDim);
+    recordLayers_.onClick = [this]
+    {
+        if (busy() || engine_.getRecorder().isRecording()) return status (u8 ("请先结束录音或当前任务"), true);
+        pause();
+        layers_ = std::make_unique<LayerPanel> (engine_, root_, take() ? *take() : StudioTake {}, left_, right_);
+        layers_->deviceReady = deviceReady;
+        addAndMakeVisible (*layers_);
+        layers_->setBounds (getLocalBounds());
+    };
     refresh_.onClick = [this] { refresh(); };
     starred_.setClickingTogglesState (true);
     starred_.onClick = [this] { filter(); };
@@ -258,7 +271,7 @@ void StudioComponent::status (const Str& msg, bool error)
 
 void StudioComponent::refresh (const File& preferred)
 {
-    if (vocalEditor_ || production_) return;
+    if (vocalEditor_ || production_ || layers_) return;
     auto& recorder = engine_.getRecorder();
     const auto folder = preferred == File() && take() ? take()->folder : preferred;
     pause();
@@ -504,6 +517,7 @@ void StudioComponent::locate (const File& folder, double seconds)
 
 void StudioComponent::leave()
 {
+    if (layers_) engine_.stopClick();
     if (production_) production_->suspend();
     if (vocalEditor_) vocalEditor_->suspend();
     pause();
@@ -529,8 +543,29 @@ void StudioComponent::editNotes()
     if (isShowing()) vocalEditor_->grabKeyboardFocus();
 }
 
+void StudioComponent::stopLayers()
+{
+    if (layers_) layers_->stop();
+}
+
 void StudioComponent::tick()
 {
+    if (layers_)
+    {
+        layers_->tick();
+        if (! layers_->closed()) return;
+        auto session = std::move (layers_);
+        const auto& result = session->result();
+        if (result.frames && (! take() || take()->folder != result.folder))
+            refresh (result.folder);
+        if (session->accepted() && take() && take()->folder == result.folder)
+        {
+            bad_ = false;
+            change (result.edit);
+            if (! bad_) status (u8 ("已应用拼接，可撤销。所有录音层均已保留。"));
+        }
+        if (isShowing()) grabKeyboardFocus();
+    }
     if (production_)
     {
         production_->tick();
@@ -807,12 +842,15 @@ void StudioComponent::finishJob()
 
 void StudioComponent::resized()
 {
+    if (layers_) layers_->setBounds (getLocalBounds());
     if (production_) production_->setBounds (getLocalBounds());
     if (vocalEditor_) vocalEditor_->setBounds (getLocalBounds());
     auto area = getLocalBounds();
     sidebar_ = area.removeFromLeft (std::clamp (getWidth() * 22 / 100, 218, 286));
     auto side = sidebar_.reduced (9);
-    refresh_.setBounds (side.removeFromTop (32).removeFromRight (54));
+    auto header = side.removeFromTop (32);
+    refresh_.setBounds (header.removeFromRight (48));
+    recordLayers_.setBounds (header.removeFromRight (88).reduced (3, 0));
     side.removeFromTop (8);
     auto search = side.removeFromTop (30);
     starred_.setBounds (search.removeFromRight (69));
@@ -1066,7 +1104,7 @@ void StudioComponent::paint (juce::Graphics& g)
 {
     g.fillAll (kBackground);
     panel (g, sidebar_);
-    text (g, { 12, 9, sidebar_.getWidth()-80, 32 }, u8 ("录音库  ·  ") + Str (getNumRows()), kTextPrimary, 18, true);
+    text (g, { 12, 9, recordLayers_.getX()-16, 32 }, u8 ("录音库"), kTextPrimary, 17, true);
     if (shown_.empty()) text (g, list_.getBounds(), takes_.empty() ? u8 ("尚无录音") : u8 ("没有匹配的录音"), kTextSecondary, 14, false, mid);
     panel (g, title_);
     text (g, a_.getBounds().translated (-48, 0).withWidth (44), u8 ("对比"), kTextSecondary, 14, false, mid);
@@ -1194,7 +1232,7 @@ void StudioComponent::mouseWheelMove (const juce::MouseEvent& e, const juce::Mou
 
 bool StudioComponent::keyPressed (const juce::KeyPress& key)
 {
-    if (vocalEditor_ || production_) return false;
+    if (vocalEditor_ || production_ || layers_) return false;
     if (search_.hasKeyboardFocus (true) || ! take()) return false;
     const auto code = key.getKeyCode();
     if (key.getModifiers().isCommandDown())

@@ -1,0 +1,582 @@
+#include "ui/LayerPanel.h"
+
+namespace voxrack {
+namespace {
+using namespace theme;
+constexpr auto quiet = juce::dontSendNotification;
+double seconds (Frame pos, double rate) { return static_cast<double> (pos) / rate; }
+juce::Colour colour (int index)
+{
+    const juce::Colour colours[] { kAccentCyan, kAccentViolet, kAccentEmerald, kWarningAmber };
+    return colours[index % 4];
+}
+}
+
+LayerPanel::LayerPanel (VoxRackEngine& engine, juce::File root, StudioTake take, Frame a, Frame b)
+    : engine_ (engine), root_ (root), draft_ (std::move (take))
+{
+    setComponentID ("layerPanel");
+    setOpaque (true);
+    formats_.registerBasicFormats();
+    for (auto* button : { &fresh_, &back_, &apply_, &punch_, &loop_, &stop_, &test_, &click_, &undoButton_, &preview_, &seam_, &prev_, &next_ })
+        addAndMakeVisible (button);
+    for (auto* field : { &a_, &b_, &tempo_ })
+    {
+        addAndMakeVisible (field);
+        field->setJustification (juce::Justification::centred);
+        field->setInputRestrictions (12, "0123456789.");
+        field->onReturnKey = field->onFocusLost = [this] { readRange(); };
+    }
+    tempo_.setInputRestrictions (3, "0123456789");
+    tempo_.setText ("120", false);
+    a_.setComponentID ("punchIn");
+    b_.setComponentID ("punchOut");
+    tempo_.setComponentID ("tempo");
+    for (auto* box : { &meter_, &count_, &loops_ }) addAndMakeVisible (box);
+    for (int n : { 3, 4, 5, 6, 7 }) meter_.addItem (Str (n) + "/4", n);
+    meter_.setSelectedId (4, quiet);
+    count_.addItem (u8 ("无预备拍"), 1);
+    count_.addItem (u8 ("预备 1 小节"), 2);
+    count_.addItem (u8 ("预备 2 小节"), 3);
+    count_.setSelectedId (2, quiet);
+    count_.setComponentID ("countIn");
+    for (int n = 2; n <= 32; ++n) loops_.addItem (Str (n) + u8 (" 轮"), n);
+    loops_.setSelectedId (3, quiet);
+    loops_.setComponentID ("passes");
+    addAndMakeVisible (level_);
+    level_.setSliderStyle (juce::Slider::LinearHorizontal);
+    level_.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    level_.setRange (-36, -6, 1);
+    level_.setValue (-16, quiet);
+    level_.setTooltip (u8 ("耳机节拍音量 · 不进入录音或直播"));
+    test_.setComponentID ("previewClick");
+    test_.onClick = [this]
+    {
+        if (engine_.clickPlaying()) return stop();
+        const auto bpm = tempo_.getText().getIntValue();
+        if (bpm < 40 || bpm > 240) return status (u8 ("速度范围为 40 至 240 BPM"), true);
+        engine_.studio().stop();
+        engine_.previewClick (bpm, meter_.getSelectedId(), juce::Decibels::decibelsToGain (static_cast<float> (level_.getValue())));
+        sync();
+    };
+    level_.onValueChange = meter_.onChange = [this]
+    {
+        if (engine_.clickPlaying())
+            engine_.previewClick (tempo_.getText().getIntValue(), meter_.getSelectedId(), juce::Decibels::decibelsToGain (static_cast<float> (level_.getValue())));
+    };
+    tempo_.onReturnKey = tempo_.onFocusLost = level_.onValueChange;
+    click_.setClickingTogglesState (true);
+    click_.setToggleState (true, quiet);
+    click_.setComponentID ("metronome");
+    click_.setColour (juce::TextButton::buttonOnColourId, kAccentCyan);
+    click_.setTooltip (u8 ("控制录音中的节拍。预备拍可单独关闭。"));
+    loop_.setColour (juce::TextButton::buttonColourId, kRecordCrimson.darker (.55f));
+    apply_.setColour (juce::TextButton::buttonColourId, kAccentCyanDim);
+    fresh_.setComponentID ("newLayers");
+    loop_.setComponentID ("loopRecord");
+    punch_.setComponentID ("punchRecord");
+    stop_.setComponentID ("stopLayers");
+    apply_.setComponentID ("applyLayers");
+    back_.setComponentID ("leaveLayers");
+    undoButton_.setComponentID ("undoLayer");
+    preview_.setComponentID ("previewLayers");
+    seam_.setComponentID ("previewSeams");
+    loop_.onClick = [this] { start (loops_.getSelectedId()); };
+    punch_.onClick = [this] { start (1); };
+    stop_.onClick = [this] { stop(); };
+    apply_.onClick = [this] { close (true); };
+    back_.onClick = [this] { close (false); };
+    back_.setTooltip (u8 ("放弃未应用的拼接，保留录音层"));
+    prev_.onClick = [this] { page_ -= visibleRows(); sync(); };
+    next_.onClick = [this] { page_ += visibleRows(); sync(); };
+    preview_.onClick = [this] { listen (-1); };
+    seam_.onClick = [this] { listen (-2); };
+    undoButton_.onClick = [this]
+    {
+        stop();
+        draft_.apply (undo_.back());
+        undo_.pop_back();
+        seamB_ = 0;
+        status (u8 ("已撤销上一次拼接"));
+        sync();
+    };
+    fresh_.onClick = [this]
+    {
+        stop();
+        draft_ = {};
+        draft_.rate = engine_.getCurrentSampleRate();
+        resetRange (0, std::llround (draft_.rate * 8));
+        reload();
+        status (u8 ("设定结束秒数后开始录音，第一轮会成为原始录音。"));
+    };
+    if (! draft_.frames) fresh_.onClick();
+    else
+    {
+        resetRange (a, b);
+        reload();
+        status (u8 ("选好 A / B 后开始录音。按左侧试听每轮，横向划选波形拼接，双击选整层。"));
+    }
+}
+
+LayerPanel::~LayerPanel()
+{
+    engine_.stopClick();
+    engine_.studio().stop();
+    if (recording_) finish();
+    if (job_) job_->cancel = true;
+    if (worker_.joinable()) worker_.join();
+    // Only remove scratch clips created in this session. Raw captures and
+    // files referenced by an older studio undo state are never candidates.
+    for (const auto& file : rendered_)
+    {
+        bool used = false;
+        if (accepted_ && file.getParentDirectory() == draft_.folder)
+            for (const auto& lane : draft_.edit.timeline.lanes)
+                for (const auto& clip : lane.second)
+                    if (clip.file == file.getFileName()) used = true;
+        if (! used) file.deleteFile();
+    }
+}
+
+void LayerPanel::status (const Str& text, bool error)
+{
+    message_ = text;
+    error_ = error;
+    repaint();
+}
+
+void LayerPanel::resetRange (Frame first, Frame last)
+{
+    first_ = first;
+    last_ = last;
+    a_.setText (Str (seconds (first_, draft_.rate), 6), false);
+    b_.setText (Str (seconds (last_, draft_.rate), 6), false);
+}
+
+void LayerPanel::readRange()
+{
+    if (recording_ || job_) return;
+    auto frame = [this] (const juce::TextEditor& field)
+    {
+        const auto s = field.getText();
+        if (s.isEmpty() || s.indexOfChar ('.') != s.lastIndexOfChar ('.')) return Frame (-1);
+        return static_cast<Frame> (std::llround (s.getDoubleValue() * draft_.rate));
+    };
+    first_ = frame (a_);
+    last_ = frame (b_);
+    repaint();
+}
+
+void LayerPanel::sync()
+{
+    const bool ready = ! recording_ && ! job_;
+    for (auto* b : { &back_, &punch_, &loop_, &test_, &click_ }) b->setEnabled (ready);
+    for (auto* field : { &a_, &b_, &tempo_ }) field->setEnabled (ready);
+    for (auto* box : { &meter_, &count_, &loops_ }) box->setEnabled (ready);
+    level_.setEnabled (ready);
+    a_.setEnabled (ready && draft_.frames > 0);
+    stop_.setEnabled (recording_ || engine_.studio().playing() || engine_.clickPlaying());
+    test_.setButtonText (engine_.clickPlaying() ? u8 ("停拍") : u8 ("试拍"));
+    fresh_.setEnabled (ready && undo_.empty() && draft_.frames > 0);
+    apply_.setEnabled (ready && ! undo_.empty());
+    undoButton_.setEnabled (apply_.isEnabled());
+    preview_.setEnabled (ready && draft_.frames > 0);
+    seam_.setEnabled (ready && seamB_ > 0);
+    const auto total = static_cast<int> (rows_.size());
+    page_ = std::clamp (page_, 0, std::max (0, total - visibleRows()));
+    prev_.setEnabled (ready && page_ > 0);
+    next_.setEnabled (ready && page_ + visibleRows() < total);
+    repaint();
+}
+
+void LayerPanel::reload()
+{
+    rows_ = TakeLayer::load (draft_);
+    page_ = static_cast<int> (rows_.size());
+    thumbs_.clear();
+    for (const auto& layer : rows_)
+    {
+        const auto& file = layer.raw.files[(layer.raw.mask & 1) ? 0 : 1];
+        auto& thumb = thumbs_[file.getFileName()];
+        if (thumb) continue;
+        thumb = std::make_unique<juce::AudioThumbnail> (128, formats_, cache_);
+        thumb->addChangeListener (this);
+        thumb->setSource (new juce::FileInputSource (file));
+    }
+    sync();
+}
+
+void LayerPanel::start (int passes)
+{
+    if (recording_ || job_) return;
+    stop();
+    const bool fresh = draft_.frames == 0;
+    if (fresh) draft_.rate = engine_.getCurrentSampleRate();
+    readRange();
+    if ((deviceReady && ! deviceReady()) || engine_.calibrating() || engine_.showLocked() || engine_.silenced()
+        || engine_.getRecorder().isRecording() || engine_.getBackingTrackPlayer().isPlaying())
+        return status (u8 ("请检查音频设备、演出锁和静音状态，并先停止伴奏、校准或其他录音。"), true);
+    if (! fresh && (draft_.invalidTimeline || ! (draft_.mask & 3) || draft_.folder.isSymbolicLink()))
+        return status (u8 ("请选择含干声或湿声的有效录音，也可新建录音。"), true);
+    if (first_ < 0 || last_ <= first_ || (! fresh && (first_ < draft_.edit.start || last_ > draft_.edit.end))
+        || seconds (last_ - first_, draft_.rate) > 120 || seconds (last_ - first_, draft_.rate) < .02)
+        return status (u8 ("请将 A / B 设在可播放区间内，单轮长度为 0.02 至 120 秒。"), true);
+    plan_ = {};
+    plan_.bpm = tempo_.getText().getIntValue();
+    if (plan_.bpm < 40 || plan_.bpm > 240) return status (u8 ("速度范围为 40 至 240 BPM"), true);
+    plan_.rate = engine_.getCurrentSampleRate();
+    plan_.length = juce::roundToInt (seconds (last_ - first_, draft_.rate) * plan_.rate);
+    plan_.beats = meter_.getSelectedId();
+    plan_.bars = count_.getSelectedId() - 1;
+    plan_.metronome = click_.getToggleState();
+    plan_.click = juce::Decibels::decibelsToGain (static_cast<float> (level_.getValue()));
+    plan_.passes = passes;
+    auto prepared = std::make_unique<PunchPlan> (plan_);
+    if (! TakeLayer::prepareGuide (*prepared, draft_, first_, last_))
+        return status (u8 ("无法预读伴奏，请检查工程文件。"), true);
+    folder_ = fresh ? root_.getNonexistentChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d_%H-%M-%S") + "_Layers", "", false)
+                    : draft_.folder;
+    const auto selection = RecordStemSelection::fromMask (fresh ? 3 : draft_.mask & 3);
+    if (root_ == juce::File() || ! engine_.getRecorder().startRecording (folder_, selection, engine_.programLatency(), {}, std::move (prepared)))
+        return status (u8 ("无法启动录音，请检查目录写入权限或减少轮数。"), true);
+    recording_ = true;
+    status (u8 ("节拍与伴奏只送耳机。提前停止会保留已录部分。"));
+    sync();
+}
+
+void LayerPanel::stop()
+{
+    engine_.stopClick();
+    engine_.studio().stop();
+    if (recording_) finish();
+    sync();
+}
+
+void LayerPanel::finish()
+{
+    auto& rec = engine_.getRecorder();
+    const bool interrupted = ! rec.isRecording() || engine_.silenced();
+    rec.stopRecording();
+    recording_ = false;
+    const auto frames = rec.capturedFrames();
+    const bool fresh = ! draft_.frames;
+    const int mask = fresh ? 3 : draft_.mask & 3;
+    if (rec.hasWriteError() || rec.getDroppedSamples() > 0)
+        return status (u8 ("写入失败或丢帧，未拼接。请检查录音目录中的原始文件。"), true);
+    if (! frames)
+    {
+        for (int i = 0; i < 2; ++i) if (mask & (1 << i)) folder_.getChildFile (plan_.file (i)).deleteFile();
+        if (fresh) folder_.deleteFile();
+        return status (u8 ("尚未进入补录区间，原录音保持不变。"));
+    }
+    if (! TakeLayer::store (plan_, folder_, mask, first_, last_ - first_, frames, fresh))
+        return status (u8 ("录音层保存失败，原始音频保留在录音目录中。"), true);
+    if (fresh)
+    {
+        for (auto& take : StudioTake::scan (root_))
+            if (take.folder == folder_) { draft_ = std::move (take); break; }
+        if (! draft_.frames) return status (u8 ("新录音无法读取"), true);
+        resetRange (0, draft_.frames);
+    }
+    reload();
+    if (rows_.empty()) return status (u8 ("找不到已保存的录音层"), true);
+    if (interrupted) return status (u8 ("录音中断，已保留可用录音层。"), true);
+    if (frames >= plan_.length && (! fresh || frames >= 2 * plan_.length))
+    {
+        const int index = static_cast<int> (rows_.size()) - 1 - (frames % plan_.length ? 1 : 0);
+        if (index >= 0 && rows_[static_cast<size_t> (index)].raw.files[mask & 1 ? 0 : 1].getFileName() == plan_.file (mask & 1 ? 0 : 1))
+            return promote (index, first_, last_);
+    }
+    status (fresh ? u8 ("第一轮已保存为原始录音。可返回工作室或继续录制。")
+                  : u8 ("已保留录音层。横向划选波形即可拼接。"));
+}
+
+void LayerPanel::promote (int index, Frame first, Frame last)
+{
+    if (recording_ || job_ || first >= last) return;
+    engine_.studio().stop();
+    engine_.stopClick();
+    pending_ = draft_;
+    seamA_ = first;
+    seamB_ = last;
+    job_ = std::make_unique<StudioJob>();
+    done_ = false;
+    worker_ = std::thread ([this, index, first, last]
+    {
+        outcome_ = rows_[static_cast<size_t> (index)].splice (*job_, pending_, first, last, &rendered_);
+        done_ = true;
+    });
+    status (u8 ("正在拼接人声…"));
+    sync();
+}
+
+void LayerPanel::tick()
+{
+    auto& rec = engine_.getRecorder();
+    if (recording_)
+    {
+        if (rec.punchDone() || ! rec.isRecording() || rec.hasWriteError() || rec.getDroppedSamples() || engine_.silenced())
+            stop();
+        else repaint();
+    }
+    else if (job_ && done_)
+    {
+        worker_.join();
+        job_.reset();
+        if (outcome_.wasOk())
+        {
+            if (undo_.size() >= 40) undo_.erase (undo_.begin());
+            undo_.push_back (draft_.edit);
+            draft_ = std::move (pending_);
+            status (u8 ("已拼入草稿 · 横向划选替换片段，双击选整层。试听后点击「应用拼接」保存。"));
+        }
+        else { seamB_ = 0; status (outcome_.getErrorMessage(), true); }
+        sync();
+    }
+    else if (engine_.clickPlaying())
+    {
+        if (engine_.silenced() || engine_.showLocked()) stop();
+    }
+    else if (engine_.studio().playing()) repaint();
+    else if (stop_.isEnabled() && ! job_) sync();
+}
+
+void LayerPanel::listen (int index)
+{
+    if (recording_ || job_) return;
+    readRange();
+    if (last_ <= first_ || first_ < 0 || last_ > draft_.frames)
+        return status (u8 ("请检查 A / B 范围"), true);
+    engine_.stopClick();
+    auto& transport = engine_.studio();
+    transport.stop();
+    playing_ = index;
+    bool ok = false;
+    if (index >= 0)
+    {
+        const auto& layer = rows_[static_cast<size_t> (index)];
+        const auto begin = std::max (first_, layer.at), end = std::min (last_, layer.end());
+        if (end > begin) ok = transport.play (layer.raw, layer.sourceAt (begin), layer.sourceAt (end), layer.sourceAt (begin), false);
+    }
+    else
+    {
+        const auto margin = std::llround (draft_.rate * .5);
+        const auto begin = index == -2 ? std::max<Frame> (draft_.edit.start, seamA_ - margin) : first_;
+        const auto end = index == -2 ? std::min<Frame> (draft_.edit.end, seamB_ + margin) : last_;
+        ok = transport.play (draft_, begin, end, begin, index == -2);
+    }
+    if (! ok) status (u8 ("此层在所选范围内没有可试听的音频。"), true);
+    sync();
+}
+
+void LayerPanel::close (bool accept)
+{
+    if (recording_ || job_) return;
+    stop();
+    accepted_ = accept;
+    closed_ = true;
+}
+
+int LayerPanel::visibleRows() const
+{
+    return std::clamp (std::min (static_cast<int> (rows_.size()), lanes_.getHeight() / 56), 1, 10);
+}
+
+LayerPanel::Rect LayerPanel::row (int index) const
+{
+    const auto h = lanes_.getHeight() / visibleRows();
+    return { lanes_.getX(), lanes_.getY() + (index - page_) * h, lanes_.getWidth(), h };
+}
+
+LayerPanel::Rect LayerPanel::wave (int index) const { return row (index).withTrimmedLeft (116).withTrimmedRight (10).reduced (0, 6); }
+
+int LayerPanel::xFor (Frame f) const
+{
+    const auto area = wave (page_);
+    return area.getX() + juce::roundToInt (area.getWidth() * static_cast<double> (std::clamp (f, first_, std::max (first_, last_)) - first_)
+                                          / static_cast<double> (std::max<Frame> (1, last_ - first_)));
+}
+
+Frame LayerPanel::frameAt (int x) const
+{
+    const auto area = wave (page_);
+    return first_ + std::llround (static_cast<double> (last_ - first_) * (x - area.getX()) / std::max (1, area.getWidth()));
+}
+
+void LayerPanel::mouseDown (const juce::MouseEvent& e)
+{
+    if (recording_ || job_ || ! lanes_.contains (e.getPosition()) || last_ <= first_ || first_ < 0 || last_ > draft_.frames) return;
+    for (int i = page_; i < std::min (page_ + visibleRows(), static_cast<int> (rows_.size())); ++i)
+    {
+        if (! row (i).contains (e.getPosition())) continue;
+        if (e.x < wave (i).getX()) return listen (i);
+        const auto& layer = rows_[static_cast<size_t> (i)];
+        const auto begin = std::max (layer.at, first_), end = std::min (layer.end(), last_);
+        if (e.x < xFor (begin) || e.x > xFor (end) || begin >= end) return;
+        if (e.getNumberOfClicks() > 1) return promote (i, begin, end);
+        drag_ = i;
+        anchor_ = cursor_ = std::clamp (frameAt (e.x), begin, end);
+        repaint();
+        return;
+    }
+}
+
+void LayerPanel::mouseDrag (const juce::MouseEvent& e)
+{
+    if (drag_ < 0) return;
+    const auto& layer = rows_[static_cast<size_t> (drag_)];
+    cursor_ = std::clamp (frameAt (e.x), std::max (first_, layer.at), std::min (last_, layer.end()));
+    repaint();
+}
+
+void LayerPanel::mouseUp (const juce::MouseEvent& e)
+{
+    if (drag_ < 0) return;
+    mouseDrag (e);
+    int index = std::exchange (drag_, -1);
+    if (std::abs (xFor (anchor_) - xFor (cursor_)) >= 2)
+        promote (index, std::min (anchor_, cursor_), std::max (anchor_, cursor_));
+    repaint();
+}
+
+void LayerPanel::resized()
+{
+    auto area = getLocalBounds().reduced (14, 10);
+    auto top = area.removeFromTop (34);
+    apply_.setBounds (top.removeFromRight (102).reduced (3, 0));
+    back_.setBounds (top.removeFromRight (72).reduced (3, 0));
+    fresh_.setBounds (top.removeFromRight (96).reduced (3, 0));
+    title_ = top;
+    area.removeFromTop (10);
+    auto line = area.removeFromTop (34);
+    line.removeFromLeft (38);
+    a_.setBounds (line.removeFromLeft (100));
+    line.removeFromLeft (42);
+    b_.setBounds (line.removeFromLeft (100));
+    line.removeFromLeft (52);
+    tempo_.setBounds (line.removeFromLeft (58));
+    meter_.setBounds (line.removeFromLeft (82).reduced (4, 0));
+    count_.setBounds (line.removeFromLeft (128).reduced (3, 0));
+    click_.setBounds (line.removeFromLeft (82).reduced (3, 0));
+    level_.setBounds (line.removeFromLeft (105));
+    test_.setBounds (line.removeFromLeft (64).reduced (3, 0));
+    position_ = line.withTrimmedLeft (6);
+    area.removeFromTop (9);
+    auto actions = area.removeFromTop (34);
+    for (auto* b : { &punch_, &loop_ }) b->setBounds (actions.removeFromLeft (104).reduced (3, 0));
+    loops_.setBounds (actions.removeFromLeft (90).reduced (3, 0));
+    stop_.setBounds (actions.removeFromLeft (78).reduced (3, 0));
+    undoButton_.setBounds (actions.removeFromRight (76).reduced (3, 0));
+    for (auto* b : { &seam_, &preview_ }) b->setBounds (actions.removeFromRight (100).reduced (3, 0));
+    info_ = area.removeFromBottom (36);
+    next_.setBounds (info_.removeFromRight (36).reduced (2, 2));
+    pages_ = info_.removeFromRight (88);
+    prev_.setBounds (info_.removeFromRight (36).reduced (2, 2));
+    ruler_ = area.removeFromTop (34);
+    summary_ = area.removeFromTop (32);
+    area.removeFromTop (4);
+    lanes_ = area;
+    sync();
+}
+
+void LayerPanel::paint (juce::Graphics& g)
+{
+    g.fillAll (kBackground);
+    auto label = [&] (Rect area, Str value, juce::Colour color = kTextSecondary, float size = 14.f, bool bold = false)
+    {
+        g.setColour (color);
+        g.setFont (VoxRackLookAndFeel::makeFont (size, bold));
+        g.drawFittedText (value, area, juce::Justification::centredLeft, 1, .85f);
+    };
+    label (title_.withWidth (114), u8 ("分层录音"), kTextPrimary, 22, true);
+    label (title_.withTrimmedLeft (114), draft_.frames ? draft_.name : u8 ("新录音  /  干声 + 湿声"));
+    for (auto* field : { &a_, &b_, &tempo_ })
+        label (field->getBounds().translated (field == &tempo_ ? -44 : -35, 0).withWidth (42),
+               field == &tempo_ ? "BPM" : field == &a_ ? u8 ("A 秒") : u8 ("B 秒"));
+    label (info_, message_, error_ ? kRecordCrimson : kTextSecondary);
+    const auto total = static_cast<int> (rows_.size());
+    label (pages_.reduced (6, 0), total ? Str (page_ + 1) + "–" + Str (std::min (total, page_ + visibleRows())) + " / " + Str (total) : u8 ("暂无分层"));
+    drawPanel (g, summary_, kPanelElevated);
+    label (summary_.reduced (12, 0), u8 ("拼接草稿"), kTextPrimary, 14, true);
+    if (first_ < 0 || last_ <= first_) return;
+    const int x = xFor (first_), right = xFor (last_);
+    label (ruler_.withWidth (110), u8 ("时间  /  秒"), kTextMuted, 13);
+    for (int i = 0; i <= 4; ++i)
+    {
+        auto f = first_ + (last_ - first_) * i / 4;
+        label (ruler_.withX (xFor (f) - (i == 4 ? 72 : 0)).withWidth (80), Str (seconds (f, draft_.rate), 3), kTextMuted, 13);
+    }
+    if (draft_.frames)
+        for (auto& c : draft_.edit.timeline.clips (draft_.mask & 1 ? 0 : 1, draft_.original()))
+        {
+            const auto area = summary_.withX (xFor (c.at)).withWidth (xFor (c.end()) - xFor (c.at)).reduced (1, 2);
+            if (area.isEmpty()) continue;
+            const auto color = c.label.startsWith ("Take ") ? colour (std::max (0, c.label.getTrailingIntValue() - 1)) : kTextMuted;
+            drawPanel (g, area, color.withAlpha (.2f));
+            label (area.reduced (5, 0), c.label.isEmpty() ? u8 ("原始录音") : c.label, color, 13, true);
+        }
+    if (! total)
+    {
+        drawPanel (g, lanes_);
+        label (lanes_.reduced (26, 0).translated (0, -18), u8 ("每轮录音会在这里显示为独立的波形"), kTextPrimary, 19, true);
+        label (lanes_.reduced (26, 0).translated (0, 16), u8 ("单次补录会在 B 点结束。循环录音会回到 A 点继续下一轮，最后一轮完整录音自动进入草稿。"));
+    }
+    for (int i = page_; i < std::min (page_ + visibleRows(), total); ++i)
+    {
+        const auto& layer = rows_[static_cast<size_t> (i)];
+        auto area = wave (i);
+        const auto tint = colour (i);
+        drawPanel (g, row (i).reduced (0, 2), i == drag_ ? kSelected : kPanelSurface);
+        label (row (i).reduced (12, 0).withWidth (105), u8 ("▶  ") + layer.raw.name, tint, 15, true);
+        const Frame a = std::max (first_, layer.at), b = std::min (last_, layer.end());
+        if (a >= b)
+        {
+            label (area, u8 ("此层位于选区外  ·  ") + Str (seconds (layer.at, draft_.rate), 3) + " – " + Str (seconds (layer.end(), draft_.rate), 3));
+            continue;
+        }
+        area = area.withX (xFor (a)).withWidth (xFor (b) - xFor (a));
+        g.setColour (tint.withAlpha (.06f));
+        g.fillRect (area);
+        g.setColour (tint.withAlpha (.45f));
+        g.drawHorizontalLine (area.getCentreY(), static_cast<float> (area.getX()), static_cast<float> (area.getRight()));
+        const auto& thumb = thumbs_.at (layer.raw.files[layer.raw.mask & 1 ? 0 : 1].getFileName());
+        g.setColour (tint);
+        thumb->drawChannel (g, area, seconds (layer.sourceAt (a), layer.raw.rate), seconds (layer.sourceAt (b), layer.raw.rate), 0, 1.f);
+        if (drag_ == i)
+        {
+            g.setColour (tint.withAlpha (.35f));
+            g.fillRect (area.withX (xFor (std::min (anchor_, cursor_))).withWidth (std::abs (xFor (anchor_) - xFor (cursor_))));
+        }
+    }
+
+    Str state = (draft_.mask & 8) ? u8 ("伴奏跟录") : u8 ("人声录制");
+    int playhead = -1;
+    if (recording_)
+    {
+        const auto pos = engine_.getRecorder().punchPosition();
+        if (pos < 0) state = u8 ("预备  ") + Str (static_cast<int> (std::ceil (seconds (-pos, plan_.rate) * plan_.bpm / 60)));
+        else
+        {
+            state = u8 ("录音  ") + Str (std::min (plan_.passes, static_cast<int> (pos / plan_.length) + 1)) + " / " + Str (plan_.passes);
+            playhead = x + static_cast<int> ((right - x) * (pos % plan_.length) / plan_.length);
+        }
+    }
+    else if (engine_.studio().playing())
+    {
+        auto f = engine_.studio().position();
+        if (playing_ >= 0)
+        {
+            const auto& layer = rows_[static_cast<size_t> (playing_)];
+            f = layer.at + std::llround (seconds (f - layer.offset, layer.raw.rate) * draft_.rate);
+        }
+        playhead = xFor (f);
+        state = u8 ("试听  ") + Str (seconds (f, draft_.rate), 2);
+    }
+    label (position_, state, recording_ ? kRecordCrimson : kAccentCyan, 16, true);
+    if (playhead >= 0)
+    {
+        g.setColour (recording_ ? kRecordCrimson : kTextPrimary);
+        g.fillRect (playhead, summary_.getY(), 2, lanes_.getBottom() - summary_.getY());
+    }
+}
+}

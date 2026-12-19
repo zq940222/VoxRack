@@ -14,7 +14,7 @@ bool reserved (const File& f)
     const auto name = f.getFileName().toLowerCase();
     for (int i = 0; i < Stem::count; ++i)
         if (name == Stem::fileName (i)) return true;
-    return name == "studio.json" || (name.startsWith ("clip_") && name.endsWith (".wav")) || (name.startsWith ("studio_") && name.endsWith (".wav"));
+    return name == "studio.json" || name.startsWith ("layer_") || (name.startsWith ("clip_") && name.endsWith (".wav")) || (name.startsWith ("studio_") && name.endsWith (".wav"));
 }
 
 std::unique_ptr<juce::AudioFormatWriter> writerFor (const File& file, double rate, bool flac, bool floating)
@@ -176,7 +176,7 @@ Result StudioJob::printVoices (StudioTake& t, const VocalScore& score, std::vect
 // Capture just the selected material in the receiving folder. This avoids
 // dependencies on another take's edit history, absolute paths and sample rate.
 Result StudioJob::splice (StudioTake source, int sourceTrack, Frame first, Frame last,
-                          StudioTake& destination, int track, Frame at, Frame blend)
+                          StudioTake& destination, int track, Frame at, Frame blend, Frame exactLength)
 {
     if (sourceTrack < 0 || sourceTrack >= StudioLane::count || track < 0 || track >= StudioLane::count
         || !(source.mask & (1 << sourceTrack)) || !(destination.mask & (1 << track))
@@ -215,7 +215,7 @@ Result StudioJob::splice (StudioTake source, int sourceTrack, Frame first, Frame
     input.end = last;
     if (! input.reader.open (source)) return fail ("拼接源文件无法读取");
     const auto ratio = source.rate / destination.rate;
-    const Frame length = std::llround (static_cast<double> (last - first) / ratio);
+    const Frame length = exactLength ? exactLength : std::llround (static_cast<double> (last - first) / ratio);
     if (length < 1 || length > 536870000) return fail ("请调整拼接长度");
     juce::ResamplingAudioSource converter (&input, false, 2);
     converter.setResamplingRatio (ratio);

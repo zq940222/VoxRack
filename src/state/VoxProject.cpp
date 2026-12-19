@@ -251,7 +251,8 @@ juce::Result VoxProject::copyTake (const File& take, const File& destination)
     for (const auto& file : take.findChildFiles (File::findFiles, false))
     {
         if (file.isSymbolicLink() || (! file.hasFileExtension ("wav") &&
-            file.getFileName() != "tracks.json" && file.getFileName() != "studio.json")) continue;
+            !(file.getFileName().startsWith ("layer_") && file.hasFileExtension ("json"))
+            && file.getFileName() != "tracks.json" && file.getFileName() != "studio.json")) continue;
         if (! file.copyFileTo (folder.getChildFile (file.getFileName())))
         {
             folder.deleteRecursively();

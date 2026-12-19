@@ -80,6 +80,11 @@ MainComponent::MainComponent()
         resized();
     };
     lesson_.navigate = [this] (auto panel) { locateLesson (panel); };
+    studio_.deviceReady = [this]
+    {
+        auto* device = engine_.getPrimaryDeviceManager().getCurrentAudioDevice();
+        return device && device->isPlaying() && ! device->getActiveInputChannels().isZero();
+    };
     studio_.onNotesApplied = [this] { if (lesson_.active()) appliedNotes_ = true; };
     guide_.start = [this] (auto goal) { return startLesson (goal); };
     guide_.modeChanged = [this] (bool enabled) { setBeginner (enabled); };
@@ -534,7 +539,7 @@ void MainComponent::monitorSession()
         topBar_.setStatusMessage (msg,true);
     }
     audioOnline_ = online;
-    wasRecording_ = recording;
+    wasRecording_ = recording && ! studio_.layering();
     if (const auto result = checkpointResult_.exchange (0))
     {
         guide_.checkpoint = result > 0 ? juce::Time::getCurrentTime().formatted ("%H:%M:%S") : u8 ("保存失败");
@@ -785,6 +790,8 @@ void MainComponent::showPanel (TopBarComponent::Panel panel)
         channelWindow_->toFront (true);
         return;
     }
+    if (panel_ == TopBarComponent::studio && panel != panel_ && studio_.layering() && engine_.getRecorder().isRecording())
+        return topBar_.setStatusMessage (u8 ("请先停止分层录音"), true);
     if (panel_ == TopBarComponent::studio && panel != panel_) studio_.leave();
     if (panel == TopBarComponent::studio && panel != panel_) studio_.refresh (lessonTake_);
     guide_.setVisible (panel == TopBarComponent::guide);
@@ -1098,6 +1105,11 @@ void MainComponent::handleDeleteUserScene (const juce::String& presetId)
 
 void MainComponent::handleToggleRecord()
 {
+    if (studio_.layering())
+    {
+        if (engine_.getRecorder().isRecording()) return studio_.stopLayers();
+        return topBar_.setStatusMessage (u8 ("请在分层录音中选择单次补录或循环录音，返回后可常规录音"));
+    }
     auto& recorder = engine_.getRecorder();
     if (recorder.isRecording())
     {

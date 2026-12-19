@@ -41,6 +41,20 @@ struct RecordStemSelection
     }
 };
 
+// Device-frame positions. The message thread prepares audio before publication.
+struct PunchPlan
+{
+    juce::String id = juce::Uuid().toString();
+    double rate = 48000;
+    int length = 0, passes = 1, bpm = 120, beats = 4, bars = 1;
+    float click = .18f;
+    bool metronome = true;
+    static float pulse (int phase, double rate, int bpm, int beats, float gain) noexcept;
+    juce::AudioBuffer<float> guide;
+    int lead() const { return juce::roundToInt (bars * beats * 60.0 * rate / bpm); }
+    juce::String file (int lane) const { return "layer_" + id + "_" + juce::String (lane) + ".wav"; }
+};
+
 class MultiStemRecorder : private juce::TimeSliceClient
 {
 public:
@@ -53,7 +67,11 @@ public:
 
     bool startRecording (const juce::File& baseDir,
                          RecordStemSelection selection,
-                         int vocalChainLatencySamples, const Stem::Names& names = {});
+                         int vocalChainLatencySamples, const Stem::Names& names = {},
+                         std::unique_ptr<PunchPlan> punch = {});
+    bool punchDone() const noexcept { return done_.load(); }
+    int64_t punchPosition() const noexcept { return clock_.load(); }
+    int64_t capturedFrames() const noexcept { return recordedSamples_.load(); }
 
     void stopRecording();
 
@@ -69,13 +87,20 @@ public:
                          const juce::AudioBuffer<float>& wetVocal,
                          const juce::AudioBuffer<float>& fullMix,
                          int currentLatencySamples = -1,
-                         const Stem::Inputs& sources = {}, int backingOffset = 0) noexcept;
+                         const Stem::Inputs& sources = {}, int backingOffset = 0,
+                         juce::AudioBuffer<float>* cue = nullptr, const float* trim = nullptr,
+                         float ceiling = 1.f) noexcept;
 
 private:
     static constexpr size_t kDelayRingSize = 32768; // Power of 2 >= kMaxLatencySamples + 1
     static constexpr size_t kDelayRingMask = kDelayRingSize - 1;
     static constexpr int kWriterFifoSamples = 131072;
 
+    void renderGuide (juce::AudioBuffer<float>&, const float*, float, int64_t) const noexcept;
+    std::unique_ptr<PunchPlan> punch_;
+    std::atomic<int64_t> clock_ {};
+    std::atomic<bool> done_ {};
+    int captureLag_ = 0;
     void stopRecordingLocked();
     void flushWriters();
     static std::unique_ptr<juce::AudioFormatWriter> createWriter (const juce::File& file, double sampleRate);

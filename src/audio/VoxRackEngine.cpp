@@ -241,6 +241,7 @@ void VoxRackEngine::prepareInternal (double sampleRate, int blockSize)
     vocalFxBus_.prepare (safeRate, preparedBlockSize_);
     cueFx_.prepare (safeRate, preparedBlockSize_);
     autoDucker_.prepare (safeRate, preparedBlockSize_);
+    stopClick();
     studio_.prepare (safeRate);
     singing_.prepare (safeRate);
     console_.prepare (safeRate, preparedBlockSize_);
@@ -541,6 +542,15 @@ int VoxRackEngine::deviceRoundTrip()
     return 0;
 }
 
+void VoxRackEngine::previewClick (int bpm, int beats, float gain) noexcept
+{
+    if (bpm < 40 || bpm > 240 || beats < 2 || beats > 7 || !(gain >= 0 && gain <= 1)
+        || calibrating() || showLocked() || silenced() || recorder_.isRecording()) return;
+    clickBeats_ = beats;
+    clickGain_ = gain;
+    clickBpm_ = bpm;
+}
+
 bool VoxRackEngine::startCalibration()
 {
     const juce::ScopedLock lock (primaryDeviceManager_.getAudioCallbackLock());
@@ -548,6 +558,7 @@ bool VoxRackEngine::startCalibration()
         || getMixerParams().softwareMonitorEnabled || studio_.playing() || backingTrackPlayer_.isPlaying()
         || isSecondaryStreamOutputEnabled()) return false;
     cancelHeadphones();
+    stopClick();
     probe_.arm (getCurrentSampleRate());
     monitorVocalGateSmoother_.setCurrentAndTargetValue (0.f);
     probing_ = true;
@@ -1028,12 +1039,19 @@ void VoxRackEngine::processChunk (const float* const* micInputChannelData,
 
     // Studio audition replaces only the headphone mix, downstream of all sends.
     studio_.monitor (monitorView, revSendGains_.data(), ceiling);
-    if (silenced())
+    if (const int bpm = clickBpm_.load(); bpm && ! stemMask && ! silenced())
     {
-        monitorView.clear();
-        streamView.clear();
-        console_.returnBus().clear (0, chunkSamples);
+        const auto rate = getCurrentSampleRate();
+        const int beats = clickBeats_.load(), bar = juce::roundToInt (rate * 60 * beats / bpm);
+        const auto gain = clickGain_.load();
+        for (int i = 0; i < chunkSamples; ++i)
+        {
+            const float beat = PunchPlan::pulse (clickFrame_, rate, bpm, beats, gain) * revSendGains_[static_cast<size_t> (i)];
+            for (auto* channel : monPtrs) channel[i] = std::clamp (channel[i] + beat, -ceiling, ceiling);
+            if (++clickFrame_ >= bar) clickFrame_ = 0;
+        }
     }
+    else clickFrame_ = 0;
 
     // All aligned stems share a single FIFO reservation.
     if (stemMask)
@@ -1046,7 +1064,14 @@ void VoxRackEngine::processChunk (const float* const* micInputChannelData,
             sources[static_cast<size_t> (i)] = &console_.stem (i);
         const int masterDelay = (stemMask & (1 << Stem::mix)) ? console_.busLatency (2) : 0;
         recorder_.pushAudioBlock (dryTapView, vocalWetView, recordView, pdcLatencySamples + masterDelay,
-                                  sources, backingCompensation() ? lag : 0);
+                                  sources, backingCompensation() ? lag : 0, &monitorView, revSendGains_.data(), ceiling);
+    }
+
+    if (silenced())
+    {
+        monitorView.clear();
+        streamView.clear();
+        console_.returnBus().clear (0, chunkSamples);
     }
 
     // 10. Lock-free metering updates

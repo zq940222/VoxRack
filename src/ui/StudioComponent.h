@@ -8,6 +8,7 @@
 namespace voxrack {
 class VocalEditor;
 class ProductionPanel;
+class LayerPanel;
 class StudioComponent final : public juce::Component, private juce::ListBoxModel, private juce::ChangeListener
 {
 public:
@@ -19,7 +20,10 @@ public:
     const ProductionPanel* productionPanel() const { return production_.get(); }
     bool editingNotes() const { return vocalEditor_ != nullptr; }
     bool producing() const { return production_ != nullptr; }
-    bool busy() const { return job_ || editingNotes() || producing(); }
+    bool layering() const { return layers_ != nullptr; }
+    void stopLayers();
+    std::function<bool()> deviceReady;
+    bool busy() const { return layering() || job_ || editingNotes() || producing(); }
     void setRoot (juce::File dir) { clipboard_.reset(); root_ = dir; search_.clear(); starred_.setToggleState (false, juce::dontSendNotification); refresh(); }
     void refresh (const juce::File& preferred = {});
     void setScenes (const std::vector<ScenePreset>& factories, const std::vector<ScenePreset>& users);
@@ -94,6 +98,8 @@ private:
     juce::TextButton editNotes_ { u8 ("音符编辑") };
     std::unique_ptr<VocalEditor> vocalEditor_;
     juce::TextButton produce_ { u8 ("AI 混音与母带") };
+    juce::TextButton recordLayers_ { u8 ("分层录音") };
+    std::unique_ptr<LayerPanel> layers_;
     std::unique_ptr<ProductionPanel> production_;
     int vocalLane() const;
     void editNotes();
