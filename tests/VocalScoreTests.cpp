@@ -425,6 +425,14 @@ public:
             expect (studio.keyPressed (juce::KeyPress ('Z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0)));
             expectEquals (StudioTake::scan (demo).at (0).mask, 9 | StudioLane::harmonies);
         }
+        beginTest ("Closing a take with imported harmony waveforms releases its audio files");
+        {
+            VoxRackEngine engine;
+            PluginManager plugins;
+            StudioComponent studio (engine, plugins, demo);
+            studio.refresh (rec.getLastRecordingDirectory());
+        }
+        expect (demo.deleteRecursively());
         root.deleteRecursively();
     }
 };

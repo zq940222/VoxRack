@@ -94,7 +94,14 @@ int main (int argc, char* argv[])
         return runIsolationStress (juce::String (argv[2]).getIntValue(), juce::String (argv[1]) == "--isolation-realtime");
     }
 
-    juce::UnitTestRunner runner;
+    // JUCE logs to the debugger on Windows. Flush each test name to CI before it runs.
+    struct ConsoleRunner final : juce::UnitTestRunner
+    {
+        void logMessage (const juce::String& message) override
+        {
+            std::cerr << message << std::endl;
+        }
+    } runner;
     runner.setAssertOnFailure (false);
     if (argc == 2 && juce::String (argv[1]) == "--isolation")
     {
@@ -127,7 +134,6 @@ int main (int argc, char* argv[])
             totalPasses += result->passes;
             totalFailures += result->failures;
 
-            // On Windows JUCE's default logger goes to the debugger, outside CI logs.
             for (const auto& message : result->messages)
                 std::cerr << result->unitTestName << " / " << result->subcategoryName
                           << " - " << message << '\n';

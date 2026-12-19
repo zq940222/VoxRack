@@ -84,7 +84,6 @@ private:
     StudioClip preview_;
     struct Selection { StudioTake take; int track; Frame first, last; };
     std::optional<Selection> clipboard_;
-    std::map<juce::String, std::unique_ptr<juce::AudioThumbnail>> imported_;
     bool splicing_ = false, blend_ = true;
     StudioTake pasted_;
     Frame pasteAt_ = 0, pasteEnd_ = 0;
@@ -115,7 +114,9 @@ private:
     bool wasPlaying_ = false, filtering_ = false, dragging_ = false;
     juce::AudioFormatManager formats_;
     juce::AudioThumbnailCache cache_ { 48 };
+    // Both thumbnail collections must unregister from the cache thread before cache_ is destroyed.
     std::unique_ptr<juce::AudioThumbnail> thumbs_[StudioLane::count];
+    std::map<juce::String, std::unique_ptr<juce::AudioThumbnail>> imported_;
     juce::ListBox list_ { "Recordings", this };
     juce::TextEditor search_;
     juce::TextButton refresh_ { u8 ("刷新") }, starred_ { u8 ("★ 收藏") }, rename_ { u8 ("改名") },
