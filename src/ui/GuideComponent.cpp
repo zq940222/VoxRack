@@ -291,7 +291,11 @@ Str GuideComponent::report() const
         +"\nOutputs: "+Str (dev ? dev->getActiveOutputChannels().countNumberOfSetBits() : 0)
         +"\nRate: "+Str (dev ? dev->getCurrentSampleRate() : 0.,0)
         +"\nBuffer: "+Str (dev ? dev->getCurrentBufferSizeSamples() : 0)
-        +"\nIO latency (samples): "+Str (io)+"\nCPU (%): "+Str (health_.cpu*100,1)
+        +"\nIO latency (samples): "+Str (io)
+        +"\nMeasured IO (samples, -1 if unknown): "+Str (engine_.measuredRoundTrip())
+        +"\nCue processing (samples): "+Str (engine_.cueProcessingLatency())
+        +"\nProgram processing (samples): "+Str (engine_.programLatency())
+        +"\nBacking compensation: "+Str (int (engine_.backingCompensation()))+"\nCPU (%): "+Str (health_.cpu*100,1)
         +"\nPeak CPU (%): "+Str (health_.peak*100,1)+"\nXRuns: "+Str (health_.dropouts)
         +"\nNon-finite mic samples: "+Str (static_cast<juce::int64> (engine_.invalidInputs()))
         +"\nDropped recording samples: "+Str (engine_.getRecorder().getDroppedSamples());
@@ -407,8 +411,8 @@ void GuideComponent::paint (juce::Graphics& g)
         row (a,"音频负载",online ? Str (health_.cpu*100,1)+u8 ("%    峰值 ")+Str (health_.peak*100,1)+"%" : "--",state (online && ! health_.busy));
         bar (a,health_.cpu,health_.busy ? kWarningAmber : kAccentCyan);
         row (a,"本次掉块",Str (health_.dropouts));
-        const auto io = online ? dev->getInputLatencyInSamples()+dev->getOutputLatencyInSamples() : 0;
-        row (a,"设备往返",online ? Str (io*1000./std::max (1.,dev->getCurrentSampleRate()),1)+" ms" : "--");
+        const auto io = online ? engine_.deviceRoundTrip() : 0;
+        row (a,engine_.measuredRoundTrip() >= 0 ? "实测往返" : "设备往返",online ? Str (io*1000./std::max (1.,dev->getCurrentSampleRate()),1)+" ms" : "--");
         auto b = column (right_,"检查与恢复","异常退出后优先读取自动保存的内置参数。恢复上次音色会尝试重新加载最近正常保存的人声插件，请先停止录音。",kAccentViolet);
         row (b,"启动检查",startup.isEmpty() ? u8 ("未发现启动异常") : startup,startup.isEmpty() ? kAccentEmerald : kWarningAmber);
         row (b,"自动保存",checkpoint.isEmpty() ? u8 ("等待首次保存") : checkpoint);
@@ -420,7 +424,7 @@ void GuideComponent::paint (juce::Graphics& g)
         row (a,"准备",u8 ("添加伴奏，绑定音色"));
         row (a,"排练",u8 ("标记段落，设置 A / B 循环"));
         row (a,"调整",u8 ("检查调性、移调与修音"));
-        auto b = column (right_,"录下或直播演出","在顶栏勾选干声、湿声或混音并开始录音。演出锁能防止误停录音，紧急静音可切断输出，录音仍会继续。",kAccentEmerald);
+        auto b = column (right_,"录下或直播演出","在顶栏「分轨」选择录音通道并开始录音。演出锁能防止误停录音，紧急静音可切断输出，录音仍会继续。",kAccentEmerald);
         row (b,"混音",u8 ("专业调音与混音台"));
         row (b,"录制",u8 ("多轨回听、干声重处理与导出"));
         row (b,"现场",u8 ("MIDI、手机遥控与自动化"));
@@ -431,7 +435,7 @@ void GuideComponent::paint (juce::Graphics& g)
             { "拔插声卡后，先确认当前驱动和输入通道，再打开耳返。", "只听到一侧时，请检查活动输出通道和耳机接头。" },
             { "输入削波时先调低声卡增益。软件衰减无法修复已经削波的信号。", "校准只改变输入增益，保留人声推子、效果与直播总音量。" },
             { "双路混音可为耳机单独调整人声、伴奏和效果比例。", "试听直播会把直播混音送到耳机，试听结束后记得退出。" },
-            { "设备往返来自驱动报告，不含修音与插件延迟。", "诊断内容包含系统和音频指标，不包含设备名、音频或配对码。" },
+            { "设备往返优先使用回环实测值。可在设置中进行延迟校准。", "诊断内容包含系统和音频指标，不包含设备名、音频或配对码。" },
             { "演唱工作台支持提词器、说话模式与逐曲自动化。", "演出前在现场控制保存检查点，试听通过后再开启演出锁。" }
         };
         auto note = [&] (Rect box, const char* message)

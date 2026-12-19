@@ -103,6 +103,14 @@ int main (int argc, char* argv[])
         tests.addArray (juce::UnitTest::getTestsInCategory ("Isolation"));
         runner.runTests (tests);
     }
+    else if (argc == 2 && juce::String (argv[1]) == "--live")
+    {
+        auto tests = juce::UnitTest::getTestsInCategory ("Live");
+        for (auto* test : juce::UnitTest::getTestsInCategory ("Audio"))
+            if (test->getName() == "BackingTrackTests") tests.add (test);
+        runner.runTests (tests);
+    }
+    else if (argc == 2 && juce::String (argv[1]) == "--studio") runner.runTestsInCategory ("Studio");
     else if (argc == 2 && juce::String (argv[1]) == "--scheduling") runner.runTestsInCategory ("Scheduling");
     else if (argc == 2 && juce::String (argv[1]) == "--recovery") runner.runTestsInCategory ("Recovery");
     else runner.runAllTests();

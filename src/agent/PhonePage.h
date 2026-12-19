@@ -34,6 +34,7 @@ h3{margin:0 0 12px;font-size:17px}#songTitle{overflow-wrap:anywhere}#time{float:
 <article><span id="time"></span><h3 id="songTitle"></h3>
 <section><button data-a="prevSong">上一首</button><button data-a="play">播放</button><button data-a="nextSong">下一首</button></section>
 <select id="song" aria-label="歌单"></select><select id="scene" aria-label="场景"></select></article>
+<article id="macros"><h3>现场宏</h3></article>
 <article id="levels"><h3>调音台</h3><section><button data-a="mute">人声静音</button><button data-a="muteMusic">伴奏静音</button></section></article>
 <article><h3>人声效果</h3><section><button data-a="toggleVerb">混响</button><button data-a="toggleDelay">延迟</button><button data-a="toggleTune">修音</button></section></article>
 <article><h3>音效板</h3><div id="pads"></div><section><button data-a="stopPads">停止音效</button></section></article>
@@ -42,12 +43,13 @@ h3{margin:0 0 12px;font-size:17px}#songTitle{overflow-wrap:anywhere}#time{float:
 <script>
 const el=id=>document.getElementById(id), main=document.querySelector('main')
 let token='',inFlight=false,session=0
-const levels={vocal:'人声音量',backing:'伴奏音量',reverb:'混响发送',delay:'延迟发送',fx:'效果返回',pads:'音效音量',tune:'修音强度',monitor:'监听总量',stream:'直播总量'}
+const levels={vocal:'人声音量',backing:'伴奏音量',reverb:'混响发送',delay:'延迟发送',fx:'效果返回',pads:'音效音量',tune:'修音强度',monitor:'监听总量',stream:'直播总量',macro1:'宏 1',macro2:'宏 2',macro3:'宏 3',macro4:'宏 4'}
+const percent=k=>k==='tune'||k.startsWith('macro')
 for(const [key,title] of Object.entries(levels)){
   const l=document.createElement('label'),s=document.createElement('input'),out=document.createElement('output')
-  s.type='range';s.min=key==='tune'?0:-60;s.max=key==='tune'?100:['vocal','backing','fx','pads'].includes(key)?12:['stream','monitor'].includes(key)?6:0;s.step=0.5
-  s.id='f'+key;out.id='v'+key;l.append(title,s,out);el('levels').append(l)
-  s.oninput=()=>{s.dataset.hold=1;out.value=s.value+(key==='tune'?'%':' dB')}
+  s.type='range';s.min=percent(key)?0:-60;s.max=percent(key)?100:['vocal','backing','fx','pads'].includes(key)?12:['stream','monitor'].includes(key)?6:0;s.step=0.5
+  s.id='f'+key;out.id='v'+key;l.append(title,s,out);el(key.startsWith('macro')?'macros':'levels').append(l)
+  s.oninput=()=>{s.dataset.hold=1;out.value=s.value+(percent(key)?'%':' dB')}
   s.onchange=()=>{send(key+'/'+s.value);delete s.dataset.hold}
   s.onpointercancel=()=>{delete s.dataset.hold}
 }
@@ -82,7 +84,7 @@ async function poll(){
     select.value=s[k+'Index']<0?'':String(s[k+'Index'])
   }
   for(const k in levels){
-    const f=el('f'+k);if(!f.dataset.hold){f.value=s.levels[k];el('v'+k).value=Number(s.levels[k]).toFixed(1)+(k==='tune'?'%':' dB')}
+    const f=el('f'+k);if(!f.dataset.hold){f.value=s.levels[k];el('v'+k).value=Number(s.levels[k]).toFixed(1)+(percent(k)?'%':' dB')}
     f.disabled=s.panic||s.lock&&['monitor','stream'].includes(k)
   }
   for(const b of buttons){

@@ -70,7 +70,7 @@ bool PitchTracker::push (float x) noexcept
     filled = std::min (512, filled + 1);
     if (--countdown > 0) return false;
     countdown = hop;
-    if (filled >= 512) detect();
+    if (filled >= 64) detect();
     return true;
 }
 
@@ -79,17 +79,20 @@ void PitchTracker::detect() noexcept
     // YIN cumulative mean normalised difference. A mirrored ring keeps both
     // comparison windows contiguous and the inner loop vectorisable.
     hz = confidence = 0;
-    const auto* a = ring.data() + write + 256;
+    // Grow the analysis window on attack. A high note can be identified
+    // from the first hop without waiting for two full bass periods.
+    const int window = filled / 2;
+    const auto* a = ring.data() + write + 512 - window;
     float energy = 0;
-    for (int i = 0; i < 256; ++i) energy += a[i]*a[i];
-    if (energy < 256 * 0.003f * 0.003f) return;
-    const int maxLag = std::min (254, static_cast<int> (downRate / 60.f));
+    for (int i = 0; i < window; ++i) energy += a[i]*a[i];
+    if (energy < static_cast<float> (window) * 0.003f * 0.003f) return;
+    const int maxLag = std::min (window - 2, static_cast<int> (downRate / 60.f));
     const int minLag = std::max (3, static_cast<int> (downRate / 1150.f));
     float total = 0, d[256] {};
     for (int lag = 1; lag <= maxLag + 1; ++lag)
     {
         float diff = 0;
-        for (int j = 0; j < 256; ++j)
+        for (int j = 0; j < window; ++j)
         {
             const float delta = a[j] - a[j-lag];
             diff += delta * delta;
@@ -99,10 +102,10 @@ void PitchTracker::detect() noexcept
         const int k = lag - 1;
         if (k < minLag || d[k] >= 0.17f || d[k] > d[k-1] || d[k] >= d[lag]) continue;
         // Interpolate the unnormalised minimum to reduce high-note bias.
-        const auto cost = [a] (int offset)
+        const auto cost = [a, window] (int offset)
         {
             float sumSq = 0;
-            for (int i = 0; i < 256; ++i)
+            for (int i = 0; i < window; ++i)
             {
                 const float v = a[i] - a[i-offset];
                 sumSq += v*v;
@@ -120,8 +123,8 @@ void PitchTracker::detect() noexcept
 struct VocalTune::State
 {
     using Shift = signalsmith::stretch::SignalsmithStretch<float>;
-    Shift normal { 1 }, quick { 2 };
-    Shift* active = nullptr;
+    Shift normal { 1 };
+    bool active = false, spectral = false;
     PitchTracker tracker;
     double rate = 0;
     struct Band { float low = 0, high = 0; };
@@ -132,16 +135,23 @@ struct VocalTune::State
     // stereo channels phase locked. Interpolate across wrap points.
     std::array<std::array<float, 16384>, 2> delay {};
     int cursor = 0, centre = 0, available = 0;
-    float period = 1, offset = 0, increment = 0, weight = 0;
+    float ramp = 0, period = 1, offset = 0, increment = 0, weight = 0;
     void shiftSample (juce::AudioBuffer<float>& b, int index) noexcept
     {
         constexpr int mask = 16383;
+        // Centre the wrap for short periods. For bass notes slide the wrap
+        // into the past instead of clipping the period or reading future audio.
+        // At either edge the two heads contribute equally, one cycle apart.
+        const float edge = std::min (period * 0.5f, 0.65f * static_cast<float> (centre));
+        const float width = std::min (0.2f * period, edge * 0.5f);
         offset += increment;
-        offset -= std::round (offset / period) * period;
-        const float other = offset - std::copysign (period, offset);
-        const float t = std::max (0.f, (std::abs (offset)/period - 0.3f)*2.5f);
-        const float cross = t*t*(3-2*t);
-        weight += std::clamp ((tracker.hz > 0 ? 1.f : 0.f) - weight, -0.005f, 0.005f);
+        offset -= std::floor ((offset - edge) / period + 1.f) * period;
+        const float distance = edge - offset;
+        const bool upper = distance < period * 0.5f;
+        const float other = offset + (upper ? -period : period);
+        const float t = std::clamp (1.f - std::min (distance, period-distance) / width, 0.f, 1.f);
+        const float cross = t*t*(0.75f-0.25f*t);
+        weight += std::clamp ((tracker.hz > 0 ? 1.f : 0.f) - weight, -ramp, ramp);
         if (weight <= 0) offset = 0;
         ++available;
         for (int c = 0; c < 2; ++c)
@@ -180,38 +190,47 @@ void VocalTune::prepare (double rate)
     next->highCoeff = static_cast<float> (1 - std::exp (-juce::MathConstants<double>::twoPi * 4000 / rate));
     frequency_ = 0;
     balance_ = presence_ = -100;
-    next->centre = std::clamp (juce::roundToInt (rate * 0.012), 16, 6000);
+    next->centre = earlyLatency (rate);
+    next->ramp = static_cast<float> (1.0 / (0.004 * rate));
     next->tracker.prepare (rate);
-    const auto size = std::clamp (juce::roundToInt (rate * 0.024), 256, 12288);
+    const auto size = std::clamp (juce::roundToInt (rate * 0.012), 128, 6144);
     next->normal.configure (2, size, size/4);
-    next->quick.configure (2, size/2, size/8);
     const juce::ScopedLock lock (prepareLock_);
     state_.swap (next);
     delay_ = 0;
 }
 
+int VocalTune::earlyLatency (double rate) noexcept
+{
+    return std::clamp (juce::roundToInt (rate * 0.0025), 8, 1024);
+}
+
 int VocalTune::latencyFor (const TuneSettings& p) const
 {
     if (! p.enabled || ! state_) return 0;
-    const auto& shift = p.fast ? state_->quick : state_->normal;
-    return state_->centre + shift.inputLatency() + shift.outputLatency();
+    auto& shift = state_->normal;
+    return state_->centre + (p.fast ? 0 : shift.inputLatency() + shift.outputLatency());
 }
 
-void VocalTune::process (juce::AudioBuffer<float>& b, const TuneSettings& p) noexcept
+void VocalTune::process (juce::AudioBuffer<float>& b, const TuneSettings& p, juce::AudioBuffer<float>* early) noexcept
 {
     auto& s = *state_;
     const bool capture = monitor.load (std::memory_order_relaxed);
-    auto* shift = p.enabled ? (p.fast ? &s.quick : &s.normal) : nullptr;
-    if (shift != s.active)
+    const bool spectral = p.enabled && ! p.fast;
+    if (p.enabled != s.active || spectral != s.spectral)
     {
-        if (shift) shift->reset();
-        s.active = shift;
+        if (spectral) s.normal.reset();
+        if (p.enabled != s.active)
+        {
+            s.correction = s.weight = s.offset = s.increment = 0;
+            s.available = 0;
+            s.lastNote = 0;
+        }
+        s.active = p.enabled;
+        s.spectral = spectral;
         delay_ = latencyFor (p);
-        s.correction = s.weight = s.offset = s.increment = 0;
-        s.available = 0;
-        s.lastNote = 0;
     }
-    if (! capture && ! shift && ! stage.load (std::memory_order_relaxed))
+    if (! capture && ! p.enabled && ! stage.load (std::memory_order_relaxed))
     {
         if (s.tracking) frequency_ = 0;
         s.tracking = false;
@@ -229,14 +248,14 @@ void VocalTune::process (juce::AudioBuffer<float>& b, const TuneSettings& p) noe
         for (int j = 0; j < count; ++j)
         {
             const bool ready = s.tracker.push (b.getSample (0, pos+j));
-            if (shift) s.shiftSample (b, pos+j);
+            if (p.enabled) s.shiftSample (b, pos+j);
             if (! ready) continue;
             frequency_ = s.tracker.hz;
             int note = 0;
             if (s.tracker.hz > 0)
             {
                 const float midi = PitchTracker::midi (s.tracker.hz);
-                s.period = std::min (static_cast<float> (s.rate) / s.tracker.hz, static_cast<float> (s.centre)*1.41f);
+                s.period = std::min (static_cast<float> (s.rate) / s.tracker.hz, 15000.f - static_cast<float> (s.centre));
                 note = p.target (midi);
                 if (s.lastNote && p.allows (s.lastNote)
                     && std::abs (midi - static_cast<float> (s.lastNote)) <= std::abs (midi - static_cast<float> (note)) + 0.12f)
@@ -253,17 +272,19 @@ void VocalTune::process (juce::AudioBuffer<float>& b, const TuneSettings& p) noe
             if (capture)
                 s.points.write (1).forEach ([&] (int i)
                 {
-                    s.history[static_cast<size_t> (i)] = { s.tracker.hz, s.tracker.confidence, shift ? s.correction : 0.f, note };
+                    s.history[static_cast<size_t> (i)] = { s.tracker.hz, s.tracker.confidence, p.enabled ? s.correction : 0.f, note };
                 });
         }
-        if (! shift) continue;
+        if (! spectral) continue;
+        if (early)
+            for (int c = 0; c < 2; ++c) early->copyFrom (c, pos, b, c, pos, count);
         // The variable delay already moved the pitch. Undo just the
         // accompanying spectral-envelope change when formant lock is on.
         const float envelope = p.formant - (p.preserve ? s.correction : 0.f);
-        shift->setFormantSemitones (std::abs (envelope) < 0.02f ? 0.f : envelope);
-        shift->setFormantBase (s.tracker.hz / static_cast<float> (s.rate));
+        s.normal.setFormantSemitones (std::abs (envelope) < 0.02f ? 0.f : envelope);
+        s.normal.setFormantBase (s.tracker.hz / static_cast<float> (s.rate));
         const float* input[] { b.getReadPointer (0, pos), b.getReadPointer (1, pos) };
-        shift->process (input, count, s.scratch.getArrayOfWritePointers(), count);
+        s.normal.process (input, count, s.scratch.getArrayOfWritePointers(), count);
         for (int c = 0; c < 2; ++c) b.copyFrom (c, pos, s.scratch, c, 0, count);
     }
 }

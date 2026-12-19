@@ -1,4 +1,7 @@
+#include <bit>
 #include "ui/StudioComponent.h"
+#include "ui/VocalEditor.h"
+#include "ui/ProductionPanel.h"
 
 namespace voxrack {
 namespace {
@@ -12,7 +15,7 @@ constexpr auto mid = juce::Justification::centred;
 constexpr auto rightAlign = juce::Justification::centredRight;
 constexpr auto leftAlign = juce::Justification::centredLeft;
 const juce::Colour colours[] { kAccentCyan, kAccentViolet, kAccentEmerald };
-const char* labels[] { "干声", "湿声", "混音" };
+juce::Colour trackColour (int i) { return i == Stem::backing ? kWarningAmber : colours[i % 3]; }
 Str stamp (Frame f, double rate, bool fine = true)
 {
     const auto ms = std::llround (1000 * static_cast<double> (f) / rate);
@@ -42,6 +45,18 @@ StudioComponent::StudioComponent (VoxRackEngine& e, PluginManager& plugins, File
     : engine_ (e), plugins_ (plugins), transport_ (e.studio()), root_ (std::move (root))
 {
     formats_.registerBasicFormats();
+    initTimeline();
+    addAndMakeVisible (editNotes_);
+    editNotes_.setComponentID ("editNotes");
+    editNotes_.setColour (juce::TextButton::buttonColourId, kAccentCyanDim);
+    editNotes_.setTooltip (u8 ("编辑所选人声轨的音高和节奏。若选中混音，则优先分析干声，其次湿声。"));
+    editNotes_.onClick = [this] { editNotes(); };
+    prevTracks_.setComponentID ("previousTracks");
+    nextTracks_.setComponentID ("nextTracks");
+    addAndMakeVisible (prevTracks_);
+    addAndMakeVisible (nextTracks_);
+    prevTracks_.onClick = [this] { --trackPage_; resized(); repaint(); };
+    nextTracks_.onClick = [this] { ++trackPage_; resized(); repaint(); };
     setWantsKeyboardFocus (true);
     for (auto* b : { &refresh_, &starred_, &rename_, &fav_, &folder_, &assignA_, &assignB_, &a_, &b_,
                      &play_, &stop_, &loop_, &all_, &zoomIn_, &zoomOut_, &zoomSelection_, &trim_, &undoButton_, &redoButton_,
@@ -126,11 +141,12 @@ StudioComponent::StudioComponent (VoxRackEngine& e, PluginManager& plugins, File
             all_.onClick();
         }
     };
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < StudioLane::count; ++i)
     {
         for (auto* b : { &mute_[i], &solo_[i] }) addAndMakeVisible (b);
         mute_[i].setButtonText ("M");
         mute_[i].setColour (juce::TextButton::buttonOnColourId, kRecordCrimson);
+        solo_[i].setComponentID ("solo-" + Str (i));
         solo_[i].setButtonText ("S");
         solo_[i].setColour (juce::TextButton::buttonOnColourId, kWarningAmber);
         mute_[i].onClick = [this, i]
@@ -154,7 +170,7 @@ StudioComponent::StudioComponent (VoxRackEngine& e, PluginManager& plugins, File
         slider.setDoubleClickReturnValue (true, 0);
         slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 61, 21);
         slider.setTextValueSuffix (" dB");
-        slider.setColour (juce::Slider::trackColourId, colours[i]);
+        slider.setColour (juce::Slider::trackColourId, trackColour (i));
         slider.setChangeNotificationOnlyOnRelease (true);
         slider.onValueChange = [this, i]
         {
@@ -187,7 +203,8 @@ StudioComponent::StudioComponent (VoxRackEngine& e, PluginManager& plugins, File
         };
     }
     for (auto* box : { &range_, &format_, &target_ }) addAndMakeVisible (box);
-    format_.addItemList ({ "WAV 24-bit", "FLAC 24-bit", "MP3 320k" }, 1);
+    format_.addItemList ({ "WAV 24-bit", "FLAC 24-bit", "MP3 320k", u8 ("逐轨 WAV") }, 1);
+    format_.onChange = [this] { sync(); };
     range_.addItemList ({ u8 ("完整编辑"), u8 ("仅选区") }, 1);
     target_.addItemList ({ u8 ("原响度"), "-14 LUFS", "-16 LUFS", "-18 LUFS", "-23 LUFS" }, 1);
     for (auto* box : { &range_, &format_, &target_ }) box->setSelectedId (1, quiet);
@@ -195,6 +212,17 @@ StudioComponent::StudioComponent (VoxRackEngine& e, PluginManager& plugins, File
     diagnose_.onClick = [this] { if (take() && onDiagnose) onDiagnose (take()->files[0]); };
     tune_.onClick = [this] { chooseChain(); };
     version_.onClick = [this] { versions(); };
+    addAndMakeVisible (produce_);
+    produce_.setComponentID ("produce");
+    produce_.setColour (juce::TextButton::buttonColourId, kAccentCyanDim);
+    produce_.onClick = [this]
+    {
+        if (busy() || ! take() || take()->invalidTimeline) return;
+        pause();
+        production_ = std::make_unique<ProductionPanel> (transport_, *take(), left_, right_, range_.getSelectedId() == 2);
+        addAndMakeVisible (*production_);
+        production_->setBounds (getLocalBounds());
+    };
     export_.onClick = [this] { chooseExport(); };
     cancel_.onClick = [this] { if (job_) job_->cancel = true; };
     sync();
@@ -229,6 +257,7 @@ void StudioComponent::status (const Str& msg, bool error)
 
 void StudioComponent::refresh (const File& preferred)
 {
+    if (vocalEditor_ || production_) return;
     auto& recorder = engine_.getRecorder();
     const auto folder = preferred == File() && take() ? take()->folder : preferred;
     pause();
@@ -252,14 +281,19 @@ void StudioComponent::load (int index, bool compare)
     pause();
     message_.clear();
     dragging_ = false;
+    dragIndex_ = -1;
     anchor_ = -1;
     const double oldRate = take() ? take()->rate : 1;
     const bool selection = take() && (left_ > take()->edit.start || right_ < take()->edit.end);
     current_ = index;
+    trackPage_ = 0;
     undo_.clear();
     redo_.clear();
     if (auto* t = take())
     {
+        if (! compare || !(t->mask & (1 << lane_)))
+            lane_ = std::countr_zero (static_cast<unsigned> (t->edit.audible (t->mask) ? t->edit.audible (t->mask) : t->mask));
+        if (t->invalidTimeline) status (u8 ("时间线损坏，已禁用编辑和导出以保护原文件"), true);
         const auto convert = [=] (Frame f)
         {
             return static_cast<Frame> (std::llround (static_cast<double> (f) * t->rate / oldRate));
@@ -274,6 +308,7 @@ void StudioComponent::load (int index, bool compare)
         viewSize_ = t->frames;
     }
     scanWaves();
+    resized();
     filter();
     sync();
     if (resume) play();
@@ -281,11 +316,24 @@ void StudioComponent::load (int index, bool compare)
 
 void StudioComponent::scanWaves()
 {
-    for (int i = 0; i < 3; ++i)
+    imported_.clear();
+    if (auto* t = take())
+        for (const auto& lane : t->edit.timeline.lanes)
+            for (const auto& c : lane.second)
+            {
+                if (c.file.isEmpty() || imported_.count (c.file)) continue;
+                auto file = t->folder.getChildFile (c.file);
+                if (file.isSymbolicLink() || ! file.existsAsFile()) continue;
+                auto& thumb = imported_[c.file];
+                thumb = std::make_unique<juce::AudioThumbnail> (256, formats_, cache_);
+                thumb->addChangeListener (this);
+                thumb->setSource (new juce::FileInputSource (file));
+            }
+    for (int i = 0; i < StudioLane::count; ++i)
     {
         auto& thumb = thumbs_[i];
         thumb.reset();
-        if (! take() || !(take()->mask & (1 << i))) continue;
+        if (! take() || i >= StudioLane::upper || !(take()->mask & (1 << i))) continue;
         thumb = std::make_unique<juce::AudioThumbnail> (256, formats_, cache_);
         thumb->addChangeListener (this);
         thumb->setSource (new juce::FileInputSource (take()->source (i)));
@@ -360,17 +408,22 @@ void StudioComponent::change (StudioEdit edit)
 {
     auto* t = take();
     if (! t) return;
-    edit.validate (t->frames, t->mask);
+    if (splicing_ || t->invalidTimeline) return;
+    const auto oldMask = t->mask;
     undo_.push_back (t->edit);
     if (undo_.size() > 80) undo_.erase (undo_.begin());
     redo_.clear();
     const bool waveChanged = edit.useVersion != t->edit.useVersion || edit.version != t->edit.version;
-    t->edit = edit;
-    left_ = std::max (left_, edit.start);
-    right_ = std::min (right_, edit.end);
-    if (left_ >= right_) { left_ = edit.start; right_ = edit.end; }
+    const bool timelineChanged = edit.timeline != t->edit.timeline;
+    t->apply (std::move (edit));
+    if (t->mask != oldMask) resized();
+    const auto& applied = t->edit;
+    updateView();
+    left_ = std::max (left_, applied.start);
+    right_ = std::min (right_, applied.end);
+    if (left_ >= right_) { left_ = applied.start; right_ = applied.end; }
     pos_ = std::clamp (pos_, left_, right_);
-    if (waveChanged) scanWaves();
+    if (waveChanged || timelineChanged) scanWaves();
     save();
     restart();
     sync();
@@ -379,10 +432,16 @@ void StudioComponent::change (StudioEdit edit)
 void StudioComponent::history (bool redo)
 {
     auto& from = redo ? redo_ : undo_;
-    if (! take() || from.empty()) return;
+    if (! take() || splicing_ || from.empty()) return;
+    message_.clear();
     auto& edit = take()->edit;
     (redo ? undo_ : redo_).push_back (edit);
-    edit = from.back();
+    const bool fullView = viewSize_ == take()->frames;
+    const auto oldMask = take()->mask;
+    take()->apply (std::move (from.back()));
+    if (take()->mask != oldMask) resized();
+    if (fullView) viewSize_ = take()->frames;
+    updateView();
     from.pop_back();
     left_ = edit.start;
     right_ = edit.end;
@@ -429,6 +488,7 @@ void StudioComponent::locate (const File& folder, double seconds)
     if (! t || t->folder != folder || ! (t->mask & 1)) return status (u8 ("干声录音已移除"), true);
     // Audition the original without writing over saved trims, solos or versions.
     auto raw = *t;
+    raw.frames = raw.original();
     raw.edit = {};
     raw.edit.end = raw.frames;
     raw.edit.solo = 1;
@@ -443,12 +503,62 @@ void StudioComponent::locate (const File& folder, double seconds)
 
 void StudioComponent::leave()
 {
+    if (production_) production_->suspend();
+    if (vocalEditor_) vocalEditor_->suspend();
     pause();
     anchor_ = -1;
     dragging_ = false;
+    dragIndex_ = -1;
 }
+int StudioComponent::vocalLane() const
+{
+    if (current_ < 0 || lane_ == Stem::backing || lane_ == Stem::pads) return -1;
+    if (lane_ != Stem::mix) return lane_;
+    const int mask = takes_[static_cast<size_t> (current_)].mask;
+    return (mask & 1) ? 0 : (mask & 2) ? 1 : -1;
+}
+
+void StudioComponent::editNotes()
+{
+    if (busy() || ! take() || take()->invalidTimeline || vocalLane() < 0) return;
+    pause();
+    vocalEditor_ = std::make_unique<VocalEditor> (transport_, *take(), vocalLane(), left_, right_);
+    addAndMakeVisible (*vocalEditor_);
+    vocalEditor_->setBounds (getLocalBounds());
+    if (isShowing()) vocalEditor_->grabKeyboardFocus();
+}
+
 void StudioComponent::tick()
 {
+    if (production_)
+    {
+        production_->tick();
+        if (! production_->closed()) return;
+        auto session = std::move (production_);
+        if (session->accepted() && take() && take()->folder == session->result().folder)
+        {
+            bad_ = false;
+            change (session->result().edit);
+            if (! bad_) status (u8 ("已应用混音与母带设置 · 可撤销，常规导出保留母带前混音"));
+        }
+        if (isShowing()) grabKeyboardFocus();
+    }
+    if (vocalEditor_)
+    {
+        vocalEditor_->tick();
+        if (! vocalEditor_->closed()) return;
+        auto session = std::move (vocalEditor_);
+        if (session->accepted() && take() && take()->folder == session->result().folder)
+        {
+            lane_ = session->track();
+            const auto added = session->result().mask & ~take()->mask & StudioLane::harmonies;
+            change (session->result().edit);
+            pos_ = left_;
+            status (added ? u8 ("已生成独立和声轨 · 可分别调整音量、独听或导出分轨")
+                          : u8 ("已应用音符修正 · 可撤销，原始录音已保留"));
+        }
+        if (isShowing()) grabKeyboardFocus();
+    }
     if (done_) finishJob();
     if (! isVisible()) return;
     if (wasPlaying_)
@@ -483,7 +593,11 @@ void StudioComponent::sync()
     version_.setButtonText (dry && t->edit.useVersion ? u8 ("重调版 ▾") : u8 ("原干声 ▾"));
     fav_.setButtonText (t && t->star ? u8 ("★") : u8 ("☆"));
     play_.setEnabled (t && t->edit.audible (t->mask) != 0);
-    export_.setEnabled (play_.isEnabled() && ! job_);
+    const bool stems = format_.getSelectedId() == 4;
+    target_.setEnabled (! stems);
+    export_.setButtonText (stems ? u8 ("导出全部轨") : u8 ("导出音频"));
+    produce_.setEnabled (t && ! t->invalidTimeline && ! job_);
+    export_.setEnabled ((stems ? exists : play_.isEnabled()) && ! job_);
     cancel_.setVisible (job_ != nullptr);
     play_.setButtonText (transport_.playing() ? u8 ("暂停") : u8 ("播放"));
     zoomSelection_.setEnabled (exists && right_ > left_);
@@ -501,19 +615,22 @@ void StudioComponent::sync()
         fadeIn_.setValue (static_cast<double> (t->edit.fadeIn) / t->rate, quiet);
         fadeOut_.setValue (static_cast<double> (t->edit.fadeOut) / t->rate, quiet);
     }
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < StudioLane::count; ++i)
     {
         const bool available = exists && (t->mask & (1 << i));
-        mute_[i].setVisible (exists);
-        solo_[i].setVisible (exists);
-        gain_[i].setVisible (exists);
-        mute_[i].setEnabled (available);
-        solo_[i].setEnabled (available);
-        gain_[i].setEnabled (available);
+        mute_[i].setVisible (available && ! tracks_[i].isEmpty());
+        solo_[i].setVisible (mute_[i].isVisible());
+        gain_[i].setVisible (mute_[i].isVisible());
+        const bool editable = available && ! t->invalidTimeline && ! splicing_;
+        mute_[i].setEnabled (editable);
+        solo_[i].setEnabled (editable);
+        gain_[i].setEnabled (editable);
         mute_[i].setToggleState (available && (t->edit.mute & (1 << i)) && !(t->edit.solo & (1 << i)), quiet);
         solo_[i].setToggleState (available && (t->edit.solo & (1 << i)), quiet);
         gain_[i].setValue (available ? t->edit.gain[i] : 0, quiet);
     }
+    syncTimeline();
+    editNotes_.setEnabled (t && ! t->invalidTimeline && ! job_ && vocalLane() >= 0);
     list_.repaint();
     repaint();
 }
@@ -574,6 +691,18 @@ void StudioComponent::versions()
 void StudioComponent::chooseExport()
 {
     if (! take() || job_) return;
+    if (format_.getSelectedId() == 4)
+    {
+        chooser_ = std::make_unique<juce::FileChooser> (u8 ("导出所有轨道，保留各轨增益，忽略静音和独听"), root_);
+        chooser_->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+            [self = Safe (this), dir = take()->folder] (const juce::FileChooser& chooser)
+        {
+            if (! self || ! self->take() || self->take()->folder != dir || chooser.getResult() == File()) return;
+            auto name = File::createLegalFileName (self->take()->name).substring (0, 64) + " - Stems";
+            self->render (chooser.getResult().getNonexistentChildFile (name, ""), nullptr, true);
+        });
+        return;
+    }
     const char* extensions[] { ".wav", ".flac", ".mp3" };
     const Str ext = extensions[format_.getSelectedId() - 1];
     if (ext == ".mp3" && StudioJob::encoder() == File()) return status (u8 ("导出 MP3 需要 LAME 或 FFmpeg"), true);
@@ -596,12 +725,13 @@ void StudioComponent::chooseExport()
     });
 }
 
-void StudioComponent::render (File file, const ScenePreset* scene)
+void StudioComponent::render (File file, const ScenePreset* scene, bool stems)
 {
     if (job_ || ! take()) return;
     auto current = *take();
     jobSource_ = current.folder;
     printing_ = scene != nullptr;
+    exportingStems_ = stems;
     job_ = std::make_unique<StudioJob>();
     if (scene)
     {
@@ -627,7 +757,9 @@ void StudioComponent::render (File file, const ScenePreset* scene)
     {
         try
         {
-            result_ = printing_ ? job_->reprocess (current, file) : job_->render (current, file, goal < 0, goal);
+            if (printing_) result_ = job_->reprocess (current, file);
+            else if (exportingStems_) result_ = job_->renderStems (current, file);
+            else result_ = job_->render (current, file, goal < 0, goal);
         }
         catch (...) { result_ = juce::Result::fail (u8 ("渲染失败，请检查插件或输出文件")); }
         done_ = true;
@@ -640,7 +772,13 @@ void StudioComponent::finishJob()
     worker_.join();
     done_ = false;
     auto finished = std::move (job_);
+    if (splicing_) return finishPaste();
     if (result_.failed()) status (result_.getErrorMessage(), ! finished->cancel);
+    else if (exportingStems_)
+    {
+        status (u8 ("已逐轨导出 · ") + destination_.getFileName());
+        destination_.revealToUser();
+    }
     else if (printing_)
     {
         const bool selected = take() && take()->folder == jobSource_;
@@ -665,6 +803,8 @@ void StudioComponent::finishJob()
 
 void StudioComponent::resized()
 {
+    if (production_) production_->setBounds (getLocalBounds());
+    if (vocalEditor_) vocalEditor_->setBounds (getLocalBounds());
     auto area = getLocalBounds();
     sidebar_ = area.removeFromLeft (std::clamp (getWidth() * 22 / 100, 218, 286));
     auto side = sidebar_.reduced (9);
@@ -687,6 +827,7 @@ void StudioComponent::resized()
     tune_.setBounds (head.removeFromRight (107).reduced (2, 1));
     version_.setBounds (head.removeFromRight (94).reduced (2, 1));
     diagnose_.setBounds (head.removeFromRight (60).reduced (2, 1));
+    editNotes_.setBounds (head.removeFromRight (88).reduced (2, 1));
     head.removeFromRight (12);
     b_.setBounds (head.removeFromRight (41).reduced (2, 1));
     a_.setBounds (head.removeFromRight (41).reduced (2, 1));
@@ -698,7 +839,8 @@ void StudioComponent::resized()
     cancel_.setBounds (notice_.getRight() - 68, notice_.getY() + 3, 68, 26);
     output_ = area.removeFromBottom (46);
     auto dest = output_.reduced (6, 7);
-    export_.setBounds (dest.removeFromRight (100));
+    produce_.setBounds (dest.removeFromRight (130).reduced (2, 0));
+    export_.setBounds (dest.removeFromRight (100).reduced (2, 0));
     dest.removeFromRight (8);
     target_.setBounds (dest.removeFromRight (116).reduced (2, 0));
     format_.setBounds (dest.removeFromRight (125).reduced (2, 0));
@@ -711,19 +853,46 @@ void StudioComponent::resized()
     fadeIn_.setBounds (tools.removeFromLeft (tools.getWidth()/2).withTrimmedLeft (48));
     fadeOut_.setBounds (tools.withTrimmedLeft (48));
     area.removeFromBottom (6);
+    auto timeline = area.removeFromTop (36).reduced (0, 2);
+    row (timeline.removeFromLeft (timeline.getWidth() / 2), { &link_, &split_, &erase_, &ripple_ });
+    row (timeline, { &copy_, &paste_, &comp_, &clipMenu_ });
     auto overview = area.removeFromTop (32);
     zoomSelection_.setBounds (overview.removeFromLeft (148).reduced (6, 2));
     overview_ = overview.reduced (0, 2);
     ruler_ = area.removeFromTop (24).withTrimmedLeft (148);
     waves_ = area.withTrimmedLeft (148);
-    for (int i = 0; i < 3; ++i)
+    const int perPage = std::clamp (area.getHeight() / 76, 1, 6);
+    const auto mask = take() ? static_cast<unsigned> (take()->mask) : 0u;
+    const int total = std::popcount (mask);
+    const int pages = std::max (1, (total + perPage - 1) / perPage);
+    trackPage_ = std::clamp (trackPage_, 0, pages - 1);
+    auto pager = ruler_.translated (-148, 0).withWidth (148);
+    prevTracks_.setBounds (pager.removeFromLeft (32));
+    nextTracks_.setBounds (pager.removeFromRight (32));
+    prevTracks_.setVisible (pages > 1);
+    nextTracks_.setVisible (pages > 1);
+    prevTracks_.setEnabled (trackPage_ > 0);
+    nextTracks_.setEnabled (trackPage_ + 1 < pages);
+    pageLabel_ = Str (trackPage_ + 1) + " / " + Str (pages);
+    int skip = trackPage_ * perPage, remaining = std::min (perPage, total - skip);
+    for (int i = 0; i < StudioLane::count; ++i)
     {
-        tracks_[i] = area.removeFromTop (area.getHeight() / (3-i)).reduced (0, 2);
+        const bool visible = (mask & (1u << i)) && skip-- <= 0 && remaining > 0;
+        for (auto* b : { &mute_[i], &solo_[i] }) b->setVisible (visible);
+        gain_[i].setVisible (visible);
+        tracks_[i] = {};
+        if (! visible) continue;
+        tracks_[i] = area.removeFromTop (area.getHeight() / remaining--).reduced (0, 2);
         auto strip = tracks_[i].withWidth (148).reduced (8, 0).withSizeKeepingCentre (132, 68);
+        gain_[i].setTooltip (take()->titles[static_cast<size_t> (i)]);
         auto buttons = strip.removeFromTop (30);
         row (buttons.removeFromRight (70), { &mute_[i], &solo_[i] });
         gain_[i].setBounds (strip.removeFromBottom (30));
     }
+    if (tracks_[lane_].isEmpty())
+        for (int i = 0; i < StudioLane::count; ++i)
+            if (! tracks_[i].isEmpty()) { lane_ = i; break; }
+    editNotes_.setEnabled (take() && ! take()->invalidTimeline && ! job_ && vocalLane() >= 0);
 }
 
 void StudioComponent::paintListBoxItem (int i, juce::Graphics& g, int w, int h, bool selected)
@@ -748,12 +917,18 @@ void StudioComponent::paintListBoxItem (int i, juce::Graphics& g, int w, int h, 
         text (g, name.removeFromRight (16), t.folder == pins_[0] ? "A" : "B", kAccentCyan, 15, true, mid);
     text (g, name, t.name, selected ? kAccentCyan : kTextPrimary, 15, selected);
     text (g, inner.removeFromRight (58), stamp (t.frames, t.rate, false), kTextSecondary, 14, false, rightAlign);
+    if (t.mask & ~7)
+    {
+        text (g, inner, Str (std::popcount (static_cast<unsigned> (t.mask))) + u8 (" 轨") +
+              ((t.mask & 8) ? u8 ("  ·  含伴奏") : Str()), kAccentCyan, 13);
+        return;
+    }
     for (int j = 0; j < 3; ++j)
     {
         auto chip = inner.removeFromLeft (36).reduced (1, 2);
         if (! (t.mask & (1 << j))) continue;
         panel (g, chip, colours[j].withAlpha (0.1f));
-        text (g, chip, u8 (labels[j]), colours[j], 12, false, mid);
+        text (g, chip, Stem::title (j), colours[j], 12, false, mid);
     }
 }
 
@@ -778,17 +953,26 @@ void StudioComponent::drawWaves (juce::Graphics& g)
     const auto visible = [this] (Frame p) { return p >= viewFirst_ && p <= viewFirst_ + viewSize_; };
     g.setColour (kControlBg);
     g.fillRect (overview_);
-    for (int i : { 2, 1, 0 })
-    {
-        if (! thumbs_[i]) continue;
-        g.setColour (kTextMuted.withAlpha (.75f));
-        thumbs_[i]->drawChannels (g, overview_.reduced (0, 2), 0., static_cast<double> (t.frames) / t.rate, 1.f);
-        break;
-    }
+
     auto at = [&] (Frame f)
     {
         return overview_.getX() + juce::roundToInt (static_cast<double> (f) * overview_.getWidth() / static_cast<double> (t.frames));
     };
+    for (const auto& clip : edit.timeline.clips (lane_, t.original()))
+    {
+        auto* thumb = thumbs_[lane_].get();
+        if (clip.file.isNotEmpty())
+        {
+            const auto found = imported_.find (clip.file);
+            if (found == imported_.end()) continue;
+            thumb = found->second.get();
+        }
+        const auto region = overview_.withLeft (at (clip.at)).withRight (at (clip.end())).reduced (0, 2);
+        if (! thumb || region.isEmpty()) continue;
+        g.setColour ((clip.file.isEmpty() ? kTextMuted : kAccentEmerald).withAlpha (.75f));
+        thumb->drawChannels (g, region, static_cast<double> (clip.offset) / t.rate,
+                             static_cast<double> (clip.offset + clip.length) / t.rate, 1.f);
+    }
     const auto span = overview_.withLeft (at (viewFirst_)).withRight (at (viewFirst_ + viewSize_));
     g.setColour (kAccentCyan.withAlpha (.15f));
     g.fillRect (span);
@@ -796,29 +980,32 @@ void StudioComponent::drawWaves (juce::Graphics& g)
     g.drawRect (span.withWidth (std::max (2, span.getWidth())));
     g.setColour (kWarningAmber);
     g.fillRect (at (pos_), overview_.getY(), 2, overview_.getHeight());
-    text (g, ruler_.translated (-140, 0).withWidth (130), u8 ("M 静音    S 独听"), kTextSecondary, 13);
-    for (int i = 0; i < 3; ++i)
+    text (g, ruler_.translated (-148, 0).withWidth (148), nextTracks_.isVisible() ? pageLabel_ : u8 ("M 静音    S 独听"),
+          kTextSecondary, 13, false, mid);
+    for (int i = 0; i < StudioLane::count; ++i)
     {
         const bool audible = (edit.audible (t.mask) & (1 << i)) != 0;
         const auto area = tracks_[i];
+        if (area.isEmpty()) continue;
         const auto wave = area.withTrimmedLeft (148);
-        panel (g, area);
-        panel (g, area.withWidth (4).reduced (0, 5), thumbs_[i] ? colours[i] : kBorder);
+        const bool available = thumbs_[i] || i >= StudioLane::upper;
+        panel (g, area, lane_ == i ? kPanelElevated : kPanelSurface);
+        panel (g, area.withWidth (4).reduced (0, 5), available ? trackColour (i) : kBorder);
         text (g, mute_[i].getBounds().translated (-56, 0).withWidth (56),
-              i == 0 && edit.useVersion ? u8 ("重调") : u8 (labels[i]), thumbs_[i] ? colours[i] : kTextMuted, 16, true);
-        g.setColour (audible ? colours[i].withAlpha (0.065f) : kControlBg.withAlpha (0.38f));
+              i == 0 && edit.useVersion ? u8 ("重调") : t.titles[static_cast<size_t> (i)], available ? trackColour (i) : kTextMuted, 16, true);
+        g.setColour (audible ? trackColour (i).withAlpha (0.065f) : kControlBg.withAlpha (0.38f));
         g.fillRect (wave);
-        g.setColour (thumbs_[i] ? colours[i].withAlpha (.6f) : kBorder);
+        g.setColour (available ? trackColour (i).withAlpha (.6f) : kBorder);
         g.fillRect (wave.withHeight (2));
-        if (! thumbs_[i])
+        if (! available)
         {
-            text (g, wave, u8 ("本次未录制") + u8 (labels[i]), kTextMuted, 14, false, mid);
+            text (g, wave, u8 ("本次未录制") + t.titles[static_cast<size_t> (i)], kTextMuted, 14, false, mid);
             continue;
         }
         g.setColour (kBorderLight);
         g.fillRect (wave.withY (wave.getCentreY()).withHeight (1));
-        g.setColour (colours[i].withAlpha (audible ? 0.98f : 0.46f));
-        thumbs_[i]->drawChannels (g, wave.reduced (0, 5), start, end, 1.0f);
+        g.setColour (trackColour (i).withAlpha (audible ? 0.98f : 0.46f));
+        drawClips (g, i, wave, audible);
         g.setColour (kControlBg.withAlpha (0.77f));
         g.fillRect (wave.withRight (xFor (edit.start)));
         g.fillRect (wave.withLeft (xFor (edit.end)));
@@ -832,7 +1019,7 @@ void StudioComponent::drawWaves (juce::Graphics& g)
                 if (x == xFor (edit.start)) env.startNewSubPath (static_cast<float> (x), y);
                 else env.lineTo (static_cast<float> (x), y);
             }
-            g.setColour (colours[i].withAlpha (0.85f));
+            g.setColour (trackColour (i).withAlpha (0.85f));
             g.strokePath (env, juce::PathStrokeType (1.4f));
         }
     }
@@ -894,7 +1081,7 @@ void StudioComponent::paint (juce::Graphics& g)
               stamp (right_, t->rate), kTextSecondary, 14, false, rightAlign);
         const auto n = range_.getSelectedId() == 2 ? right_ - left_ : t->edit.end - t->edit.start;
         text (g, output_.withTrimmedLeft (14).withRight (range_.getX()-6),
-              t->edit.audible (t->mask) ? u8 ("导出时长   ") + stamp (n, t->rate) : u8 ("全部静音，请选择可听轨道"),
+              format_.getSelectedId() == 4 ? u8 ("全部轨道 · 原增益") : t->edit.audible (t->mask) ? u8 ("导出时长   ") + stamp (n, t->rate) : u8 ("全部静音，请选择可听轨道"),
               kTextPrimary, 15, true);
         drawWaves (g);
     }
@@ -904,7 +1091,7 @@ void StudioComponent::paint (juce::Graphics& g)
         auto empty = waves_.withLeft (title_.getX());
         panel (g, empty);
         text (g, empty.translated (0, -18), u8 ("录制你的第一段演唱"), kTextPrimary, 22, true, mid);
-        text (g, empty.translated (0, 18), u8 ("在顶部勾选干声、湿声或混音，点击录音。停止后即可在这里编辑和回听。"), kTextSecondary, 15, false, mid);
+        text (g, empty.translated (0, 18), u8 ("在顶栏「分轨」选择要录制的通道，点击录音。停止后即可在这里编辑和回听。"), kTextSecondary, 15, false, mid);
     }
     if (job_)
     {
@@ -912,13 +1099,13 @@ void StudioComponent::paint (juce::Graphics& g)
         auto bar = notice_.reduced (8, 11).withTrimmedLeft (160).withRight (cancel_.getX()-15);
         panel (g, bar, kPanelElevated);
         panel (g, bar.withWidth (juce::roundToInt (progress * static_cast<float> (bar.getWidth()))), kAccentCyan);
-        text (g, notice_.withWidth (160), (printing_ ? u8 ("正在重调  ") : u8 ("正在导出  ")) +
+        text (g, notice_.withWidth (160), (splicing_ ? u8 ("正在拼接  ") : printing_ ? u8 ("正在重调  ") : u8 ("正在导出  ")) +
               Str (juce::roundToInt (progress * 100)) + "%", kAccentCyan);
     }
     else if (message_.isNotEmpty()) text (g, notice_, message_, bad_ ? kWarningAmber : kTextPrimary);
-    else if (! take() || !(take()->mask & 1))
-        text (g, notice_, u8 ("想在录音后重新调音？请在下次录音前勾选顶部的「干声」。回听仅送至耳机。"), kTextSecondary, 14);
-    else text (g, notice_, u8 ("耳机回听    ·    空格播放 / 暂停    ·    拖动选区    ·    Ctrl / Cmd + 滚轮缩放    ·    拖动概览平移"), kTextSecondary, 13);
+    else if (! take())
+        text (g, notice_, u8 ("想在录音后重新调音？请在顶栏「分轨」中勾选干声。回听仅送至耳机。"), kTextSecondary, 14);
+    else text (g, notice_, u8 ("拖波形选区  ·  拖片段标题移动  ·  拖标题两端裁剪  ·  双击选整段  ·  拼接可替换其他录音的同一段"), kTextSecondary, 13);
 }
 
 void StudioComponent::zoom (double factor, int focusX)
@@ -953,11 +1140,13 @@ void StudioComponent::mouseDown (const juce::MouseEvent& e)
     grabKeyboardFocus();
     anchor_ = std::clamp (frameAt (e.x), take()->edit.start, take()->edit.end);
     dragging_ = false;
+    beginClipDrag (e);
 }
 
 void StudioComponent::mouseDrag (const juce::MouseEvent& e)
 {
     if (navigating_) return navigate (e.x);
+    if (dragIndex_ >= 0) return dragClip (e.x);
     if (anchor_ < 0 || ! take() || (! dragging_ && std::abs (e.getDistanceFromDragStartX()) < 3)) return;
     const auto p = std::clamp (frameAt (e.x), take()->edit.start, take()->edit.end);
     if (p == anchor_) return;
@@ -972,6 +1161,8 @@ void StudioComponent::mouseUp (const juce::MouseEvent&)
 {
     if (navigating_) { navigating_ = false; return; }
     if (anchor_ < 0 || ! take()) return;
+    if (dragIndex_ >= 0 && dragging_) return dropClip();
+    dragIndex_ = -1;
     if (! dragging_)
     {
         pos_ = anchor_;
@@ -999,7 +1190,19 @@ void StudioComponent::mouseWheelMove (const juce::MouseEvent& e, const juce::Mou
 
 bool StudioComponent::keyPressed (const juce::KeyPress& key)
 {
-    if (key != juce::KeyPress::spaceKey || search_.hasKeyboardFocus (true) || ! play_.isEnabled()) return false;
+    if (vocalEditor_ || production_) return false;
+    if (search_.hasKeyboardFocus (true) || ! take()) return false;
+    const auto code = key.getKeyCode();
+    if (key.getModifiers().isCommandDown())
+    {
+        if (code == 'Z') { history (key.getModifiers().isShiftDown()); return true; }
+        if (code == 'C' && copy_.isEnabled()) { copy_.onClick(); return true; }
+        if (code == 'V' && paste_.isEnabled()) { paste_.onClick(); return true; }
+        if (code == 'E' && split_.isEnabled()) { split(); return true; }
+    }
+    if ((code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) && erase_.isEnabled())
+    { erase (key.getModifiers().isShiftDown()); return true; }
+    if (key != juce::KeyPress::spaceKey || ! play_.isEnabled()) return false;
     play_.onClick();
     return true;
 }

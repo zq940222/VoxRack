@@ -596,6 +596,40 @@ public:
             expectEquals (engine->console().rack (1).getTotalLatencySamples(), 142);
         }
 
+        beginTest ("Recording master runs in an isolated worker and survives console snapshot restore");
+        {
+            auto engine = std::make_unique<VoxRackEngine>();
+            engine->prepareForTesting (48000, 128);
+            engine->setStablePluginBuffering (true);
+            auto& desk = engine->console();
+            expect (desk.masterRack (2).applySnapshots ({ slot }, &manager, true));
+            const auto oldPid = desk.masterRack (2).workerProcessId();
+            expectGreaterThan (oldPid, 0);
+            expectEquals (desk.masterRack (2).getTotalLatencySamples(), 263);
+            juce::String error;
+            expect (desk.restore (desk.snapshot(), &manager, error), error);
+            auto& master = desk.masterRack (2);
+            expect (master.workerProcessId() > 0 && master.workerProcessId() != oldPid);
+            expectEquals (master.getTotalLatencySamples(), 263);
+            auto mixer = engine->getMixerParams();
+            mixer.streamLimiterEnabled = false;
+            engine->setMixerParams (mixer);
+            Buffer in (1, 128), monitor (2, 128), out (2, 128);
+            std::fill_n (in.getWritePointer (0), 128, .2f);
+            int processed = 0;
+            for (int i = 0; i < 128; ++i)
+            {
+                engine->processBlockForTesting (in, monitor, out);
+                if (std::abs (out.getSample (0, 100) - .2f) < .0001f &&
+                    std::abs (desk.record().getSample (0, 100) - .1f) < .0001f) ++processed;
+                std::this_thread::sleep_for (2667us);
+            }
+            expectGreaterThan (processed, 100);
+            expect (! master.takeFault());
+            engine->setStablePluginBuffering (false);
+            expectEquals (master.getTotalLatencySamples(), 135);
+        }
+
         beginTest ("Queue saturation must not replay pre-gap audio from a delayed insert");
         {
             FixtureMode mode ("late");

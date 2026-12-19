@@ -113,6 +113,41 @@ struct WorkstationTests final : juce::UnitTest
         desk.mouseUp (down);
         expectWithinAbsoluteError (engine->console().plan().channels[0].gain, 1.f, .001f);
 
+        beginTest ("Bus panel connects channel assignment, sidechain and musician output controls");
+        auto* open = dynamic_cast<juce::TextButton*> (desk.findChildWithID ("busPanelButton"));
+        auto* panel = desk.findChildWithID ("busPanel");
+        expect (open && panel && ! panel->isVisible());
+        if (open && panel)
+        {
+            open->onClick();
+            expect (panel->isVisible());
+            auto* assign = dynamic_cast<juce::ComboBox*> (panel->findChildWithID ("sendGroup"));
+            auto* key = dynamic_cast<juce::ComboBox*> (panel->findChildWithID ("duckKey"));
+            auto* phones = dynamic_cast<juce::TextButton*> (panel->findChildWithID ("phonesB"));
+            expect (assign && key && phones);
+            if (assign && key && phones)
+            {
+                assign->setSelectedId (2, juce::sendNotificationSync);
+                expectEquals (key->getNumItems(), 3);
+                key->setSelectedId (3, juce::sendNotificationSync);
+                phones->onClick();
+                const auto plan = engine->console().plan();
+                expectEquals (plan.channels[0].group, 1);
+                expectEquals (plan.groups[0].key, 1);
+                expect (plan.phones[0].enabled && ! plan.phones[1].enabled);
+                phones->onClick();
+            }
+            for (auto* child : panel->getChildren())
+            {
+                expect (panel->getLocalBounds().contains (child->getBounds()) && child->getHeight() >= 22);
+                for (auto* other : panel->getChildren())
+                    if (child != other && child->getBounds().intersects (other->getBounds()))
+                        expect (false, "Overlapping controls " + child->getName() + " / " + other->getName());
+            }
+            expect (panel->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey)));
+            expect (! panel->isVisible());
+        }
+
         beginTest ("Arrangement docks reflow without touching channel levels or covering controls");
         MicChannelStrip mic (*engine, plugins);
         BgmChannelStrip bgm (*engine);
@@ -214,6 +249,15 @@ struct InterfaceTests final : juce::UnitTest
 
         beginTest ("Check output opens audio settings, respects show lock and fits the compact toolbar");
         TopBarComponent bar;
+        auto* project = bar.findChildWithID ("project");
+        auto* stems = dynamic_cast<juce::TextButton*> (bar.findChildWithID ("stems"));
+        bar.setStemSelection (RecordStemSelection::fromMask (15));
+        bar.setArmedChannels (1 << 10);
+        expect (project && stems && stems->getButtonText().contains ("5"));
+        bar.setRecordingState (true, 1);
+        expect (project && stems && ! project->isEnabled() && ! stems->isEnabled());
+        bar.setRecordingState (false, 0);
+        expect (project && stems && project->isEnabled() && stems->isEnabled());
         auto* check = dynamic_cast<juce::TextButton*> (bar.findChildWithID ("checkOutput"));
         expect (check && ! check->isVisible());
         if (! check) return;

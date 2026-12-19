@@ -14,7 +14,7 @@ public:
     ~VocalComparison();
     void prepare (double rate, int blockSize, int maxLatency);
     void process (const juce::AudioBuffer<float>& dry, juce::AudioBuffer<float>& full,
-                  juce::AudioBuffer<float>* prefix, int delay, bool bypass, bool match) noexcept;
+                  juce::AudioBuffer<float>* prefix, int delay, bool bypass, bool match, int cueDelay = 0) noexcept;
     void scaleReturns (juce::AudioBuffer<float>& fx) const noexcept;
     float inputDb() const { return before_.load(); }
     float outputDb() const { return after_.load(); }

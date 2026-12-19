@@ -5,6 +5,7 @@
 #include <juce_core/juce_core.h>
 #include <juce_events/juce_events.h>
 
+#include "audio/LoopbackProbe.h"
 #include "audio/BackingTrackPlayer.h"
 #include "audio/Soundboard.h"
 #include "audio/MixConsole.h"
@@ -86,6 +87,19 @@ public:
 
     VoxRackEngine();
     ~VoxRackEngine() override;
+
+    // Calibration controls are called from the message thread only.
+    bool startCalibration();
+    bool calibrating() const noexcept { return probing_.load(); }
+    void cancelCalibration();
+    int finishCalibration(); // -2 pending, -1 invalid, otherwise measured samples
+    int measuredRoundTrip() const noexcept { return measuredIo_.load(); }
+    int deviceRoundTrip();
+    int cueProcessingLatency() const noexcept { return streamPreview() ? programLatency_.load() : cueLatency_.load(); }
+    int programLatency() const noexcept { return programLatency_.load(); }
+    void clearCalibration();
+    bool setBackingCompensation (bool enable);
+    bool backingCompensation() const noexcept { return compensate_.load(); }
 
     void checkHeadphones() noexcept { if (! silenced() && ! showLocked()) toneRequest_ = 1; }
     void cancelHeadphones() noexcept { toneRequest_ = -1; }
@@ -234,7 +248,15 @@ private:
     juce::String secondaryOutputDeviceName_;
 
     // Subsystems
-    VocalChannelDsp vocalDsp_;
+    VocalChannelDsp vocalDsp_, cueDsp_;
+    bool earlyActive_ = false;
+    std::atomic<int> cueLatency_ {}, programLatency_ {}, measuredIo_ { -1 };
+    std::atomic<bool> probing_ {}, compensate_ {};
+    LoopbackProbe probe_;
+    std::atomic<unsigned> deviceEpoch_ {};
+    juce::AudioBuffer<float> backingHistory_;
+    int backingPos_ = 0;
+    juce::SmoothedValue<float> backingBlend_;
     VocalFxBus vocalFxBus_, cueFx_;
     Soundboard board_;
     MixConsole console_;
@@ -278,8 +300,8 @@ private:
     juce::AudioBuffer<float> zeroSidechainBuf_;
     juce::AudioBuffer<float> fxBusBuf_;
     juce::AudioBuffer<float> vocalWetBuf_;
-    juce::AudioBuffer<float> bgmBuf_;
-    juce::AudioBuffer<float> cueBackingBuf_;
+    juce::AudioBuffer<float> bgmBuf_, backingStem_;
+    juce::AudioBuffer<float> cueBackingBuf_, phonesVoice_, phonesBacking_;
     juce::AudioBuffer<float> monitorBuf_;
     juce::AudioBuffer<float> streamBuf_;
     juce::AudioBuffer<float> cueFxBuf_, cuePadsBuf_, streamPadsBuf_;

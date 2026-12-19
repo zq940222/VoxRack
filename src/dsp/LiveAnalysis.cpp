@@ -266,7 +266,7 @@ void VocalComparison::prepare (double rate, int blockSize, int maxLatency)
 }
 
 void VocalComparison::process (const juce::AudioBuffer<float>& dry, juce::AudioBuffer<float>& full,
-                               juce::AudioBuffer<float>* prefix, int delay, bool bypass, bool match) noexcept
+                               juce::AudioBuffer<float>* prefix, int delay, bool bypass, bool match, int cueDelay) noexcept
 {
     auto& s = *state_;
     const int length = s.history.getNumSamples();
@@ -275,12 +275,13 @@ void VocalComparison::process (const juce::AudioBuffer<float>& dry, juce::AudioB
     {
         int read = s.pos - delay;
         if (read < 0) read += length;
+        const int cueRead = s.pos >= cueDelay ? s.pos - cueDelay : s.pos + length - cueDelay;
         for (int c = 0; c < 2; ++c)
         {
             const auto raw = dry.getSample (c, i);
             s.history.setSample (c, s.pos, raw);
             s.program.measure (static_cast<size_t> (c), s.history.getSample (c, read), full.getSample (c, i));
-            if (prefix) s.cue.measure (static_cast<size_t> (c), raw, prefix->getSample (c, i));
+            if (prefix) s.cue.measure (static_cast<size_t> (c), s.history.getSample (c, cueRead), prefix->getSample (c, i));
         }
         const auto wet = s.wet.getNextValue();
         s.fx[static_cast<size_t> (i)] = wet;
@@ -290,7 +291,7 @@ void VocalComparison::process (const juce::AudioBuffer<float>& dry, juce::AudioB
         {
             full.setSample (c, i, std::lerp (s.history.getSample (c, read), full.getSample (c, i) * trim, wet));
             if (prefix)
-                prefix->setSample (c, i, std::lerp (dry.getSample (c, i), prefix->getSample (c, i) * cueTrim, wet));
+                prefix->setSample (c, i, std::lerp (s.history.getSample (c, cueRead), prefix->getSample (c, i) * cueTrim, wet));
         }
         if (++s.pos == length) s.pos = 0;
     }

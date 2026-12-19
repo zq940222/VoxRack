@@ -42,6 +42,8 @@ struct SessionState
     double position = 0;
     bool loop = false, protect = false, keysEnabled = false, stablePlugins = false;
     bool load (const juce::File&);
+    juce::var encode() const;
+    bool decode (const juce::var&);
     bool save (const juce::File&) const;
 };
 

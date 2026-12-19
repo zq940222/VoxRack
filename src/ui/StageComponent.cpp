@@ -81,6 +81,30 @@ StageComponent::StageComponent (VoxRackEngine& engine)
     addAndMakeVisible (end_);
     addAndMakeVisible (override_);
     addChildComponent (cue_);
+    addChildComponent (partPanel_);
+    layers_.setComponentID ("partsButton");
+    addAndMakeVisible (layers_);
+    layers_.onClick = [this]
+    {
+        partPanel_.message.clear();
+        partPanel_.sync();
+        partPanel_.setVisible (true);
+        partPanel_.toFront (false);
+    };
+    addAndMakeVisible (crossfade_);
+    crossfade_.setRange (0, 10, .1);
+    crossfade_.setTextBoxStyle (juce::Slider::TextBoxRight, false, 58, 25);
+    crossfade_.setTextValueSuffix (" s");
+    crossfade_.setTooltip (u8 ("切歌交叉淡化时长，0 秒为直接衔接"));
+    crossfade_.onValueChange = [this]
+    {
+        if (auto* song = set_.active())
+        {
+            song->crossfade = crossfade_.getValue();
+            clearNext();
+            dirty_ = 15;
+        }
+    };
     cue_.onProgramChanged = [this] { if (onSync) onSync(); };
     prep_.onClick = [this] { mode (0); };
     check_.onClick = [this] { mode (1); };
@@ -94,6 +118,7 @@ StageComponent::StageComponent (VoxRackEngine& engine)
     {
         const int row = list_.getSelectedRow();
         if (row < 0 || row + delta < 0 || row + delta >= set_.size()) return;
+        clearNext();
         set_.move (row, row + delta);
         refresh();
         list_.selectRow (row + delta);
@@ -106,7 +131,7 @@ StageComponent::StageComponent (VoxRackEngine& engine)
     play_.onClick = [this]
     {
         if (player_.isPlaying()) player_.pause();
-        else if (set_.active()) player_.play();
+        else if (set_.active()) { ensureNext(); player_.play(); }
         else if (set_.size() > 0) select (0, true);
         else choose (addTracks);
     };
@@ -155,6 +180,7 @@ StageComponent::StageComponent (VoxRackEngine& engine)
     end_.addItemList ({ u8 ("曲终停止"), u8 ("自动下一首"), u8 ("单曲循环") }, 1);
     end_.onChange = [this]
     {
+        clearNext();
         if (auto* s = set_.active())
         {
             s->after = static_cast<Song::End> (end_.getSelectedId() - 1);
@@ -303,7 +329,12 @@ void StageComponent::restore (const juce::File& file)
     }
     if (auto* s = set_.active())
     {
-        if (! player_.configure (s->options))
+        if (! s->parts.empty() && ! player_.loadParts (s->parts, s->options, s->after == Song::repeat, player_.getPositionSeconds()))
+        {
+            player_.unload();
+            status (u8 ("伴奏分轨不可用，请检查分轨文件或循环区间"), true);
+        }
+        else if (! player_.configure (s->options))
         {
             s->options.ab = false;
             player_.configure (s->options);
@@ -316,10 +347,24 @@ void StageComponent::restore (const juce::File& file)
     refresh();
 }
 
+void StageComponent::setProject (Setlist songs)
+{
+    queuedIndex_ = failedNext_ = -1;
+    player_.cancelQueue();
+    player_.takeTransition();
+    partPanel_.setVisible (false);
+    set_ = std::move (songs);
+    talking_ = false;
+    changeTrim();
+    applyReverb();
+    scan();
+    refresh();
+}
+
 void StageComponent::save()
 {
     dirty_ = 0;
-    if (local_ != juce::File() && ! set_.save (local_)) status (u8 ("歌单保存失败，请检查目录权限"), true);
+    if (! projectMode_ && local_ != juce::File() && ! set_.save (local_)) status (u8 ("歌单保存失败，请检查目录权限"), true);
 }
 
 void StageComponent::changeTrim()
@@ -407,25 +452,83 @@ void StageComponent::toggleAB()
 
 void StageComponent::seek (double seconds)
 {
+    finishTransition();
     if (! player_.setPositionSeconds (seconds)) return;
     if (auto* song = set_.active(); song && song->options.ab && ! player_.options().ab)
     {
         song->options.ab = false;
         refresh();
     }
+    ensureNext();
+}
+
+void StageComponent::finishTransition()
+{
+    if (! player_.takeTransition()) return;
+    const int index = queuedIndex_;
+    queuedIndex_ = failedNext_ = -1;
+    player_.cancelQueue();
+    if (index >= 0 && index < set_.size() && ! activate (index, false)) player_.pause();
+}
+
+void StageComponent::clearNext()
+{
+    player_.cancelQueue();
+    finishTransition();
+    queuedIndex_ = failedNext_ = -1;
+}
+
+void StageComponent::ensureNext()
+{
+    const auto* song = set_.active();
+    const int index = set_.current + 1;
+    if (! song || player_.queued() || song->after != Song::advance || song->options.ab ||
+        index >= set_.size() || failedNext_ == index || player_.partCount() == 0) return;
+    const auto& next = set_.songs[static_cast<size_t> (index)];
+    if (player_.queue (next.sources(), next.options, next.after == Song::repeat, next.gainDb, song->crossfade, false))
+    {
+        queuedIndex_ = index;
+        list_.repaint();
+    }
+    else
+    {
+        failedNext_ = index;
+        status (u8 ("下一首预载失败，请检查分轨或循环区间  ") + next.title(), true);
+    }
 }
 
 bool StageComponent::select (int index, bool start)
 {
+    finishTransition();
     if (index < 0 || index >= set_.size()) return false;
     auto& song = set_.songs[static_cast<size_t> (index)];
-    if (! player_.loadFile (juce::File (song.path), song.options, song.after == Song::repeat))
+    if (start && player_.isPlaying() && set_.active())
+    {
+        if (queuedIndex_ == index && player_.triggerQueued()) return true;
+        if (! player_.queue (song.sources(), song.options, song.after == Song::repeat, song.gainDb,
+                             set_.active()->crossfade, true))
+        {
+            status (u8 ("切歌失败，已保留当前伴奏  ") + song.title(), true);
+            return false;
+        }
+        queuedIndex_ = index;
+        return true;
+    }
+    clearNext();
+    if (! player_.loadParts (song.sources(), song.options, song.after == Song::repeat))
     {
         status (u8 ("无法载入，请重连伴奏或检查循环区间  ") + song.title(), true);
         return false;
     }
+    return activate (index, start);
+}
+
+bool StageComponent::activate (int index, bool start)
+{
+    auto& song = set_.songs[static_cast<size_t> (index)];
     releaseAutomation();
     releaseReverb();
+    partPanel_.setVisible (false);
     set_.current = index;
     talking_ = false;
     changeTrim();
@@ -435,6 +538,7 @@ bool StageComponent::select (int index, bool start)
     scan();
     refresh();
     if (onSync) onSync();
+    ensureNext();
     if (start && sceneOK) player_.play();
     return sceneOK;
 }
@@ -459,6 +563,9 @@ void StageComponent::refresh()
     const int index = s ? sceneIds_.indexOf (s->scene) : 0;
     scene_.setSelectedItemIndex (index, quiet);
     scene_.setTextWhenNothingSelected (u8 ("场景缺失"));
+    layers_.setEnabled (s != nullptr);
+    crossfade_.setValue (s ? s->crossfade : 0, quiet);
+    crossfade_.setEnabled (s != nullptr && ! engine_.showLocked());
     end_.setSelectedId (s ? s->after + 1 : 1, quiet);
     const auto o = s ? s->options : PlaybackOptions {};
     pitch_.setValue (o.semitones, quiet);
@@ -503,10 +610,11 @@ void StageComponent::scan()
     if (! scanning_) return;
     cancelled_ = std::make_shared<std::atomic<bool>> (false);
     const auto track = juce::File (set_.active()->path);
-    loader_.addJob ([self = SafeStage (this), track, token = cancelled_]
+    const double duration = player_.getLengthSeconds();
+    loader_.addJob ([self = SafeStage (this), track, duration, token = cancelled_]
     {
         if (*token) return;
-        auto bins = Song::waveform (track, [&] { return token->load(); });
+        auto bins = Song::waveform (track, [&] { return token->load(); }, duration);
         juce::MessageManager::callAsync ([self, token, peaks = std::move (bins)] () mutable
         {
             if (*token || ! self) return;
@@ -556,16 +664,25 @@ void StageComponent::filesDropped (const juce::StringArray& paths, int, int)
 void StageComponent::choose (int action)
 {
     const auto row = list_.getSelectedRow();
-    if (action == reconnect && (row < 0 || row >= set_.size())) return;
+    if (action == reconnect && (row < 0 || row >= set_.size() || engine_.showLocked())) return;
+    size_t partIndex = 0;
+    auto title = u8 ("重新定位伴奏");
+    if (action == reconnect)
+    {
+        const auto parts = set_.songs[static_cast<size_t> (row)].sources();
+        for (size_t i = 0; i < parts.size(); ++i)
+            if (! juce::File (parts[i].path).existsAsFile()) { partIndex = i; break; }
+        title += "  " + juce::File (parts[partIndex].path).getFileName();
+    }
     const bool saveAs = action == exportList;
     const bool isList = action == importList || saveAs;
     const char* titles[] = { "添加伴奏", "打开歌单", "另存歌单", "选择同步歌词", "重新定位伴奏" };
-    chooser_ = std::make_unique<juce::FileChooser> (u8 (titles[action]), juce::File(),
+    chooser_ = std::make_unique<juce::FileChooser> (action == reconnect ? title : u8 (titles[action]), juce::File(),
         isList ? "*.json" : action == importLyrics ? "*.lrc" : audioFiles);
     using FB = juce::FileBrowserComponent;
     const int chooserFlags = FB::canSelectFiles | (saveAs ? FB::saveMode | FB::warnAboutOverwriting : FB::openMode)
                       | (action == addTracks ? FB::canSelectMultipleItems : 0);
-    chooser_->launchAsync (chooserFlags, [self = SafeStage (this), action, row, index = set_.current] (const auto& chooser)
+    chooser_->launchAsync (chooserFlags, [self = SafeStage (this), action, row, partIndex, index = set_.current] (const auto& chooser)
     {
         if (! self || chooser.getResults().isEmpty()) return;
         const auto file = chooser.getResults().getFirst();
@@ -581,6 +698,7 @@ void StageComponent::choose (int action)
             if (! next.load (file)) { self->status (u8 ("无法读取歌单，当前列表已保留"), true); return; }
             self->releaseAutomation();
             self->releaseReverb();
+            self->clearNext();
             self->player_.unload();
             self->talking_ = false;
             set = std::move (next);
@@ -593,10 +711,19 @@ void StageComponent::choose (int action)
         }
         else if (action == reconnect)
         {
-            if (row >= set.size()) return;
+            if (row >= set.size() || self->engine_.showLocked()) return;
             auto& song = set.songs[static_cast<size_t> (row)];
+            if (partIndex >= song.sources().size()) return;
             auto previous = song;
-            song.path = file.getFullPathName();
+            if (partIndex == 0) song.path = file.getFullPathName();
+            if (! song.parts.empty()) song.parts[partIndex].path = file.getFullPathName();
+            for (const auto& part : song.parts)
+                if (! juce::File (part.path).existsAsFile())
+                {
+                    self->automationEdited();
+                    self->status (u8 ("仍有分轨缺失，请再次点重连  ") + juce::File (part.path).getFileName(), true);
+                    return;
+                }
             song.options.ab = false;
             if (! self->select (row, false) && self->player_.getTrackPath() != song.path) song = previous;
             self->refresh();
@@ -615,6 +742,7 @@ void StageComponent::remove()
 {
     const auto row = list_.getSelectedRow();
     if (row < 0 || row >= set_.size()) return;
+    clearNext();
     const bool active = row == set_.current;
     if (active)
     {
@@ -718,6 +846,7 @@ void StageComponent::visibilityChanged()
 void StageComponent::tick()
 {
     if (messageTicks_ > 0) --messageTicks_;
+    finishTransition();
     auto* current = set_.active();
     if (! automation_.scene)
         automation_.scene = [this] (const juce::String& id)
@@ -725,7 +854,7 @@ void StageComponent::tick()
             if (! onScene || ! onScene (id)) status (u8 ("自动化场景不可用，已保留原音色"), true);
         };
     const bool running = current && current->automation.enabled && player_.isPlaying();
-    const bool changed = running ? automation_.run (engine_, current->automation, player_.getPositionSeconds())
+    const bool changed = running ? automation_.run (engine_, current->automation, player_.getPositionSeconds(), &set_.macros)
                                  : automation_.stop (engine_);
     if (changed && onSync) onSync();
     if (auto* song = set_.active())
@@ -738,9 +867,12 @@ void StageComponent::tick()
         if (player_.takeFinished() && song->after == Song::advance && set_.current + 1 < set_.size())
             select (set_.current + 1, true);
     }
+    ensureNext();
     if (dirty_ > 0 && --dirty_ == 0) save();
     if (prompter_ && prompter_->isVisible()) prompter_->display.repaint();
     if (! isVisible()) return;
+    crossfade_.setEnabled (set_.active() && ! engine_.showLocked());
+    if (partPanel_.isVisible()) partPanel_.sync();
     if (cue_.isVisible()) cue_.sync();
     mute_.setToggleState (engine_.getMixerParams().micMute, quiet);
     play_.setButtonText (player_.isPlaying() ? u8 ("Ⅱ  暂停") : u8 ("▶  播放"));
@@ -753,6 +885,10 @@ void StageComponent::resized()
     auto nav = body.removeFromTop (35);
     group (nav.removeFromLeft (306), { &prep_, &check_, &live_ });
     group (nav.removeFromRight (348), { &pop_, &talk_, &mute_ });
+    layers_.setBounds (nav.removeFromLeft (100).reduced (3, 0));
+    nav.removeFromLeft (78);
+    crossfade_.setBounds (nav.reduced (4, 2));
+    partPanel_.setBounds (getLocalBounds());
     body.removeFromTop (10);
     footer_ = body.removeFromBottom (34);
     sidebar_ = {};
@@ -819,11 +955,13 @@ void StageComponent::paintListBoxItem (int row, juce::Graphics& g, int w, int h,
           active ? colour : kTextSecondary, juce::Justification::centred);
     box.removeFromRight (6);
     auto name = box.removeFromTop (30);
-    if (row == set_.current + 1)
-        text (g, name.removeFromRight (40), u8 ("下一首"), 11, kAccentEmerald, juce::Justification::centredRight);
+    const bool ready = row == queuedIndex_ && player_.queued();
+    if (ready || row == set_.current + 1)
+        text (g, name.removeFromRight (44), ready ? u8 ("已预载") : u8 ("下一首"), 11, kAccentEmerald, juce::Justification::centredRight);
     text (g, name, song.title(), 16, colour, juce::Justification::centredLeft, true);
     const auto modeName = song.after == Song::advance ? u8 ("连播") : song.after == Song::repeat ? u8 ("循环") : u8 ("停止");
-    text (g, box.translated (0, -4), tuning (song) + "    /    " + modeName, 12, kTextSecondary);
+    text (g, box.translated (0, -4), tuning (song) + "    /    " + modeName
+        + (song.parts.size() > 1 ? "    " + juce::String (int (song.parts.size())) + u8 (" 轨") : juce::String()), 12, kTextSecondary);
 }
 
 void StageComponent::drawLyrics (juce::Graphics& g, Rect box)
@@ -951,6 +1089,7 @@ void StageComponent::mouseUp (const juce::MouseEvent& e)
 
 void StageComponent::paint (juce::Graphics& g)
 {
+    text (g, { 415, 0, 74, 35 }, u8 ("交叉淡化"), 14, kTextSecondary);
     const auto right = juce::Justification::centredRight;
     const auto middle = juce::Justification::centred;
     const auto left = juce::Justification::centredLeft;

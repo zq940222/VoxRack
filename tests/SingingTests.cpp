@@ -43,6 +43,85 @@ struct SingingTests : juce::UnitTest
                 expectWithinAbsoluteError (static_cast<double> (last), hz, std::max (0.1, hz * 0.003));
             }
         }
+        beginTest ("First pitch decision grows with available history instead of waiting for a full bass window");
+        for (int rate : { 44100, 48000, 96000 })
+        {
+            PitchTracker tracker;
+            tracker.prepare (rate);
+            auto attack = tone (rate, 445);
+            for (int i = 0; i < rate * 11 / 1000; ++i) tracker.push (attack.getSample (0, i));
+            expectWithinAbsoluteError (tracker.hz, 445.f, 1.f);
+        }
+        beginTest ("Impulse latency matches the declared tuner delay at common sample rates");
+        for (int rate : { 44100, 48000, 96000, 192000 })
+        {
+            for (bool fast : { false, true })
+            {
+                VocalTune tuner;
+                tuner.prepare (rate);
+                TuneSettings settings;
+                settings.enabled = true;
+                settings.fast = fast;
+                Audio impulse (2, rate/10);
+                impulse.clear();
+                impulse.setSample (0, 500, 0.5f);
+                tuner.process (impulse, settings);
+                const int delay = tuner.latencyFor (settings);
+                expectEquals (tuner.latency(), delay);
+                expect (delay > 0 && delay <= rate * (fast ? 0.003 : 0.015));
+                expectGreaterThan (impulse.getSample (0, 500 + delay), 0.45f);
+                expectEquals (impulse.getMagnitude (1, 0, impulse.getNumSamples()), 0.f);
+                logMessage (juce::String (rate) + (fast ? " fast " : " standard ") + juce::String (delay) + " samples");
+            }
+        }
+        beginTest ("Fast tuning wraps full bass periods for both sharp and flat voices");
+        for (int rate : { 44100, 48000, 96000 })
+        {
+            for (double hz : { 80.5, 84.5, 216., 224. })
+            {
+                VocalTune tuner;
+                tuner.prepare (rate);
+                TuneSettings settings;
+                settings.enabled = settings.fast = true;
+                settings.applyMode (2);
+                auto bass = tone (rate, hz);
+                tuner.process (bass, settings);
+                expectWithinAbsoluteError (measured (bass), hz < 100 ? 82.41 : 220., 2.1);
+                expectGreaterThan (bass.getRMSLevel (0, rate/2, rate/2), 0.12f);
+                expect (std::equal (bass.getReadPointer (0), bass.getReadPointer (0) + rate, bass.getReadPointer (1)));
+            }
+        }
+
+        beginTest ("Standard broadcast with a separate fast cue matches the early and full impulse delays");
+        {
+            VoxRackEngine split;
+            split.prepareForTesting (48000, 127);
+            auto voice = split.getVocalChainParams();
+            voice.tune.enabled = true;
+            voice.tune.fast = false;
+            split.setVocalChainParams (voice);
+            auto mixer = split.getMixerParams();
+            mixer.softwareMonitorEnabled = mixer.lowLatency = true;
+            split.setMixerParams (mixer);
+            Audio pulse (2, 8192), cue (2, 8192), program (2, 8192);
+            pulse.clear();
+            pulse.setSample (0, 4096, 0.25f);
+            split.processBlockForTesting (pulse, cue, program);
+            expectEquals (split.cueProcessingLatency(), 120);
+            expectEquals (split.programLatency(), 696);
+            expectGreaterThan (cue.getSample (0, 4096+120), 0.2f);
+            expectGreaterThan (program.getSample (0, 4096+696), 0.2f);
+            expectLessThan (program.getMagnitude (0, 4096+600), 0.001f);
+            auto singing = tone (48000, 450);
+            voice.tune.applyMode (2);
+            split.setVocalChainParams (voice);
+            split.processBlockForTesting (singing, cue, program);
+            expectGreaterThan (cue.getMagnitude (4096, 4096), 0.1f);
+            split.setStreamPreview (true);
+            split.processBlockForTesting (pulse, cue, program);
+            expectEquals (split.cueProcessingLatency(), split.programLatency());
+            expectGreaterThan (cue.getSample (0, 4096+696), 0.2f);
+        }
         beginTest ("Reject unpitched noise rather than pulling it to a note");
         PitchTracker noise;
         noise.prepare (48000);

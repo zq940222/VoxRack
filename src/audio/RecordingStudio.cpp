@@ -31,6 +31,7 @@ void StudioEdit::validate (Frame length, int mask)
     mute &= mask;
     solo &= mask;
     for (auto& db : gain) db = std::isfinite (db) ? std::clamp (db, -60.0f, 12.0f) : 0;
+    if (! master.valid()) master = {};
     if (! safeVersion (version)) version.clear();
     if (version.isEmpty() || !(mask & 1)) useVersion = false;
 }
@@ -48,23 +49,23 @@ float StudioEdit::envelope (Frame pos) const noexcept
 juce::File StudioTake::source (int i) const
 {
     if (i == 0 && edit.useVersion && safeVersion (edit.version)) return folder.getChildFile (edit.version);
-    return files[i];
+    return i >= 0 && i < Stem::count ? files[i] : juce::File();
 }
 
 std::vector<StudioTake> StudioTake::scan (const juce::File& root, const juce::File& exclude)
 {
     std::vector<StudioTake> takes;
     if (! root.isDirectory()) return takes;
-    const char* names[] { "voxrack_dry.wav", "voxrack_wet.wav", "voxrack_mix.wav" };
     for (const auto& dir : root.findChildFiles (juce::File::findDirectories, false))
     {
         if (dir == exclude) continue;
         StudioTake t;
         t.folder = dir;
         t.name = dir.getFileName();
-        for (int i = 0; i < 3; ++i)
+        const auto titles = juce::JSON::parse (dir.getChildFile ("tracks.json"));
+        for (int i = 0; i < Stem::count; ++i)
         {
-            auto f = dir.getChildFile (names[i]);
+            auto f = dir.getChildFile (Stem::fileName (i));
             if (! f.existsAsFile()) continue;
             auto r = readerFor (f);
             if (! r || r->lengthInSamples <= 0 || !(r->sampleRate >= 8000 && r->sampleRate <= 384000)
@@ -73,10 +74,15 @@ std::vector<StudioTake> StudioTake::scan (const juce::File& root, const juce::Fi
             t.frames = std::max (t.frames, r->lengthInSamples);
             t.mask |= 1 << i;
             t.files[i] = f;
+            auto& name = t.titles[static_cast<size_t> (i)];
+            if (titles.isArray() && i < titles.size()) name = titles[i].toString().substring (0, 48);
+            if (name.isEmpty()) name = Stem::title (i);
         }
         if (! t.mask) continue;
+        t.originalFrames = t.frames;
         auto& edit = t.edit;
-        edit.mute = t.mask & ~((t.mask & 4) ? 4 : (t.mask & 2) ? 2 : 1);
+        // Prefer the finished mix. Without it play the separate parts, never both vocal taps.
+        edit.mute = (t.mask & 4) ? t.mask & ~4 : (t.mask & 2) ? t.mask & 1 : 0;
         edit.end = t.frames;
         const auto meta = juce::JSON::parse (dir.getChildFile ("studio.json"));
         if (meta.isObject() && static_cast<int> (meta["schema"]) == 1)
@@ -84,18 +90,24 @@ std::vector<StudioTake> StudioTake::scan (const juce::File& root, const juce::Fi
             const auto title = meta["name"].toString().trim();
             if (title.isNotEmpty()) t.name = title;
             t.star = meta["star"];
+            if (meta.hasProperty ("timeline"))
+            {
+                t.invalidTimeline = ! edit.timeline.decode (meta["timeline"], t.mask, t.originalFrames);
+                t.frames = edit.timeline.duration (t.originalFrames);
+            }
             edit.start = meta["start"];
             edit.end = meta["end"];
             edit.fadeIn = meta["fadeIn"];
             edit.fadeOut = meta["fadeOut"];
+            edit.master = MasterSettings::decode (meta["master"]);
             edit.solo = meta["solo"];
             edit.mute = meta["mute"];
             edit.version = meta["version"].toString();
             edit.useVersion = meta["useVersion"];
-            if (const auto* levels = meta["levels"].getArray(); levels && levels->size() == 3)
-                for (int i = 0; i < 3; ++i) edit.gain[i] = levels->getReference (i);
+            if (const auto* levels = meta["levels"].getArray(); levels)
+                for (int i = 0; i < StudioLane::count && i < levels->size(); ++i) edit.gain[i] = levels->getReference (i);
         }
-        edit.validate (t.frames, t.mask);
+        t.apply (std::move (edit));
         if (edit.useVersion && ! t.source (0).existsAsFile()) edit.useVersion = false;
         takes.push_back (std::move (t));
     }
@@ -106,10 +118,11 @@ std::vector<StudioTake> StudioTake::scan (const juce::File& root, const juce::Fi
 
 bool StudioTake::save() const
 {
-    if (! folder.isDirectory()) return false;
+    if (! folder.isDirectory() || invalidTimeline) return false;
     juce::var root (new juce::DynamicObject());
     auto& o = *root.getDynamicObject();
     o.setProperty ("schema", 1);
+    if (! edit.timeline.lanes.empty()) o.setProperty ("timeline", edit.timeline.encode());
     o.setProperty ("name", name);
     o.setProperty ("star", star);
     o.setProperty ("start", edit.start);
@@ -117,6 +130,7 @@ bool StudioTake::save() const
     o.setProperty ("fadeIn", edit.fadeIn);
     o.setProperty ("fadeOut", edit.fadeOut);
     o.setProperty ("mute", edit.mute);
+    o.setProperty ("master", edit.master.encode());
     o.setProperty ("solo", edit.solo);
     o.setProperty ("version", edit.version);
     o.setProperty ("useVersion", edit.useVersion);
@@ -132,14 +146,24 @@ bool StudioReader::open (const StudioTake& t)
     edit_ = t.edit;
     edit_.validate (t.frames, t.mask);
     const int active = edit_.audible (t.mask);
-    if (! active || t.frames < 1 || t.rate < 8000) return false;
-    for (int i = 0; i < 3; ++i)
+    readers_.clear();
+    regions_.clear();
+    if (! active || t.frames < 1 || t.rate < 8000 || t.invalidTimeline) return false;
+    for (int i = 0; i < StudioLane::count; ++i)
     {
-        auto& r = stems_[i];
-        r.reset();
         if (! (active & (1 << i))) continue;
-        r = readerFor (t.source (i));
-        if (! r || ! juce::approximatelyEqual (t.rate, r->sampleRate)) return false;
+        for (const auto& clip : edit_.timeline.clips (i, t.original()))
+        {
+            auto file = clip.file.isEmpty() ? t.source (i) : t.folder.getChildFile (clip.file);
+            if (file.isSymbolicLink() || file.getParentDirectory() != t.folder) return false;
+            auto& reader = readers_[file.getFileName()];
+            if (! reader) reader = readerFor (file);
+            if (! reader || ! juce::approximatelyEqual (t.rate, reader->sampleRate)
+                || (clip.file.isNotEmpty() && clip.offset + clip.length > reader->lengthInSamples)) return false;
+            const auto gain = juce::Decibels::decibelsToGain (edit_.gain[i], -60.f)
+                            * juce::Decibels::decibelsToGain (clip.db, -60.f);
+            regions_.push_back ({ clip, reader.get(), gain });
+        }
     }
     return true;
 }
@@ -149,15 +173,23 @@ bool StudioReader::read (Buffer& out, Frame first, int count)
     if (out.getNumChannels() < 2 || count > out.getNumSamples() || first < 0 || count <= 0) return false;
     if (scratch_.getNumSamples() < count) scratch_.setSize (2, count);
     out.clear (0, count);
-    for (int i = 0; i < 3; ++i)
+    for (const auto& region : regions_)
     {
-        const auto& r = stems_[i];
-        if (! r || first >= r->lengthInSamples) continue;
-        const auto n = static_cast<int> (std::min<Frame> (count, r->lengthInSamples - first));
-        if (! r->read (&scratch_, 0, n, first, true, true)) return false;
-        const auto gain = juce::Decibels::decibelsToGain (edit_.gain[i], -60.0f);
+        const auto& c = region.clip;
+        const auto begin = std::max (first, c.at);
+        const auto stop = std::min (first + count, c.end());
+        if (begin >= stop) continue;
+        const auto source = c.offset + begin - c.at;
+        auto* r = region.reader;
+        const int n = static_cast<int> (std::min (stop - begin, r->lengthInSamples - source));
+        if (n <= 0) continue; // A partially recovered take can have shorter stems.
+        if (! r->read (&scratch_, 0, n, source, true, true)) return false;
         for (int ch = 0; ch < 2; ++ch)
-            out.addFrom (ch, 0, scratch_, r->numChannels > 1 ? ch : 0, 0, n, gain);
+        {
+            auto* dst = out.getWritePointer (ch, static_cast<int> (begin - first));
+            const auto* src = scratch_.getReadPointer (r->numChannels > 1 ? ch : 0);
+            for (int j = 0; j < n; ++j) dst[j] += src[j] * region.gain * c.envelope (begin + j);
+        }
     }
     for (int i = 0; i < count; ++i)
     {

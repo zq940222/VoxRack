@@ -5,6 +5,21 @@
 
 namespace voxrack {
 
+juce::String Stem::fileName (int i)
+{
+    const char* base[] { "dry", "wet", "mix", "backing" };
+    const auto id = i < firstExtra ? juce::String (base[i]) : i == pads ? juce::String ("pads")
+        : "channel_" + juce::String (i - firstExtra + 1).paddedLeft ('0', 2);
+    return "voxrack_" + id + ".wav";
+}
+
+juce::String Stem::title (int i)
+{
+    const char* base[] { "干声", "湿声", "混音", "伴奏" };
+    return i < firstExtra ? juce::String::fromUTF8 (base[i]) : i == pads ? juce::String::fromUTF8 ("音效板")
+        : juce::String::fromUTF8 ("通道 ") + juce::String (i - firstExtra + 1);
+}
+
 MultiStemRecorder::MultiStemRecorder()
 {
     prepare (48000.0, 512);
@@ -32,12 +47,12 @@ void MultiStemRecorder::prepare (double sampleRate, int /*maxBlockSize*/)
 
 bool MultiStemRecorder::startRecording (const juce::File& baseDir,
                                         RecordStemSelection selection,
-                                        int vocalChainLatencySamples)
+                                        int vocalChainLatencySamples, const Stem::Names& names)
 {
     const juce::ScopedLock lock (stateMutex_);
     stopRecordingLocked();
 
-    if (! selection.recordDry && ! selection.recordWet && ! selection.recordMix)
+    if (! selection.mask())
         return false;
 
     if (baseDir == juce::File())
@@ -77,18 +92,27 @@ bool MultiStemRecorder::startRecording (const juce::File& baseDir,
     dryDelaySamples_ = static_cast<size_t> (std::clamp (vocalChainLatencySamples, 0, kMaxLatencySamples));
 
     decltype (writers_) writers;
-    const bool enabled[] = { selection.recordDry, selection.recordWet, selection.recordMix };
-    const char* names[] = { "voxrack_dry.wav", "voxrack_wet.wav", "voxrack_mix.wav" };
-    for (size_t i = 0; i < writers.size(); ++i)
+    int channels = 0;
+    juce::Array<juce::var> titles;
+    for (int i = 0; i < Stem::count; ++i)
     {
-        if (! enabled[i])
-            continue;
-        writers[i] = createWriter (sessionDir.getChildFile (names[i]), sampleRate_);
-        if (! writers[i])
-            return false;
+        const auto k = static_cast<size_t> (i);
+        titles.add (names[k].isEmpty() ? Stem::title (i) : names[k]);
+        if (! (selection.mask() & (1 << i))) continue;
+        writers[k] = createWriter (sessionDir.getChildFile (Stem::fileName (i)), sampleRate_);
+        if (! writers[k]) return false;
+        queueChannels_[k] = channels;
+        channels += 2;
     }
-
-    queuedAudio_.setSize (6, fifo_.getTotalSize());
+    if (! sessionDir.getChildFile ("tracks.json").replaceWithText (juce::JSON::toString (juce::var (titles))))
+        return false;
+    if (selection.recordBacking)
+    {
+        backingDelay_.setSize (2, kMaxLatencySamples + juce::roundToInt (sampleRate_ * .25) + 1);
+        backingDelay_.clear();
+        backingWrite_ = 0;
+    }
+    queuedAudio_.setSize (channels, fifo_.getTotalSize());
     fifo_.reset();
     // The elapsed time belongs to the take, even after a device rate change.
     recordedSamples_.store (0, std::memory_order_relaxed);
@@ -100,6 +124,7 @@ bool MultiStemRecorder::startRecording (const juce::File& baseDir,
     writerThread_.addTimeSliceClient (this);
     lastRecordingDirectory_ = sessionDir;
 
+    mask_ = selection.mask();
     recording_.store (true, std::memory_order_seq_cst);
     return true;
 }
@@ -113,6 +138,7 @@ void MultiStemRecorder::stopRecording()
 void MultiStemRecorder::stopRecordingLocked()
 {
     recording_.store (false, std::memory_order_seq_cst);
+    mask_ = 0;
 
     while (inFlightCallbacks_.load (std::memory_order_seq_cst) > 0)
         std::this_thread::yield();
@@ -145,7 +171,7 @@ int MultiStemRecorder::useTimeSlice()
         {
             if (! writers_[i])
                 continue;
-            const auto ch = static_cast<int> (2 * i);
+            const int ch = queueChannels_[i];
             const float* channels[] = { queuedAudio_.getReadPointer (ch, start),
                                         queuedAudio_.getReadPointer (ch + 1, start) };
             if (! writers_[i]->writeFromFloatArrays (channels, 2, count))
@@ -189,7 +215,8 @@ juce::File MultiStemRecorder::getLastRecordingDirectory() const
 void MultiStemRecorder::pushAudioBlock (const juce::AudioBuffer<float>& dryVocal,
                                         const juce::AudioBuffer<float>& wetVocal,
                                         const juce::AudioBuffer<float>& fullMix,
-                                        int currentLatencySamples) noexcept
+                                        int currentLatencySamples,
+                                        const Stem::Inputs& sources, int backingOffset) noexcept
 {
     if (! recording_.load (std::memory_order_acquire))
         return;
@@ -204,11 +231,31 @@ void MultiStemRecorder::pushAudioBlock (const juce::AudioBuffer<float>& dryVocal
 
     if (currentLatencySamples >= 0)
         dryDelaySamples_ = static_cast<size_t> (std::min (currentLatencySamples, kMaxLatencySamples));
-    const juce::AudioBuffer<float>* inputs[] = { &dryVocal, &wetVocal, &fullMix };
-    int count = 0;
-    for (size_t i = 0; i < writers_.size(); ++i)
-        if (writers_[i])
-            count = std::max (count, inputs[i]->getNumSamples());
+    auto inputs = sources;
+    inputs[Stem::dry] = &dryVocal;
+    inputs[Stem::wet] = &wetVocal;
+    inputs[Stem::mix] = &fullMix;
+    const int count = std::max ({ dryVocal.getNumSamples(), wetVocal.getNumSamples(), fullMix.getNumSamples() });
+    const auto delayBacking = [&] (int offset, int length, int destination)
+    {
+        if (! writers_[Stem::backing]) return;
+        const int size = backingDelay_.getNumSamples();
+        const int lag = static_cast<int> (dryDelaySamples_) + std::clamp (backingOffset, 0, size - kMaxLatencySamples - 1);
+        const auto* source = inputs[Stem::backing];
+        for (int i = 0; i < length; ++i)
+        {
+            const int read = backingWrite_ >= lag ? backingWrite_ - lag : backingWrite_ + size - lag;
+            for (int c = 0; c < 2; ++c)
+            {
+                const float x = source && source->getNumChannels() > c && offset+i < source->getNumSamples()
+                    ? source->getSample (c, offset+i) : 0.f;
+                backingDelay_.setSample (c, backingWrite_, x);
+                if (destination >= 0)
+                    queuedAudio_.setSample (queueChannels_[Stem::backing]+c, destination+i, backingDelay_.getSample (c, read));
+            }
+            if (++backingWrite_ == size) backingWrite_ = 0;
+        }
+    };
 
     if (writeError_.load() || fifo_.getFreeSpace() < count)
     {
@@ -226,6 +273,7 @@ void MultiStemRecorder::pushAudioBlock (const juce::AudioBuffer<float>& dryVocal
                 delayWritePos_ = (delayWritePos_ + 1) & kDelayRingMask;
             }
         }
+        delayBacking (0, count, -1);
         droppedSamples_.fetch_add (count, std::memory_order_relaxed);
         inFlightCallbacks_.fetch_sub (1, std::memory_order_release);
         return;
@@ -240,13 +288,17 @@ void MultiStemRecorder::pushAudioBlock (const juce::AudioBuffer<float>& dryVocal
                 return;
             for (size_t i = 0; i < writers_.size(); ++i)
             {
-                if (! writers_[i])
+                if (! writers_[i] || i == Stem::backing) continue;
+                if (! inputs[i])
+                {
+                    for (int c = 0; c < 2; ++c) queuedAudio_.clear (queueChannels_[i]+c, start, length);
                     continue;
+                }
                 const auto& input = *inputs[i];
                 const int available = std::clamp (input.getNumSamples() - offset, 0, length);
                 for (int channel = 0; channel < 2; ++channel)
                 {
-                    auto* dst = queuedAudio_.getWritePointer (static_cast<int> (2 * i) + channel, start);
+                    auto* dst = queuedAudio_.getWritePointer (queueChannels_[i] + channel, start);
                     const int src = std::min (channel, input.getNumChannels() - 1);
                     const int copied = src >= 0 ? available : 0;
                     if (copied > 0)
@@ -255,6 +307,7 @@ void MultiStemRecorder::pushAudioBlock (const juce::AudioBuffer<float>& dryVocal
                 }
             }
 
+            delayBacking (offset, length, start);
             if (writers_[0])
             {
                 auto* left = queuedAudio_.getWritePointer (0, start);

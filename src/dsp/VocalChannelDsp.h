@@ -22,7 +22,8 @@ public:
     void prepare (double sampleRate, int maxBlockSize, int numChannels);
     void reset();
     void setParams (const VocalChainParams& params);
-    void process (juce::AudioBuffer<float>& buffer, LiveAnalysis* analysis = nullptr, VocalTune* pitch = nullptr);
+    void process (juce::AudioBuffer<float>& buffer, LiveAnalysis* analysis = nullptr, VocalTune* pitch = nullptr,
+                  juce::AudioBuffer<float>* early = nullptr);
     struct Meter
     {
         float inputDb = -100, outputDb = -100;

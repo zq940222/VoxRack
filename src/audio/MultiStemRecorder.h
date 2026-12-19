@@ -13,11 +13,32 @@
 
 namespace voxrack {
 
+// Fixed file IDs preserve legacy dry/wet/mix masks. Slots 4..15 mirror the desk.
+struct Stem
+{
+    enum { dry, wet, mix, backing, firstExtra, pads = 16, count };
+    static juce::String fileName (int);
+    static juce::String title (int);
+    using Names = std::array<juce::String, count>;
+    using Inputs = std::array<const juce::AudioBuffer<float>*, count>;
+};
+
 struct RecordStemSelection
 {
     bool recordDry = false;
     bool recordWet = true;
     bool recordMix = true;
+    bool recordBacking = false, recordPads = false;
+    int channels = 0;
+    int mask() const noexcept
+    {
+        return (recordDry ? 1 : 0) | (recordWet ? 2 : 0) | (recordMix ? 4 : 0) |
+               (recordBacking ? 8 : 0) | (channels & 0xfff0) | (recordPads ? 1 << Stem::pads : 0);
+    }
+    static RecordStemSelection fromMask (int m)
+    {
+        return { bool (m & 1), bool (m & 2), bool (m & 4), bool (m & 8), bool (m & (1 << Stem::pads)), m & 0xfff0 };
+    }
 };
 
 class MultiStemRecorder : private juce::TimeSliceClient
@@ -32,11 +53,12 @@ public:
 
     bool startRecording (const juce::File& baseDir,
                          RecordStemSelection selection,
-                         int vocalChainLatencySamples);
+                         int vocalChainLatencySamples, const Stem::Names& names = {});
 
     void stopRecording();
 
     bool isRecording() const noexcept;
+    int activeMask() const noexcept { return mask_.load(); }
     int64_t getDroppedSamples() const noexcept { return droppedSamples_.load(); }
     int getQueuedFrames() const noexcept { return fifo_.getNumReady(); }
     bool hasWriteError() const noexcept { return writeError_.load(); }
@@ -46,7 +68,8 @@ public:
     void pushAudioBlock (const juce::AudioBuffer<float>& dryVocal,
                          const juce::AudioBuffer<float>& wetVocal,
                          const juce::AudioBuffer<float>& fullMix,
-                         int currentLatencySamples = -1) noexcept;
+                         int currentLatencySamples = -1,
+                         const Stem::Inputs& sources = {}, int backingOffset = 0) noexcept;
 
 private:
     static constexpr size_t kDelayRingSize = 32768; // Power of 2 >= kMaxLatencySamples + 1
@@ -62,12 +85,15 @@ private:
     mutable juce::CriticalSection stateMutex_; // Non-RT threads only (never acquired in pushAudioBlock)
 
     // One reservation covers every selected stem. Only the background consumer touches files.
-    std::array<std::unique_ptr<juce::AudioFormatWriter>, 3> writers_;
+    std::array<std::unique_ptr<juce::AudioFormatWriter>, Stem::count> writers_;
     juce::AbstractFifo fifo_ { kWriterFifoSamples + 1 };
-    juce::AudioBuffer<float> queuedAudio_;
+    juce::AudioBuffer<float> queuedAudio_, backingDelay_;
+    int backingWrite_ = 0;
+    std::array<int, Stem::count> queueChannels_ {};
     std::atomic<int64_t> droppedSamples_ { 0 };
     std::atomic<bool> writeError_ { false };
 
+    std::atomic<int> mask_ {};
     std::atomic<bool> recording_ { false };
     std::atomic<int> inFlightCallbacks_ { 0 };
     std::atomic<int64_t> recordedSamples_ { 0 };

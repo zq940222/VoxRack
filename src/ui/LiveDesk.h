@@ -24,6 +24,7 @@ private:
     using Rect = juce::Rectangle<int>;
     using Str = juce::String;
     using Button = juce::TextButton;
+    float currentValue (LiveAction) const;
     void tab (int);
     void sync();
     void command (const LiveCommand&);
@@ -57,7 +58,22 @@ private:
     int page_ = 0, flash_ = 0, divider_ = 0, songIndex_ = -1;
     double cursor_ = 0;
     bool learning_ = false, dragging_ = false;
-    Button tabs_[4], guard_ { u8 ("演出锁") }, emergency_ { u8 ("紧急静音") }, snapshot_ { u8 ("保存检查点") }, recall_ { u8 ("恢复检查点") },
+    struct MacroPanel final : juce::Component
+    {
+        explicit MacroPanel (LiveDesk&);
+        void sync();
+        void edit (size_t);
+        void resized() override;
+        void paint (juce::Graphics&) override;
+        LiveDesk& desk;
+        size_t selected = 0;
+        Button select[4], arm { u8 ("录制宏") }, play { u8 ("播放") };
+        juce::Slider knobs[4], from[7], to[7];
+        juce::ToggleButton enabled[7];
+    };
+    std::array<float,4> macroValues_ {};
+    MacroPanel macros_ { *this };
+    Button tabs_[5], guard_ { u8 ("演出锁") }, emergency_ { u8 ("紧急静音") }, snapshot_ { u8 ("保存检查点") }, recall_ { u8 ("恢复检查点") },
         actions_[10], pads_[8], scan_ { u8 ("刷新设备") }, learn_ { u8 ("开始学习") },
         remove_ { u8 ("移除映射") }, pickup_ { u8 ("软接管") }, invert_ { u8 ("反向") },
         start_ { u8 ("开启遥控") }, rotate_ { u8 ("更换配对码") }, copy_ { u8 ("复制网址") },

@@ -26,7 +26,7 @@ Str stamp (double sec)
 {
     return Str (static_cast<int> (sec)/60).paddedLeft ('0', 2)+":"+Str (std::fmod (sec,60.),2).paddedLeft ('0',5);
 }
-Str unit (A a) { return a == A::tune ? "%" : " dB"; }
+Str unit (A a) { return a == A::tune || Control::macro (a) ? "%" : " dB"; }
 void group (Rect r, std::initializer_list<juce::Component*> items)
 {
     auto n = static_cast<int> (items.size());
@@ -41,8 +41,10 @@ LiveDesk::LiveDesk (VoxRackEngine& e, StageComponent& stage, juce::File storage)
         addAndMakeVisible (b);
         b.setColour (Button::buttonOnColourId, kAccentCyan);
     };
-    const char* titles[] { "演出总览", "MIDI 映射", "手机遥控", "歌曲自动化" };
-    for (int i = 0; i < 4; ++i)
+    const char* titles[] { "演出总览", "MIDI 映射", "手机遥控", "歌曲自动化", "宏控制" };
+    addChildComponent (macros_);
+    tabs_[4].setComponentID ("macroTab");
+    for (int i = 0; i < 5; ++i)
     {
         add (tabs_[i]);
         tabs_[i].getProperties().set ("quiet", true);
@@ -136,7 +138,7 @@ LiveDesk::LiveDesk (VoxRackEngine& e, StageComponent& stage, juce::File storage)
         if (Control::automated (static_cast<A> (i))) lane_.addItem (Control::title (static_cast<A> (i)), i+1);
     lane_.setSelectedId (1, quiet);
     lane_.onChange = [this] { laneChanged(); };
-    curve_.addItemList ({ u8 ("线性过渡"), u8 ("阶梯保持") },1);
+    curve_.addItemList ({ u8 ("线性过渡"), u8 ("阶梯保持"), u8 ("平滑过渡") },1);
     curve_.setSelectedId (1, quiet);
     for (auto* s : { &value_, &time_ })
     {
@@ -160,7 +162,7 @@ LiveDesk::LiveDesk (VoxRackEngine& e, StageComponent& stage, juce::File storage)
     {
         cursor_ = player_.getPositionSeconds();
         time_.setValue (cursor_, quiet);
-        if (lane() != A::scene) value_.setValue (Control::read (engine_,lane()), quiet);
+        if (lane() != A::scene) value_.setValue (currentValue (lane()), quiet);
         else scene_.setSelectedItemIndex (ids_.indexOf (active_), quiet);
         repaint();
     };
@@ -199,6 +201,17 @@ void LiveDesk::setScenes (const std::vector<ScenePreset>& factory, const std::ve
     for (auto* c : { &scene_, &presets_ }) { c->clear (quiet); c->addItemList (names_,1); }
     if (ids_.size()) scene_.setSelectedId (1, quiet);
 }
+float LiveDesk::currentValue (A a) const
+{
+    if (! Control::macro (a)) return Control::read (engine_, a);
+    if (auto* s = stage_.songs().active(); s && player_.isPlaying() && s->automation.enabled)
+    {
+        const auto t = player_.getPositionSeconds();
+        if (s->automation.at (a, t)) return s->automation.value (a, t);
+    }
+    return macroValues_[MacroBank::index (a)];
+}
+
 void LiveDesk::command (const LiveCommand& cmd)
 {
     const auto a = cmd.action;
@@ -210,10 +223,47 @@ void LiveDesk::command (const LiveCommand& cmd)
     if (engine_.silenced()) return status (u8 ("已紧急静音，请先在电脑恢复输出"));
     const bool lock = engine_.showLocked();
     auto& set = stage_.songs();
-    if (Control::continuous (a))
+    const auto controlled = [&] (A target)
     {
-        if (auto* song = set.active(); song && song->automation.enabled && player_.isPlaying()
-            && song->automation.at (a, player_.getPositionSeconds()))
+        auto* song = set.active();
+        if (! song || ! song->automation.enabled || ! player_.isPlaying()) return false;
+        const double t = player_.getPositionSeconds();
+        if (song->automation.at (target, t)) return true;
+        if (target > A::tune) return false;
+        for (size_t i = 0; i < set.macros.routes.size(); ++i)
+            if (set.macros.routes[i][static_cast<size_t> (target)].enabled && song->automation.at (MacroBank::action (i), t))
+                return true;
+        return false;
+    };
+    if (Control::macro (a))
+    {
+        auto* song = set.active();
+        const auto time = player_.getPositionSeconds();
+        if (macros_.arm.getToggleState() && ! lock && song && player_.isPlaying()
+            && songIndex_ == set.current && path_ == player_.getTrackPath())
+        {
+            if (! song->automation.put ({ time, a, cmd.value, true, {} }))
+            {
+                macros_.arm.setToggleState (false, quiet);
+                return status (u8 ("宏录制已停止，请检查点数上限或参数"));
+            }
+            song->automation.enabled = true;
+            stage_.automationEdited();
+        }
+        else
+        {
+            if (controlled (a)) return status (u8 ("该宏正由自动化控制，点击「录制宏」可写入"));
+            auto manual = set.macros;
+            auto& routes = manual.routes[MacroBank::index (a)];
+            for (size_t i = 0; i < routes.size(); ++i)
+                if (routes[i].enabled && controlled (static_cast<A> (i))) routes[i].enabled = false;
+            if (! manual.apply (engine_, a, cmd.value)) return status (u8 ("该宏没有可手动控制的目标，请检查映射与自动化"));
+            macroValues_[MacroBank::index (a)] = cmd.value;
+        }
+    }
+    else if (Control::continuous (a))
+    {
+        if (controlled (a))
             return status (u8 ("此推子正由歌曲自动化控制，请先关闭自动化"));
         if (! Control::set (engine_, a, cmd.value)) return status (u8 ("演出锁已保护总音量"));
     }
@@ -331,7 +381,7 @@ void LiveDesk::midiEvent (const juce::MidiMessage& m)
     }
     if (auto* r = map_.match (m))
     {
-        if (auto cmd = map_.read (m, Control::read (engine_,r->action))) command (*cmd);
+        if (auto cmd = map_.read (m, currentValue (r->action))) command (*cmd);
         else if (r->pickup && Control::continuous (r->action)) lastMidi_ += u8 ("   等待软接管");
     }
 }
@@ -355,6 +405,11 @@ void LiveDesk::publish()
     {
         const auto a = static_cast<A> (i);
         levels.getDynamicObject()->setProperty (Control::key (a), Control::read (engine_,a));
+    }
+    for (size_t i = 0; i < macroValues_.size(); ++i)
+    {
+        const auto a = MacroBank::action (i);
+        levels.getDynamicObject()->setProperty (Control::key (a), currentValue (a));
     }
     s.setProperty ("levels",levels);
     s.setProperty ("lock",engine_.showLocked());
@@ -388,7 +443,7 @@ void LiveDesk::laneChanged()
     curve_.setEnabled (numeric);
     value_.setRange (Control::min (a), Control::max (a),0.1);
     value_.setTextValueSuffix (unit (a));
-    value_.setValue (Control::read (engine_,a), quiet);
+    value_.setValue (currentValue (a), quiet);
     repaint();
 }
 void LiveDesk::writePoint (double seconds, float value)
@@ -398,7 +453,7 @@ void LiveDesk::writePoint (double seconds, float value)
     const auto a = lane();
     if (a == A::scene && scene_.getSelectedItemIndex() < 0) return status (u8 ("请选择有效场景"));
     const auto scene = a == A::scene ? ids_[scene_.getSelectedItemIndex()] : Str();
-    if (! song->automation.put ({ seconds,a,a == A::scene ? 0.f : value,a != A::scene && curve_.getSelectedId() == 1,scene }))
+    if (! song->automation.put ({ seconds,a,a == A::scene ? 0.f : value,a != A::scene && curve_.getSelectedId() != 2,scene, curve_.getSelectedId() == 3 }))
         return status (u8 ("无法写入，请检查场景或自动化点数量"));
     stage_.automationEdited();
     refreshList();
@@ -440,7 +495,7 @@ void LiveDesk::selectedRowsChanged (int i)
         laneChanged();
         time_.setValue (cursor_ = p.time, quiet);
         value_.setValue (p.value,quiet);
-        curve_.setSelectedId (p.linear ? 1 : 2, quiet);
+        curve_.setSelectedId (p.smooth ? 3 : p.linear ? 1 : 2, quiet);
         if (p.action == A::scene) scene_.setSelectedItemIndex (ids_.indexOf (p.scene),quiet);
         repaint();
     }
@@ -466,14 +521,16 @@ void LiveDesk::paintListBoxItem (int i, juce::Graphics& g, int width, int height
         text (g,row.removeFromLeft (90),Control::title (p.action));
         const int scene = ids_.indexOf (p.scene);
         text (g,row,p.action == A::scene ? (scene < 0 ? u8 ("场景缺失") : names_[scene]) :
-              Str (p.value,1)+unit (p.action)+(p.linear ? u8 ("  线性") : u8 ("  保持")),14,kTextSecondary,false,right);
+              Str (p.value,1)+unit (p.action)+(p.smooth ? u8 ("  平滑") : p.linear ? u8 ("  线性") : u8 ("  保持")),14,kTextSecondary,false,right);
     }
 }
 void LiveDesk::tab (int page)
 {
     page_ = page;
     learning_ = dragging_ = false;
-    for (int i=0;i<4;++i) tabs_[i].setToggleState (page == i,quiet);
+    macros_.setVisible (page == 4);
+    if (page != 4) macros_.arm.setToggleState (false, quiet);
+    for (int i=0;i<5;++i) tabs_[i].setToggleState (page == i,quiet);
     for (auto& s : levels_) s.setVisible (page == 0);
     for (auto& b : actions_) b.setVisible (page == 0);
     for (auto& b : pads_) b.setVisible (page == 0);
@@ -506,6 +563,7 @@ void LiveDesk::tab (int page)
 void LiveDesk::visibilityChanged()
 {
     learning_ = dragging_ = false;
+    if (! isVisible()) macros_.arm.setToggleState (false, quiet);
     if (isVisible()) { songIndex_ = -2; tab (page_); }
 }
 void LiveDesk::sync()
@@ -517,6 +575,7 @@ void LiveDesk::sync()
     auto& set = stage_.songs();
     if (songIndex_ != set.current || path_ != player_.getTrackPath() || songs_.getNumItems() != set.size())
     {
+        macros_.arm.setToggleState (false, quiet);
         songIndex_ = set.current;
         path_ = player_.getTrackPath();
         songs_.clear (quiet);
@@ -563,6 +622,7 @@ void LiveDesk::sync()
         copy_.setEnabled (on);
         rotate_.setEnabled (on);
     }
+    if (page_ == 4) macros_.sync();
     if (page_ == 3)
     {
         auto* s = set.active();
@@ -599,6 +659,7 @@ void LiveDesk::resized()
     group (nav.removeFromRight (240), { &snapshot_, &recall_ });
     footer_ = r.removeFromBottom (34);
     body_ = r.reduced (2,6);
+    macros_.setBounds (body_);
     auto content = body_.reduced (12);
     if (page_ == 0)
     {
@@ -710,7 +771,20 @@ void LiveDesk::drawLane (juce::Graphics& g)
         if (last)
         {
             const float dest = last->linear ? y (p.value) : y (last->value);
-            g.drawLine (x (last->time),y (last->value),x (p.time),dest,2);
+            if (last->linear && last->smooth)
+            {
+                float px = x (last->time), py = y (last->value);
+                for (int i = 1; i <= 16; ++i)
+                {
+                    const float t = float (i) / 16.f;
+                    const float nx = std::lerp (x (last->time), x (p.time), t);
+                    const float ny = std::lerp (y (last->value), dest, t*t*(3.f - 2.f*t));
+                    g.drawLine (px, py, nx, ny, 2);
+                    px = nx;
+                    py = ny;
+                }
+            }
+            else g.drawLine (x (last->time),y (last->value),x (p.time),dest,2);
             if (! last->linear) g.drawLine (x (p.time),dest,x (p.time),y (p.value),2);
         }
         g.fillEllipse (x (p.time)-5,y (p.value)-5,10,10);
@@ -841,7 +915,9 @@ void LiveDesk::paint (juce::Graphics& g)
     const char* hints[] { "检查点保留本次演出的混音和音色。开启演出锁可保护设备、输入增益、总音量和录音。",
         "映射自动保存在本机。选择右侧映射可修改软接管、反向或移除绑定。",
         "手机可触发紧急静音。恢复输出和解除演出锁只能在电脑操作。",
-        "黄色为播放位置，紫色为编辑位置。相同参数和时间的点会被替换，过渡方式由起点决定。" };
+        "黄色为播放位置，紫色为编辑位置。相同参数和时间的点会被替换，过渡方式由起点决定。",
+        "宏映射随歌单保存。暂停、切歌或离开本页会停止录制，已写入的点可在歌曲自动化中修改。" };
+    static_assert (std::size (hints) == std::extent_v<decltype (tabs_)>);
     text (g,footer_.reduced (10,0),engine_.silenced() ? u8 ("输出已静音，播放与录音继续。请在电脑确认后恢复。") :
           flash_ ? message_ : u8 (hints[page_]),14,engine_.silenced() ? kWarningAmber : flash_ ? kAccentCyan : kTextSecondary);
 }

@@ -13,6 +13,9 @@ public:
     std::function<void()> onSettings, onPlugins, onVoice, onBacking, onPads;
     void restore (const juce::File&, bool safeStart = false);
     void save();
+    int armedChannels() const;
+    void armChannels (int mask);
+    void refreshProject();
     void tick();
     void checkPluginFaults();
     bool returnEnabled() const { return p_.returnEnabled; }
@@ -33,7 +36,9 @@ private:
     void channelsMenu();
     void optionsMenu();
     void inputMenu();
-    void pluginMenu (int);
+    void pluginMenu (int slot, int index, juce::Component& anchor);
+    PluginRack& insertRack (int index);
+    juce::String insertName (int index) const;
     void browseEffects (int channel, int slot);
     void toggleRoute (int channel, int bus);
     void setPan (int channel, int x);
@@ -68,6 +73,28 @@ private:
         prev_ { u8 ("←") }, next_ { u8 ("→") }, more_ { u8 ("选项") }, input_, group_, play_, stop_ { u8 ("停止") },
         eq_ { "EQ" }, comp_ { "COMP" }, inserts_[4], bank_, mute_[4], devices_[3], call_, settings_ { u8 ("主设备设置") };
     juce::Slider knobs_[7], buses_[5];
+    juce::TextButton busesButton_ { u8 ("总线与发送") };
+    class BusPanel final : public juce::Component
+    {
+    public:
+        explicit BusPanel (ConsoleComponent&);
+        void open();
+        void sync();
+        void resized() override;
+        void paint (juce::Graphics&) override;
+        bool keyPressed (const juce::KeyPress&) override;
+    private:
+        ConsoleComponent& owner;
+        int channel = 0, group = 0, master = 1;
+        enum Control { reverb, echo, cueB, cueC, returnA, returnB, delayTime, feedback,
+                       gain, pan, threshold, depth, release, levelB, levelC, controlCount };
+        float& value (int);
+        juce::ComboBox source, assign, bus, key, target;
+        juce::Slider levels[controlCount];
+        juce::TextButton done { u8 ("返回混音台") }, pre[2], enabled[2], mute { u8 ("静音") }, routes[4], slots[4];
+        Rect columns[3], headings[6], labels[controlCount], statusBox, meterBox, pdc;
+    };
+    BusPanel panel_ { *this };
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ConsoleComponent)
 };
 }

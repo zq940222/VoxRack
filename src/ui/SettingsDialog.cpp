@@ -19,7 +19,7 @@ public:
         : engine_ (engine),
           deviceSelector_ (engine.getPrimaryDeviceManager(),
                            0, 32,  // min/max input channels
-                           0, 8,   // min/max output channels
+                           0, 10,  // min/max output channels
                            false,  // showMidiInputOptions
                            false,  // showMidiOutputSelector
                            false,  // showChannelsAsStereoPairs
@@ -199,21 +199,11 @@ private:
 
     void updateLatencyReadout()
     {
-        const double sr = std::max (8000.0, engine_.getCurrentSampleRate());
-        const int bs = engine_.getCurrentBufferSize();
-        const int pluginLat = engine_.singing().latency() + (engine_.getMixerParams().lowLatency && ! engine_.streamPreview()
-            ? 0 : engine_.getPluginRack().getTotalLatencySamples());
-
-        int deviceLatSamples = bs * 2;
-        if (auto* dev = engine_.getPrimaryDeviceManager().getCurrentAudioDevice())
-            deviceLatSamples = dev->getInputLatencyInSamples() + dev->getOutputLatencyInSamples();
-
-        const double totalMs = (static_cast<double> (deviceLatSamples + pluginLat) / sr) * 1000.0;
-        const auto text = u8 ("耳机估算延迟: ") + juce::String (totalMs, 1)
-                          + u8 (" ms (") + juce::String (sr / 1000.0, 1)
-                          + u8 (" kHz / ") + juce::String (bs)
-                          + u8 (" smp, 插件 +") + juce::String (pluginLat)
-                          + u8 (" smp)");
+        const auto total = engine_.deviceRoundTrip() + engine_.cueProcessingLatency();
+        const auto text = engine_.getPrimaryDeviceManager().getCurrentAudioDevice()
+            ? u8 ("耳机估算  ") + juce::String (1000.0 * total / engine_.getCurrentSampleRate(), 2)
+                + (engine_.measuredRoundTrip() >= 0 ? u8 (" ms  ·  已校准") : u8 (" ms  ·  驱动报告"))
+            : u8 ("设备未连接");
         latencyLabel_.setText (text, juce::dontSendNotification);
     }
 
@@ -718,6 +708,150 @@ private:
 // SettingsContentComponent
 // =============================================================================
 
+class CalibrationTab final : public juce::Component, private juce::Timer
+{
+public:
+    explicit CalibrationTab (VoxRackEngine& e) : engine (e)
+    {
+        addAndMakeVisible (measure);
+        addAndMakeVisible (reset);
+        addAndMakeVisible (align);
+        measure.onClick = [this]
+        {
+            if (pending) return cancel();
+            juce::Component::SafePointer<CalibrationTab> self (this);
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, u8 ("测量设备往返延迟"),
+                u8 ("请先停止推流、关闭硬件直通和扬声器，调低输出音量。确认已建立回环。测量时暂停正常混音，左声道将发出两次短测试音。"),
+                u8 ("开始测量"), u8 ("取消"), this, juce::ModalCallbackFunction::create ([self] (int ok)
+                {
+                    if (ok && self && self->isShowing()) self->begin();
+                }));
+        };
+        reset.onClick = [this]
+        {
+            if (engine.showLocked() || engine.getRecorder().isRecording() || pending) return;
+            engine.clearCalibration();
+            message = u8 ("已恢复驱动报告值。");
+            refresh();
+        };
+        align.onClick = [this]
+        {
+            if (engine.setBackingCompensation (align.getToggleState()))
+                message = align.getToggleState() ? u8 ("已延后节目侧主伴奏。耳机伴奏保持原时序。") : u8 ("已关闭伴奏补偿。");
+            refresh();
+        };
+        refresh();
+        startTimerHz (10);
+    }
+
+    ~CalibrationTab() override { if (pending) engine.cancelCalibration(); }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced (24, 14);
+        auto buttons = area.removeFromBottom (34);
+        measure.setBounds (buttons.removeFromLeft (160));
+        buttons.removeFromLeft (10);
+        reset.setBounds (buttons.removeFromLeft (140));
+        area.removeFromBottom (32);
+        align.setBounds (area.removeFromBottom (30));
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto area = getLocalBounds().reduced (24, 14);
+        auto line = [&] (const juce::String& s, int h, juce::Colour colour, float size = 14.f)
+        {
+            g.setColour (colour);
+            g.setFont (VoxRackLookAndFeel::makeFont (size, size > 15));
+            g.drawFittedText (s, area.removeFromTop (h), juce::Justification::centredLeft, 1);
+        };
+        const auto ms = [this] (int n) { return juce::String (n * 1000.0 / engine.getCurrentSampleRate(), 2) + " ms"; };
+        auto* d = engine.getPrimaryDeviceManager().getCurrentAudioDevice();
+        const int measured = engine.measuredRoundTrip();
+        line (u8 ("主设备延迟校准"), 36, theme::kTextPrimary, 19);
+        line (d ? d->getName() + "    " + juce::String (engine.getCurrentSampleRate()/1000, 1) + " kHz   /   "
+              + juce::String (engine.getCurrentBufferSize()) + u8 (" 采样") : u8 ("请先连接主设备"), 26, theme::kTextSecondary);
+        const auto reported = d ? ms (d->getInputLatencyInSamples() + d->getOutputLatencyInSamples()) : "--";
+        line (u8 ("驱动往返    ") + reported + u8 ("      实测往返    ") + (measured < 0 ? u8 ("未测量") :
+            ms (measured) + "  /  " + juce::String (measured) + u8 (" 采样")), 32, theme::kAccentCyan, 16);
+        line (u8 ("耳机处理    ") + ms (engine.cueProcessingLatency()) + u8 ("      耳机合计估算    ")
+            + (d ? ms (engine.deviceRoundTrip() + engine.cueProcessingLatency()) : "--")
+            + u8 ("      节目处理    ") + ms (engine.programLatency()), 28, theme::kTextPrimary);
+        area.removeFromTop (10);
+        line (u8 ("1   关闭软件耳返、硬件直通、试听直播与第二输出，停止录音、播放和推流。"), 25, theme::kTextPrimary);
+        line (u8 ("2   将首个已启用输出回送到首个已启用输入。可用声卡回环或线路连接。"), 25, theme::kTextPrimary);
+        line (u8 ("3   开始测量。完成后断开回环，再恢复监听。设备重启或切换缓冲后需重测。"), 25, theme::kTextPrimary);
+        line (u8 ("测试音峰值约 −30 dBFS，范围 0–250 ms。两次结果不一致时保留上次校准。"), 27, theme::kTextSecondary, 13);
+        area = getLocalBounds().reduced (24, 14);
+        area.removeFromBottom (96);
+        area = area.removeFromBottom (26);
+        line (u8 ("补偿仅延后直播、混音录音和连麦回送中的主伴奏。试听直播也会听到补偿。"), 26, theme::kTextSecondary, 13);
+        g.setColour (theme::kAccentCyan);
+        g.drawFittedText (message, measure.getBounds().translated (0, -32).withWidth (getWidth()-48).withHeight (30),
+                          juce::Justification::centredLeft, 1);
+    }
+
+private:
+    void begin()
+    {
+        auto* d = engine.getPrimaryDeviceManager().getCurrentAudioDevice();
+        if (! d || ! d->isPlaying() || d->getActiveInputChannels().isZero() || d->getActiveOutputChannels().isZero())
+            message = u8 ("请在音频设备与路由中启用输入和输出。");
+        else if (! engine.startCalibration())
+            message = u8 ("请按第 1 步检查设备与播放状态，解除演出锁和紧急静音后再试。");
+        else
+        {
+            pending = true;
+            started = juce::Time::getMillisecondCounterHiRes();
+            message = u8 ("正在测量，请勿切换设备或开启耳返…");
+        }
+        refresh();
+    }
+
+    void cancel()
+    {
+        engine.cancelCalibration();
+        pending = false;
+        message = u8 ("测量已取消。");
+        refresh();
+    }
+
+    void timerCallback() override
+    {
+        if (pending)
+        {
+            if (! isShowing() || juce::Time::getMillisecondCounterHiRes() - started > 3000) return cancel();
+            const int samples = engine.finishCalibration();
+            if (samples != -2)
+            {
+                pending = false;
+                message = samples < 0 ? u8 ("未获得稳定信号。请检查回环、输入电平和设备状态。")
+                                      : u8 ("校准完成。请断开回环，再恢复监听。");
+            }
+        }
+        if (isShowing()) refresh();
+    }
+
+    void refresh()
+    {
+        const bool editable = ! engine.showLocked() && ! engine.getRecorder().isRecording();
+        measure.setButtonText (pending ? u8 ("取消测量") : u8 ("测量往返延迟"));
+        measure.setEnabled (pending || (editable && ! engine.silenced()));
+        reset.setEnabled (editable && ! pending && engine.measuredRoundTrip() >= 0);
+        align.setEnabled (editable && ! pending && engine.measuredRoundTrip() > 0);
+        align.setToggleState (engine.backingCompensation(), juce::dontSendNotification);
+        repaint();
+    }
+
+    VoxRackEngine& engine;
+    juce::TextButton measure, reset { u8 ("清除校准") };
+    juce::ToggleButton align { u8 ("按实测往返延迟对齐节目伴奏与麦克风") };
+    juce::String message;
+    double started = 0;
+    bool pending = false;
+};
+
 class PerformanceTab final : public juce::Component, private juce::Timer
 {
 public:
@@ -768,9 +902,11 @@ public:
         g.setFont (VoxRackLookAndFeel::makeFont (13, false));
         const int delay = rack.getTotalLatencySamples();
         const bool fast = engine.getMixerParams().lowLatency && ! engine.streamPreview();
-        const int io = device ? device->getInputLatencyInSamples() + device->getOutputLatencyInSamples() : 0;
-        text (area.removeFromTop (26), device ? u8 ("设备往返  ") + millis (io) + u8 ("      插件  ") + millis (delay)
-              + u8 ("      耳机估算  ") + millis (io + (fast ? 0 : delay)) : u8 ("设备未连接"), theme::kTextPrimary);
+        const int io = engine.deviceRoundTrip();
+        const bool early = fast && engine.singing().latency() > VocalTune::earlyLatency (rate);
+        text (area.removeFromTop (26), device ? (engine.measuredRoundTrip() >= 0 ? u8 ("实测往返  ") : u8 ("驱动往返  "))
+              + millis (io) + u8 ("    主唱修音  ") + millis (engine.singing().latency()) + u8 ("    插件  ") + millis (delay)
+              + u8 ("    耳机估算  ") + millis (io + engine.cueProcessingLatency()) : u8 ("设备未连接"), theme::kTextPrimary);
         text (area.removeFromTop (26), u8 ("音频掉块  ") + juce::String (deviceManager.getXRunCount())
               + u8 ("      录音丢失采样  ") + juce::String (engine.getRecorder().getDroppedSamples()), theme::kTextSecondary);
         area.removeFromTop (12);
@@ -786,7 +922,7 @@ public:
             text (bounds, name, colour);
         };
         row (u8 ("插槽 / 插件"), u8 ("音频块耗时占比"), u8 ("附加延迟"), theme::kTextSecondary);
-        bool skipped = fast && rack.workerProcessId() > 0;
+        bool skipped = early || (fast && rack.workerProcessId() > 0);
         for (int i = 0; i < rack.getNumSlots(); ++i)
         {
             const auto stats = rack.performance (i);
@@ -804,7 +940,7 @@ public:
               : u8 ("耗时占比按插件处理时间与音频块时长计算，数值越高，留给其他处理的时间越少。"),
               theme::kTextSecondary);
         if (area.getHeight() >= 120)
-            text (area.removeFromTop (24), u8 ("可在主界面的机架逐个旁通插件，观察负载和延迟变化。"), theme::kTextSecondary);
+            text (area.removeFromTop (24), u8 ("在「延迟校准」测量设备往返时间，检查耳返与直播分路。"), theme::kTextSecondary);
         auto info = getLocalBounds().reduced (22, 14);
         info.removeFromBottom (36);
         const auto hint = engine.getRecorder().isRecording() ? u8 ("录音期间不可更改缓冲大小")
@@ -981,6 +1117,7 @@ SettingsContentComponent::SettingsContentComponent (VoxRackEngine& engine, Globa
     tabs_.addTab (u8 ("性能监控"), theme::kBackground, new PerformanceTab (engine), true);
     tabs_.addTab (u8 ("快捷键"), theme::kBackground, new HotkeyTab (hotkeys), true);
     tabs_.addTab (u8 ("用户反馈"), theme::kBackground, &feedback, false);
+    tabs_.addTab (u8 ("延迟校准"), theme::kBackground, new CalibrationTab (engine), true);
     setCurrentTabIndex (initialTabIndex);
     addAndMakeVisible (tabs_);
 

@@ -293,6 +293,8 @@ void SingingComponent::sync()
     enable_.setButtonText (p.enabled ? u8 ("修音已开") : u8 ("开启修音"));
     fast_.setToggleState (p.fast, quiet);
     lock_.setToggleState (p.preserve, quiet);
+    lock_.setEnabled (! p.fast);
+    sliders_[3].setEnabled (! p.fast);
     for (int i = 0; i < 12; ++i)
     {
         notes_[i].setButtonText (pitchName (p.root+i, false));
@@ -700,7 +702,7 @@ void SingingComponent::paint (juce::Graphics& g)
     auto head = header_.reduced (6, 0);
     text (g, head.removeFromLeft (125), u8 ("智能演唱"), 22, kTextPrimary, true);
     auto label = engine_.getVocalChainParams().bypass ? u8 ("人声链已旁通") : params_.enabled ?
-        u8 ("修音延迟  ") + Str (1000.0 * engine_.singing().latency()/engine_.getCurrentSampleRate(), 1) + " ms" : u8 ("仅检测音高");
+        u8 ("节目修音延迟  ") + Str (1000.0 * engine_.singing().latency()/engine_.getCurrentSampleRate(), 1) + " ms" : u8 ("仅检测音高");
     text (g, head.withRight (reset_.getX()-8), key_.getText() + "  " + scale_.getText() + u8 ("     ·     ") + label, 15, kTextSecondary);
     for (auto r : { tuner_, chart_, metrics_, panel_ }) box (g, r);
     drawPitch (g);
@@ -729,7 +731,8 @@ void SingingComponent::paint (juce::Graphics& g)
         const char* names[] { "修音速度", "修音强度", "保留颤音", "共振峰" };
         for (int i = 0; i < 4; ++i)
             text (g, sliders_[i].getBounds().translated (-95, 0).withWidth (94), u8 (names[i]));
-        hint = u8 ("原始干声不受修音影响。速度数值越小，音高吸附越快。低延迟模式适合实时耳返。");
+        hint = params_.fast ? u8 ("快速修音保留音阶与颤音设置，跳过共振峰处理。关闭低延迟可恢复共振峰设置。")
+            : u8 ("标准修音支持共振峰处理。仅需加快耳返时，打开顶栏低延迟，直播与录音保留标准音色。");
     }
     if (page_ == 1)
     {

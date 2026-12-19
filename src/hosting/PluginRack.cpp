@@ -407,6 +407,12 @@ void PluginRack::prepare (double sampleRate, int maxBlockSize)
     audioSuspended_.store (true, std::memory_order_seq_cst);
     drainAudioThread();
 
+    // A device restart starts a new stream. Never fade the last sample of
+    // the previous hardware output into the newly selected device.
+    hasProcessedOnce_ = fadeActive_ = false;
+    lastOutputSamples_.fill (0);
+    fadeStartSamples_.fill (0);
+
     sampleRate_ = (sampleRate > 0.0) ? sampleRate : 48000.0;
     maxBlockSize_ = juce::jmax (1, maxBlockSize);
     beforeSlot_.setSize (2, maxBlockSize_, false, false, true);

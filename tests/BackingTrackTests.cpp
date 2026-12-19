@@ -4,7 +4,7 @@
 
 #include "audio/BackingTrackPlayer.h"
 #include "state/ReleaseSupport.h"
-#include "ui/StageComponent.h"
+#include "ui/LiveDesk.h"
 #include "ui/ChannelStripComponents.h"
 
 #include <algorithm>
@@ -52,7 +52,7 @@ bool writeTestWavFile (const juce::File& file,
 
     for (int i = 0; i < numSamples; ++i)
     {
-        const float sample = amplitude * static_cast<float> (std::sin (phaseInc * static_cast<double> (i)));
+        const float sample = (freqHz <= 0.0) ? amplitude : amplitude * static_cast<float> (std::sin (phaseInc * static_cast<double> (i)));
         for (int ch = 0; ch < numChannels; ++ch)
             buffer.setSample (ch, i, sample);
     }
@@ -70,6 +70,8 @@ public:
 
     void runTest() override
     {
+        testTransitions();
+        testLiveDesk();
         testStage();
         testSetlistPlayback();
         testHomeTransport();
@@ -154,6 +156,199 @@ private:
         player.unload();
         strip.syncFromEngine();
         expect (! seek->isEnabled());
+    }
+
+    void testTransitions()
+    {
+        using namespace voxrack;
+        beginTest ("Gapless handover within a callback, linear overlap and manual switch");
+        juce::TemporaryFile one (".wav"), two (".wav"), three (".wav"), missing (".wav");
+        expect (writeTestWavFile (one.getFile(), 48000, 1, .1, 0, .25f));
+        expect (writeTestWavFile (two.getFile(), 48000, 2, .2, 0, .5f));
+        expect (writeTestWavFile (three.getFile(), 44100, 1, .05, 0, .125f));
+        BackingParts a { { one.getFile().getFullPathName() } }, b { { two.getFile().getFullPathName() } };
+        BackingTrackPlayer player;
+        player.prepare (48000, 256);
+        juce::AudioBuffer<float> out (2, 5100);
+        auto check = [&] (int ch, int i, float value)
+        { expectWithinAbsoluteError (out.getSample (ch, i), value, .0005f, "sample " + juce::String (i)); };
+        expect (player.loadParts (a, {}, false));
+        expect (player.queue (b, {}, false, 0, 0, false));
+        expect (! player.queue ({ { missing.getFile().getFullPathName() } }, {}, false, 0, 1, true));
+        player.play();
+        player.renderNextBlock (out);
+        check (0, 4799, .25f);
+        check (1, 4800, .50f);
+        expect (player.takeTransition() && ! player.takeTransition() && ! player.takeFinished());
+        expectEquals (player.getTrackPath(), b.front().path);
+        expectWithinAbsoluteError (player.getPositionSeconds(), 300./48000, .000001);
+        expect (player.loadParts (a, {}, false));
+        expect (player.queue (b, {}, false, 0, .02, false));
+        player.play();
+        player.renderNextBlock (out);
+        check (0, 3839, .25f);
+        check (0, 4319, .375f);
+        check (0, 4799, .50f);
+        check (0, 4800, .50f);
+        expect (player.takeTransition());
+        expectWithinAbsoluteError (player.getPositionSeconds(), 1260./48000, .000001);
+        expect (player.loadParts (a, {}, true));
+        expect (! player.queue (b, {}, false, 0, 0, false));
+        expect (player.queue (b, {}, false, 0, .01, true));
+        player.play();
+        player.renderNextBlock (out);
+        check (1, 239, .375f);
+        check (1, 479, .5f);
+        expect (player.takeTransition() && ! player.isLooping());
+        expect (player.queue (a, {}, false, 0, 0, true));
+        player.cancelQueue();
+        expect (! player.queued() && player.getTrackPath() == b.front().path);
+        expect (player.queue (a, {}, false, -6.0206, 0, false));
+        expect (player.triggerQueued());
+        player.renderNextBlock (out);
+        check (0, 0, .125f);
+        expect (player.takeTransition() && player.takeFinished());
+        player.setTrimDb (0);
+        expect (player.loadParts (a, { 0, 1, .02, .08, true }, false));
+        expect (! player.queue (b, {}, false, 0, 0, false));
+        player.play();
+        player.renderNextBlock (out);
+        expect (player.isPlaying() && ! player.takeTransition());
+
+        beginTest ("Eight tracks to eight tracks across unaligned 127-frame callbacks");
+        auto eight = [] (BackingPart p)
+        {
+            p.db = juce::Decibels::gainToDecibels (1.f/8);
+            return BackingParts (8, p);
+        };
+        expect (player.loadParts (eight (a.front()), {}, false));
+        expect (player.queue (eight (b.front()), {}, false, 0, .02, false));
+        player.play();
+        juce::AudioBuffer<float> block (2, 127);
+        float worst = 0;
+        int transitions = 0;
+        for (int i = 0; i < 50; ++i)
+        {
+            player.renderNextBlock (block);
+            if (player.takeTransition()) ++transitions;
+            for (int j = 0; j < 127; ++j)
+            {
+                const auto t = std::clamp (float (i*127+j+1-3840)/960.f, 0.f, 1.f);
+                for (int ch = 0; ch < 2; ++ch)
+                    worst = std::max (worst, std::abs (block.getSample (ch, j) - (.25f + .25f*t)));
+            }
+        }
+        expectLessThan (worst, .0005f);
+        expectEquals (transitions, 1);
+        expect (player.partCount() == 8 && player.isPlaying());
+
+        beginTest ("Synchronized parts with different lengths and rates, pan, mute, solo and seek");
+        BackingParts parts { { three.getFile().getFullPathName(), 0, -1 }, { b[0].path, 0, 1 } };
+        expect (player.loadParts (parts, {}, false));
+        expectEquals (player.partCount(), 2);
+        expectWithinAbsoluteError (player.getLengthSeconds(), .2, .00001);
+        player.play();
+        player.renderNextBlock (out);
+        check (0, 500, .125f);
+        check (1, 500, .5f);
+        check (0, 2500, 0);
+        check (1, 2500, .5f);
+        expect (player.setPositionSeconds (.02));
+        parts[0].solo = true;
+        expect (player.setMix (parts));
+        player.renderNextBlock (out);
+        check (0, 600, .125f);
+        check (1, 600, 0);
+        parts[0].solo = false;
+        parts[0].mute = true;
+        parts[1].db = -6.0206f;
+        expect (player.setMix (parts));
+        expect (player.setPositionSeconds (.01));
+        player.renderNextBlock (out);
+        check (0, 600, 0);
+        check (1, 600, .25f);
+        parts[0].path = missing.getFile().getFullPathName();
+        expect (! player.setMix (parts) && ! player.loadParts (parts, {}, false));
+        expect (! player.loadParts (BackingParts (9, a.front()), {}, false));
+        expect (player.isPlaying() && player.partCount() == 2);
+    }
+
+    void testLiveDesk()
+    {
+        using namespace voxrack;
+        beginTest ("Stage preloads stems, changes the song after rendering and records live macros");
+        juce::TemporaryFile one (".wav"), two (".wav");
+        expect (writeTestWavFile (one.getFile(), 48000, 1, .1, 0, .25f));
+        expect (writeTestWavFile (two.getFile(), 48000, 2, .5, 0, .5f));
+        VoxRackEngine engine;
+        engine.prepareForTesting (48000, 256);
+        auto& player = engine.getBackingTrackPlayer();
+        StageComponent stage (engine);
+        stage.setSize (1012, 572);
+        stage.importTrack (one.getFile());
+        auto& list = stage.songs();
+        list.active()->after = Song::advance;
+        Song next;
+        next.path = two.getFile().getFullPathName();
+        next.parts = { { next.path }, { one.getFile().getFullPathName(), -6, -.5f } };
+        list.songs.push_back (next);
+        stage.tick();
+        expect (player.queued());
+        player.play();
+        juce::AudioBuffer<float> out (2, 5056);
+        player.renderNextBlock (out);
+        expect (player.isPlaying() && player.partCount() == 2);
+        stage.tick();
+        expectEquals (list.current, 1);
+        auto* button = dynamic_cast<juce::Button*> (stage.findChildWithID ("partsButton"));
+        if (! button) { expect (false); return; }
+        button->onClick();
+        auto* layers = stage.findChildWithID ("backingPanel");
+        if (! layers || ! layers->isVisible()) { expect (false); return; }
+        auto* mute = dynamic_cast<juce::Button*> (layers->findChildWithID ("partMute1"));
+        if (! mute || ! mute->isVisible()) { expect (false); return; }
+        mute->setToggleState (true, juce::sendNotificationSync);
+        expect (list.active()->parts[1].mute);
+        LiveDesk desk (engine, stage, one.getFile().withFileExtension ("test"));
+        desk.setSize (1012, 572);
+        desk.setVisible (true);
+        auto* tab = dynamic_cast<juce::Button*> (desk.findChildWithID ("macroTab"));
+        auto* panel = desk.findChildWithID ("macroPanel");
+        if (! tab || ! panel) { expect (false); return; }
+        tab->onClick();
+        auto* macro = dynamic_cast<juce::Slider*> (panel->findChildWithID ("macro2"));
+        auto* record = dynamic_cast<juce::Button*> (panel->findChildWithID ("recordMacro"));
+        if (! macro || ! record || ! record->isEnabled()) { expect (false); return; }
+        record->setToggleState (true, juce::sendNotificationSync);
+        macro->setValue (75, juce::sendNotificationSync);
+        player.renderNextBlock (out);
+        stage.tick();
+        expect (list.active()->automation.enabled && list.active()->automation.points.size() == 1);
+        expectWithinAbsoluteError (engine.getMixerParams().bgmFaderDb, -6.75f, .01f);
+        player.pause();
+        desk.tick ({});
+        stage.tick();
+        expect (! record->getToggleState());
+        expectWithinAbsoluteError (engine.getMixerParams().bgmFaderDb, 0.f, .01f);
+        stage.setVisible (true);
+        stage.tick();
+        expect (desk.createComponentSnapshot (desk.getLocalBounds()).isValid());
+        expect (stage.createComponentSnapshot (stage.getLocalBounds()).isValid());
+        player.play();
+        desk.tick ({});
+        record->setToggleState (true, juce::sendNotificationSync);
+        engine.lockShow (true);
+        desk.tick ({});
+        expect (! record->getToggleState() && ! record->isEnabled());
+        engine.lockShow (false);
+        desk.tick ({});
+        record->setToggleState (true, juce::sendNotificationSync);
+        expect (stage.chooseSong (0));
+        juce::AudioBuffer<float> start (2, 256);
+        player.renderNextBlock (start);
+        stage.tick();
+        desk.tick ({});
+        expect (! record->getToggleState() && list.current == 0);
     }
 
     void testSetlistPlayback()
@@ -663,6 +858,11 @@ private:
         for (int iter = 0; iter < 5; ++iter)
         {
             juce::Thread::sleep (5);
+            player.takeTransition();
+            const voxrack::BackingParts pair { { wavFile.getFullPathName() }, { wavFile.getFullPathName(), -18 } };
+            expect (player.queue (pair, {}, true, -3, .01, true));
+            juce::Thread::sleep (1);
+            player.cancelQueue();
             player.release();
             player.prepare (kDeviceSampleRate, kBlockSize);
             player.play();

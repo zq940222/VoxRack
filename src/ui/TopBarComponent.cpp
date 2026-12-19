@@ -1,3 +1,4 @@
+#include <bit>
 #include "ui/TopBarComponent.h"
 #include "ui/MonitorRoute.h"
 
@@ -298,15 +299,13 @@ TopBarComponent::TopBarComponent()
     recordTimerLabel_.setJustificationType (juce::Justification::centred);
     addAndMakeVisible (recordTimerLabel_);
 
-    dryStemToggle_.setToggleState (false, juce::dontSendNotification);
-    wetStemToggle_.setToggleState (true, juce::dontSendNotification);
-    mixStemToggle_.setToggleState (true, juce::dontSendNotification);
-    for (auto* stem : { &dryStemToggle_, &wetStemToggle_, &mixStemToggle_ })
-    {
-        stem->getProperties().set ("stem", true);
-        stem->setTooltip (u8 ("选择录音轨道，可多选   ·   ") + stem->getButtonText());
-        addAndMakeVisible (stem);
-    }
+    project_.setComponentID ("project");
+    stems_.setComponentID ("stems");
+    addAndMakeVisible (project_);
+    addAndMakeVisible (stems_);
+    project_.onClick = [this] { if (onProject) onProject(); };
+    stems_.onClick = [this] { if (onStems) onStems(); };
+    setStemSelection ({});
 
     openDirButton_.onClick = [this]
     {
@@ -480,9 +479,8 @@ void TopBarComponent::setRecordingState (bool isRecording, double recordedSecond
             recordTimerLabel_.setColour (juce::Label::textColourId, theme::kTextSecondary);
         }
 
-        dryStemToggle_.setEnabled (! isRecording_);
-        wetStemToggle_.setEnabled (! isRecording_);
-        mixStemToggle_.setEnabled (! isRecording_);
+        stems_.setEnabled (! isRecording_);
+        project_.setEnabled (! isRecording_);
     }
 
     recordTimerLabel_.setText (formatTimeMmSs (recordedSeconds), juce::dontSendNotification);
@@ -497,19 +495,26 @@ void TopBarComponent::setMonitorEnabled (bool enabled)
 
 void TopBarComponent::setStemSelection (RecordStemSelection selection)
 {
-    dryStemToggle_.setToggleState (selection.recordDry, juce::dontSendNotification);
-    wetStemToggle_.setToggleState (selection.recordWet, juce::dontSendNotification);
-    mixStemToggle_.setToggleState (selection.recordMix, juce::dontSendNotification);
+    selection_ = selection;
+    stems_.setButtonText (u8 ("分轨 ") + Str (std::popcount (static_cast<unsigned> (selection.mask()))) + u8 (" ▾"));
+    stems_.setTooltip (u8 ("选择要单独录制的音轨，支持多选"));
 }
 
-RecordStemSelection TopBarComponent::getStemSelection() const noexcept
+void TopBarComponent::setArmedChannels (int mask)
 {
-    RecordStemSelection sel;
-    sel.recordDry = dryStemToggle_.getToggleState();
-    sel.recordWet = wetStemToggle_.getToggleState();
-    sel.recordMix = mixStemToggle_.getToggleState();
-    return sel;
+    if (selection_.channels == mask) return;
+    selection_.channels = mask;
+    setStemSelection (selection_);
 }
+
+void TopBarComponent::setProjectName (const Str& name)
+{
+    project_.setButtonText (name.isEmpty() ? u8 ("工程 ▾") : u8 ("工程 ●"));
+    project_.setTooltip (name.isEmpty() ? u8 ("新建或打开工程") : name);
+    project_.setColour (juce::TextButton::textColourOffId, name.isEmpty() ? kTextPrimary : kAccentCyan);
+}
+
+RecordStemSelection TopBarComponent::getStemSelection() const noexcept { return selection_; }
 
 void TopBarComponent::setRouteHint (const MonitorRoute* route)
 {
@@ -633,9 +638,8 @@ void TopBarComponent::resized()
     put (aiTuningButton_, compact ? 34 : 92);
     top.removeFromRight (10);
     put (openDirButton_,30);
-    for (auto* stem : { &mixStemToggle_, &wetStemToggle_, &dryStemToggle_ })
-        stem->setBounds (top.removeFromRight (compact ? 40 : 48));
-    top.removeFromRight (8);
+    put (stems_, compact ? 65 : 78);
+    put (project_, compact ? 52 : 62);
     put (recordTimerLabel_,52);
     put (recordButton_,67);
     top.reduce (12,0);

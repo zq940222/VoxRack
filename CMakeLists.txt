@@ -4,7 +4,7 @@ if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS deployment version")
 endif()
 
-project(VoxRack VERSION 1.2.1)
+project(VoxRack VERSION 2.0.0)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -56,13 +56,17 @@ add_library(VoxRackCore STATIC
     src/cli/CliRunner.cpp
     src/audio/DriftCompensatedFifo.h
     src/audio/DriftCompensatedFifo.cpp
+    src/audio/LoopbackProbe.cpp
     src/audio/MultiStemRecorder.h
     src/audio/MultiStemRecorder.cpp
     src/audio/BackingTrackPlayer.h
     src/audio/BackingTrackPlayer.cpp
     src/audio/Soundboard.cpp
     src/audio/RecordingStudio.cpp
+    src/audio/StudioTimeline.cpp
+    src/audio/VocalScore.cpp
     src/audio/StudioJob.cpp
+    src/audio/Production.cpp
     src/audio/MixConsole.cpp
     src/audio/MixPlan.cpp
     src/audio/ConsoleLinks.cpp
@@ -96,6 +100,7 @@ add_library(VoxRackCore STATIC
     src/state/SceneManager.h
     src/state/SceneManager.cpp
     src/state/Setlist.cpp
+    src/state/VoxProject.cpp
     src/state/LiveControl.cpp
     src/state/ReleaseSupport.cpp
     src/agent/PhoneRemote.cpp
@@ -118,7 +123,7 @@ if(VOXRACK_SITE_ORIGIN)
 endif()
 
 if(MSVC)
-    set_source_files_properties(src/audio/BackingTrackPlayer.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
+    set_source_files_properties(src/audio/BackingTrackPlayer.cpp src/audio/VocalScore.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
 endif()
 target_include_directories(VoxRackCore SYSTEM PRIVATE
     "${vrstretch_SOURCE_DIR}/include" "${vrlinear_SOURCE_DIR}/include")
@@ -224,13 +229,20 @@ target_sources(VoxRack
         src/ui/SettingsDialog.cpp
         src/ui/MainComponent.h
         src/ui/MainComponent.cpp
+        src/ui/ProjectControls.cpp
         src/ui/LivePanels.cpp
         src/ui/StageComponent.cpp
+        src/ui/BackingPanel.cpp
         src/ui/ProfessionalChannel.cpp
         src/ui/ConsoleComponent.cpp
+        src/ui/BusPanel.cpp
+        src/ui/ProductionPanel.cpp
         src/ui/StudioComponent.cpp
+        src/ui/StudioTimelineUI.cpp
+        src/ui/VocalEditor.cpp
         src/ui/SingingComponent.cpp
         src/ui/LiveDesk.cpp
+        src/ui/MacroPanel.cpp
         src/ui/GuideComponent.cpp
 )
 
@@ -306,11 +318,20 @@ target_sources(VoxRackTests
     PRIVATE
         tests/TestMain.cpp
         tests/StudioTests.cpp
+        tests/ProductionTests.cpp
+        tests/VocalScoreTests.cpp
+        src/ui/ProductionPanel.cpp
+        src/ui/StudioComponent.cpp
+        src/ui/StudioTimelineUI.cpp
+        src/ui/VocalEditor.cpp
         tests/SingingTests.cpp
         tests/LiveControlTests.cpp
+        src/ui/LiveDesk.cpp
+        src/ui/MacroPanel.cpp
         tests/ReleaseTests.cpp
         tests/InterfaceTests.cpp
         src/ui/ConsoleComponent.cpp
+        src/ui/BusPanel.cpp
         src/ui/WorkstationBar.cpp
         src/ui/RackWorkspace.cpp
         src/ui/PluginBrowser.cpp
@@ -325,6 +346,7 @@ target_sources(VoxRackTests
         tests/RecorderTests.cpp
         tests/BackingTrackTests.cpp
         src/ui/StageComponent.cpp
+        src/ui/BackingPanel.cpp
         src/ui/LivePanels.cpp
         src/ui/VoxRackLookAndFeel.cpp
         tests/PluginRackTests.cpp

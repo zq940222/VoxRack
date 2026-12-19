@@ -71,6 +71,11 @@ ConsoleComponent::ConsoleComponent (VoxRackEngine& engine, PluginManager& plugin
         addAndMakeVisible (b);
     for (auto* b : { &mix_, &routing_, &eq_, &comp_ }) b->setColour (juce::TextButton::buttonOnColourId, kAccentCyan);
     add_.setColour (juce::TextButton::buttonColourId, kAccentCyanDim);
+    addAndMakeVisible (busesButton_);
+    busesButton_.setComponentID ("busPanelButton");
+    busesButton_.setColour (juce::TextButton::buttonColourId, kAccentCyanDim);
+    addChildComponent (panel_);
+    busesButton_.onClick = [this] { panel_.open(); };
     call_.setColour (juce::TextButton::buttonOnColourId, kWarningAmber);
     mix_.onClick = [this] { matrix_ = false; first_ = 0; select (selected_); };
     routing_.onClick = [this] { matrix_ = true; first_ = 0; select (selected_); };
@@ -122,7 +127,7 @@ ConsoleComponent::ConsoleComponent (VoxRackEngine& engine, PluginManager& plugin
     for (int i = 0; i < 4; ++i)
     {
         addChildComponent (inserts_[i]);
-        inserts_[i].onClick = [this, i] { pluginMenu (i); };
+        inserts_[i].onClick = [this, i] { pluginMenu (i, selected_, inserts_[i]); };
         addChildComponent (mute_[i]);
         mute_[i].setButtonText ("M");
         mute_[i].setColour (juce::TextButton::buttonOnColourId, kRecordCrimson);
@@ -163,6 +168,31 @@ ConsoleComponent::ConsoleComponent (VoxRackEngine& engine, PluginManager& plugin
 
 void ConsoleComponent::report (const Str& msg, bool bad) { if (onStatus) onStatus (msg, bad); }
 bool ConsoleComponent::locked() const { return engine_.getRecorder().isRecording(); }
+int ConsoleComponent::armedChannels() const
+{
+    int result = 0;
+    for (int i = P::firstExtra; i < P::count; ++i)
+        if (p_.channels[i].source != P::empty && p_.channels[i].armed) result |= 1 << i;
+    return result;
+}
+
+void ConsoleComponent::armChannels (int mask)
+{
+    if (locked()) return;
+    for (int i = P::firstExtra; i < P::count; ++i)
+        p_.channels[i].armed = (mask & (1 << i)) != 0;
+    commit();
+}
+
+void ConsoleComponent::refreshProject()
+{
+    ++revision_;
+    p_ = desk_.plan();
+    failedRestore_ = false;
+    first_ = 0;
+    select (0);
+}
+
 void ConsoleComponent::commit()
 {
     p_.validate();
@@ -227,6 +257,16 @@ void ConsoleComponent::loadPreset (const juce::File& file, bool routes)
             c.input = src.input;
             c.stereo = src.stereo;
             c.group = src.group;
+            c.preVerb = src.preVerb;
+            c.preEcho = src.preEcho;
+            c.send = src.send;
+            c.echo = src.echo;
+            for (int h = 0; h < P::headphoneCount; ++h) c.phones[h] = src.phones[h];
+        }
+        for (int i = 0; i < P::groupCount; ++i)
+        {
+            p_.groups[i].routes = saved.groups[i].routes;
+            p_.groups[i].key = saved.groups[i].key;
         }
         commit();
     }
@@ -384,11 +424,21 @@ void ConsoleComponent::chooseFile()
     });
 }
 
-void ConsoleComponent::pluginMenu (int slot)
+PluginRack& ConsoleComponent::insertRack (int i)
 {
-    auto& rack = desk_.rack (selected_);
+    return i < P::count ? desk_.rack (i) : desk_.masterRack (i - P::count);
+}
+
+Str ConsoleComponent::insertName (int i) const
+{
+    return i < P::count ? p_.channels[i].name : u8 (outputs[i - P::count]) + u8 ("母线");
+}
+
+void ConsoleComponent::pluginMenu (int slot, int index, juce::Component& anchor)
+{
+    auto& rack = insertRack (index);
     juce::PopupMenu menu;
-    if (! rack.isSlotOccupied (slot) && ! locked()) return browseEffects (selected_, slot);
+    if (! rack.isSlotOccupied (slot) && ! locked()) return browseEffects (index, slot);
     if (rack.isSlotOccupied (slot))
     {
         menu.addItem (1, u8 ("打开编辑器"));
@@ -399,11 +449,11 @@ void ConsoleComponent::pluginMenu (int slot)
     }
     menu.addItem (7, u8 ("浏览 / 替换效果…"), ! locked());
     menu.addItem (6, u8 ("扫描 / 管理插件"));
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (inserts_[slot]),
-        [self = Safe (this), slot, i = selected_, rev = revision_] (int id)
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor),
+        [self = Safe (this), slot, i = index, rev = revision_] (int id)
     {
         if (! self || self->revision_ != rev || ! id) return;
-        auto& chain = self->desk_.rack (i);
+        auto& chain = self->insertRack (i);
         if (id == 1) return chain.openEditorWindow (slot);
         if (id == 6) { if (self->onPlugins) self->onPlugins(); return; }
         if (self->locked()) return;
@@ -418,11 +468,11 @@ void ConsoleComponent::pluginMenu (int slot)
 void ConsoleComponent::browseEffects (int i, int slot)
 {
     auto self = Safe (this);
-    PluginBrowser::open (*this, plugins_, p_.channels[i].name + u8 ("   /   插槽 ") + Str (slot + 1),
+    PluginBrowser::open (*this, plugins_, insertName (i) + u8 ("   /   插槽 ") + Str (slot + 1),
         [self, i, slot, rev = revision_] (const auto& desc)
         {
             if (! self || self->revision_ != rev || self->locked() || ! self->isEnabled()) return;
-            self->desk_.rack (i).insertAsync (slot, desc,
+            self->insertRack (i).insertAsync (slot, desc,
                 [self, rev] { return self && self->revision_ == rev && ! self->locked() && self->isEnabled(); },
                 [self, desc, rev] (bool loaded)
                 {
@@ -537,6 +587,7 @@ void ConsoleComponent::sync()
     }
     buses_[4].setValue (p_.fx, quiet);
     bank_.setButtonText (groups_ ? u8 ("切换至主控") : u8 ("切换至编组"));
+    if (panel_.isVisible()) panel_.sync();
     tick();
     resized();
 }
@@ -544,16 +595,16 @@ void ConsoleComponent::sync()
 void ConsoleComponent::checkPluginFaults()
 {
     bool refresh = false;
-    for (int i = 1; i < P::count; ++i)
+    for (int i = 1; i < P::count + P::masterRacks; ++i)
     {
-        if (p_.channels[i].source == P::empty) continue;
-        auto& rack = desk_.rack (i);
+        if (i < P::count && p_.channels[i].source == P::empty) continue;
+        auto& rack = insertRack (i);
         if (rack.takeSnapshotError())
-            report (p_.channels[i].name + u8 (" 插件状态读取失败，请检查快照"), true);
+            report (insertName (i) + u8 (" 插件状态读取失败，请检查快照"), true);
         if (rack.takeFault())
         {
-            report (p_.channels[i].name + u8 (" 插件进程异常，已旁通本通道的第三方机架，可取消旁通重试"), true);
-            refresh |= i == selected_;
+            report (insertName (i) + u8 (" 插件进程异常，已旁通本通道的第三方机架，可取消旁通重试"), true);
+            refresh |= i == selected_ || i >= P::count;
         }
     }
     if (refresh) sync();
@@ -561,6 +612,12 @@ void ConsoleComponent::checkPluginFaults()
 
 void ConsoleComponent::tick()
 {
+    if (p_.outputEpoch != desk_.outputEpoch())
+    {
+        p_.outputEpoch = desk_.outputEpoch();
+        for (auto& pair : p_.phones) pair.enabled = false;
+        if (panel_.isVisible()) panel_.sync();
+    }
     add_.setEnabled (! locked());
     if (fileSource (p_.channels[selected_].source))
         play_.setButtonText (desk_.player (selected_).isPlaying() ? u8 ("暂停") : u8 ("播放"));
@@ -574,9 +631,11 @@ void ConsoleComponent::resized()
 {
     auto body = getLocalBounds().reduced (4);
     if (body.getWidth() < 500 || body.getHeight() < 400) return;
+    panel_.setBounds (getLocalBounds());
     auto top = body.removeFromTop (36);
     for (auto* b : { &mix_, &routing_, &add_, &list_, &preset_, &reset_ })
         b->setBounds (top.removeFromLeft (b == &add_ || b == &preset_ ? 110 : 94).reduced (3, 2));
+    busesButton_.setBounds (top.removeFromLeft (110).reduced (3, 2));
     next_.setBounds (top.removeFromRight (42).reduced (2));
     prev_.setBounds (top.removeFromRight (42).reduced (2));
     body.removeFromTop (8);
@@ -898,7 +957,7 @@ void ConsoleComponent::paint (juce::Graphics& g)
             text (g, vacant, u8 ("＋ 添加通道"), kTextSecondary, 14, true, centre);
         }
     }
-    auto header = getLocalBounds().withHeight (44).withTrimmedLeft (616).withTrimmedRight (100);
+    auto header = getLocalBounds().withHeight (44).withTrimmedLeft (726).withTrimmedRight (100);
     const auto active = desk_.links().online (Links::desktop);
     const auto message = active ? u8 ("●  系统声音采集中") : p_.returnEnabled ? u8 ("●  连麦回送已开启") :
         matrix_ ? u8 ("点选格子分配输出") : u8 ("点击分配输出  ·  横拖声像  ·  Shift 微调推子");

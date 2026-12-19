@@ -192,6 +192,7 @@ public:
     void runTest() override
     {
         testConsoleRecording();
+        testMasterInserts();
         testProfessionalChain();
         testLiveMix();
         testImpulseTiming();
@@ -207,11 +208,76 @@ public:
         testRecordingActiveSceneGuard();
         testMutedMicDoesNotDuckBgm();
         testBgmPdcLatencyAlignment();
+        testBgmPdcLatencyAlignment (347);
+        testCalibration();
         testGainSmoothingEliminatesStepClicks();
         testConcurrentCallbackAndSecondaryToggleSafety();
     }
 
 private:
+    void testMasterInserts()
+    {
+        using namespace voxrack;
+        beginTest ("Master inserts isolate destinations and align WAVs through cascaded track and record delays");
+        VoxRackEngine engine;
+        engine.prepareForTesting (48000, 64);
+        auto m = engine.getMixerParams();
+        m.streamLimiterEnabled = false;
+        engine.setMixerParams (m);
+        auto& desk = engine.console();
+        auto plan = desk.plan();
+        const int keys = plan.add (MixPlan::instrument);
+        plan.channels[keys].input = 2;
+        plan.channels[keys].routes = MixPlan::recording;
+        plan.channels[0].routes = MixPlan::program | MixPlan::recording;
+        desk.setPlan (plan);
+        desk.rack (keys).setSlotInstance (0, std::make_unique<Delay128Plugin>(), "delay", "delay");
+        desk.masterRack (1).setSlotInstance (0, std::make_unique<LatencyStubPlugin> (0, .5f), "half", "half");
+        desk.masterRack (2).setSlotInstance (0, std::make_unique<Delay128Plugin>(), "record", "record");
+        desk.setPlan (plan);
+        juce::AudioBuffer<float> in (3, 4096), out (6, 4096);
+        auto render = [&] {
+            engine.audioDeviceIOCallbackWithContext (in.getArrayOfReadPointers(), 3, out.getArrayOfWritePointers(), 6, 4096, {});
+        };
+        in.clear();
+        render();
+        expectEquals (desk.busLatency (2), 128);
+        expectEquals (desk.busLatency (1), 0);
+        juce::TemporaryFile temp;
+        auto& recorder = engine.getRecorder();
+        expect (recorder.startRecording (temp.getFile(), RecordStemSelection::fromMask (7 | (1 << keys)), 0));
+        in.setSample (0, 3, .125f);
+        in.setSample (2, 3, .25f);
+        render();
+        recorder.stopRecording();
+        expectWithinAbsoluteError (out.getSample (2, 131), .0625f, .0001f);
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        for (int id : { int (Stem::dry), int (Stem::wet), int (Stem::mix), keys })
+        {
+            const auto file = recorder.getLastRecordingDirectory().getChildFile (Stem::fileName (id));
+            std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+            expect (reader != nullptr);
+            if (! reader) continue;
+            expect (reader->read (&in, 0, 4096, 0, true, true));
+            expectLessThan (in.getMagnitude (0, 0, 259), .0001f);
+            expectWithinAbsoluteError (in.getSample (0, 259), id == Stem::mix ? .375f : id == keys ? .25f : .125f, .0001f);
+            expectLessThan (in.getMagnitude (0, 260, 3836), .0001f);
+        }
+        temp.getFile().deleteRecursively();
+        auto snapshot = desk.snapshot();
+        juce::String error;
+        expect (snapshot["masterInserts"][1][0]["id"].toString() == "half");
+        expect (! desk.restore (snapshot, nullptr, error));
+        expect (desk.masterRack (2).isSlotOccupied (0));
+        desk.masterRack (1).setSlotBypassed (0, true);
+        in.clear();
+        render(); // Let the rack's 20 ms swap fade complete before comparing gain.
+        in.setSample (0, 3, .125f);
+        render();
+        expectWithinAbsoluteError (out.getSample (2, 131), .125f, .0001f);
+    }
+
     void testConsoleRecording()
     {
         using namespace voxrack;
@@ -267,8 +333,42 @@ private:
             expectWithinAbsoluteError (in.getSample (0, 131), juce::String (stem).contains ("mix") ? 0.25f : 0.125f, 0.0001f);
             expectLessThan (in.getMagnitude (0, 132, 3900), 0.0001f);
         }
-        folder.deleteRecursively();
         desk.player (3).unload();
+        beginTest ("Arm a muted input with no bus routes plus clean backing, without printing the lead or preview");
+        p.channels[keys].mute = true;
+        p.channels[keys].routes = 0;
+        desk.setPlan (p);
+        m.bgmMute = true;
+        engine.setMixerParams (m);
+        in.clear();
+        run();
+        expect (engine.getBackingTrackPlayer().loadFile (song.getFile()));
+        engine.getBackingTrackPlayer().play();
+        juce::Thread::sleep (50);
+        const int selected = (1 << keys) | 8;
+        expect (recorder.startRecording (folder, RecordStemSelection::fromMask (selected), 0));
+        in.setSample (2, 3, 0.25f);
+        run();
+        recorder.stopRecording();
+        expectLessThan (out.getMagnitude (0, 4096), 0.001f);
+        auto recorded = StudioTake::scan (folder);
+        expectEquals (static_cast<int> (recorded.size()), 2);
+        for (auto& take : recorded)
+        {
+            if (take.folder != recorder.getLastRecordingDirectory()) continue;
+            expectEquals (take.mask, selected);
+            expectEquals (take.edit.audible (take.mask), selected);
+            StudioReader source;
+            take.edit.solo = 1 << keys;
+            expect (source.open (take) && source.read (in, 0, 4096));
+            expectWithinAbsoluteError (in.getSample (0, 131), .25f, .0001f);
+            take.edit.solo = 8;
+            expect (source.open (take) && source.read (in, 0, 4096));
+            expectLessThan (in.getMagnitude (0, 128), .0001f);
+            expectGreaterThan (in.getMagnitude (1024, 2048), .12f);
+        }
+        engine.getBackingTrackPlayer().unload();
+        folder.deleteRecursively();
     }
 
     void testProfessionalChain()
@@ -1332,9 +1432,82 @@ private:
         tempDir.deleteRecursively();
     }
 
-    void testBgmPdcLatencyAlignment()
+    // Drive the actual device callback with a simulated, inverted cable return.
+    void loopback (voxrack::VoxRackEngine& engine, int lag, int secondLag)
     {
-        beginTest ("BGM PDC aligns streamOut by PluginRack latency (L=256) while keeping monitorOut un-delayed");
+        constexpr int block = 97;
+        const int frames = static_cast<int> (engine.getCurrentSampleRate() * 0.8);
+        std::vector<float> sent (static_cast<size_t> (frames + block));
+        juce::AudioBuffer<float> outputs (6, block);
+        juce::Random random (1337);
+        float input[block];
+        const float* channel = input;
+        bool isolated = true;
+        for (int pos = 0; pos < frames; pos += block)
+        {
+            const int delay = pos < frames * 0.44 ? lag : secondLag;
+            for (int i = 0; i < block; ++i)
+            {
+                const float value = pos+i >= delay ? sent[static_cast<size_t> (pos+i-delay)] : 0;
+                input[i] = -value * 0.3f + 0.0005f * (random.nextFloat() - 0.5f);
+            }
+            engine.audioDeviceIOCallbackWithContext (&channel, 1, outputs.getArrayOfWritePointers(), 6, block, {});
+            std::copy_n (outputs.getReadPointer (0), block, sent.data()+pos);
+            for (int c = 1; c < 6; ++c)
+                isolated = isolated && outputs.getMagnitude (c, 0, block) < 1.e-9f;
+        }
+        expect (isolated);
+        expect (*std::max_element (sent.begin(), sent.end()) <= 0.032f);
+    }
+
+    void testCalibration()
+    {
+        beginTest ("Round-trip calibration rejects inconsistent repeats, observes safety locks and invalidates on restart");
+        voxrack::VoxRackEngine engine;
+        engine.prepareForTesting (44100, 97);
+        auto quiet = engine.getMixerParams();
+        quiet.softwareMonitorEnabled = false;
+        engine.setMixerParams (quiet);
+        expect (engine.startCalibration());
+        expectEquals (engine.finishCalibration(), -2);
+        loopback (engine, 761, 761);
+        expectEquals (engine.finishCalibration(), 761);
+        expectEquals (engine.deviceRoundTrip(), 761);
+        expect (! engine.backingCompensation());
+        expect (engine.startCalibration());
+        loopback (engine, 761, 850);
+        expectEquals (engine.finishCalibration(), -1);
+        expectEquals (engine.measuredRoundTrip(), 761);
+        expect (engine.setBackingCompensation (true));
+        engine.prepareForTesting (96000, 128);
+        expectEquals (engine.measuredRoundTrip(), -1);
+        expect (! engine.backingCompensation());
+        engine.lockShow (true);
+        expect (! engine.startCalibration());
+        engine.lockShow (false);
+        expect (engine.startCalibration());
+        engine.panic (true);
+        expect (! engine.calibrating() && ! engine.startCalibration());
+        engine.panic (false);
+        auto mixer = engine.getMixerParams();
+        mixer.softwareMonitorEnabled = true;
+        engine.setMixerParams (mixer);
+        expect (! engine.startCalibration());
+        mixer.softwareMonitorEnabled = false;
+        engine.setMixerParams (mixer);
+        expect (engine.startCalibration());
+        engine.cancelCalibration();
+        expect (! engine.calibrating());
+        voxrack::LoopbackProbe probe;
+        probe.arm (48000);
+        std::vector<float> muted (48000), left (48000);
+        probe.process (muted.data(), left.data(), 48000);
+        expectEquals (probe.measure(), -1);
+    }
+
+    void testBgmPdcLatencyAlignment (int io = 0)
+    {
+        beginTest (io ? "Calibrated backing delay adds to plug-in PDC only on program" : "BGM PDC aligns streamOut by PluginRack latency (L=256) while keeping monitorOut un-delayed");
 
         const juce::File tempDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
                                        .getChildFile ("voxrack_test_pdc_" + juce::Uuid().toString());
@@ -1355,6 +1528,16 @@ private:
             0, std::make_unique<LatencyStubPlugin> (expectedLatency), "LatencyStub", "mock://LatencyStub");
         expectEquals (engine.getPluginRack().getTotalLatencySamples(), expectedLatency);
 
+        if (io)
+        {
+            auto quiet = engine.getMixerParams();
+            quiet.softwareMonitorEnabled = false;
+            engine.setMixerParams (quiet);
+            expect (engine.startCalibration());
+            loopback (engine, io, io);
+            expectEquals (engine.finishCalibration(), io);
+            expect (engine.setBackingCompensation (true));
+        }
         expect (engine.getBackingTrackPlayer().loadFile (bgmFile));
         engine.getBackingTrackPlayer().setLooping (false);
 
@@ -1422,7 +1605,7 @@ private:
 
             expectGreaterThan (monPeakVal, 0.15f);
             expectGreaterThan (strPeakVal, 0.15f);
-            expectEquals (strPeakIdx - monPeakIdx, expectedLatency);
+            expectEquals (strPeakIdx - monPeakIdx, expectedLatency + io);
             expectLessThan (std::abs (mon[strPeakIdx]), 1.0e-4f);
             expectLessThan (std::abs (str[monPeakIdx]), 1.0e-4f);
         }

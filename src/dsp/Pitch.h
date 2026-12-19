@@ -28,7 +28,8 @@ public:
     VocalTune();
     ~VocalTune();
     void prepare (double rate);
-    void process (juce::AudioBuffer<float>&, const TuneSettings&) noexcept;
+    void process (juce::AudioBuffer<float>&, const TuneSettings&, juce::AudioBuffer<float>* early = nullptr) noexcept;
+    static int earlyLatency (double rate) noexcept;
     int latency() const { return delay_.load(); }
     int latencyFor (const TuneSettings&) const;
     std::atomic<bool> monitor {}, stage {};

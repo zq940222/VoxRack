@@ -40,12 +40,13 @@ int Lyrics::at (double seconds, double advance) const
     return static_cast<int> (it - lines.begin()) - 1;
 }
 
-std::vector<float> Song::waveform (const juce::File& file, const std::function<bool()>& cancelled)
+std::vector<float> Song::waveform (const juce::File& file, const std::function<bool()>& cancelled, double duration)
 {
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> r (formats.createReaderFor (file));
     if (! r || r->lengthInSamples <= 0) return {};
+    const auto length = std::max<juce::int64> (r->lengthInSamples, std::llround (duration * r->sampleRate));
     constexpr int bins = 2048, chunk = 16384;
     juce::AudioBuffer<float> audio (2, chunk);
     std::vector<float> result (bins);
@@ -55,8 +56,8 @@ std::vector<float> Song::waveform (const juce::File& file, const std::function<b
         if ((cancelled && cancelled()) || ! r->read (&audio, 0, n, pos, true, true)) return {};
         for (int i = 0; i < n;)
         {
-            const auto bin = (pos + i) * bins / r->lengthInSamples;
-            const auto until = ((bin + 1) * r->lengthInSamples + bins - 1) / bins;
+            const auto bin = (pos + i) * bins / length;
+            const auto until = ((bin + 1) * length + bins - 1) / bins;
             const int count = static_cast<int> (std::min<juce::int64> (n - i, until - pos - i));
             auto& peak = result[static_cast<size_t> (bin)];
             peak = std::max (peak, audio.getMagnitude (i, count));
@@ -78,7 +79,7 @@ void Setlist::move (int from, int to)
     else if (to <= current && current < from) ++current;
 }
 
-bool Setlist::save (const juce::File& file) const
+juce::var Setlist::encode() const
 {
     juce::Array<juce::var> items;
     for (const auto& s : songs)
@@ -87,6 +88,20 @@ bool Setlist::save (const juce::File& file) const
         obj.getDynamicObject()->setProperty ("path", s.path);
         auto& d = *obj.getDynamicObject();
         d.setProperty ("lyrics", s.lyricPath);
+        d.setProperty ("crossfade", s.crossfade);
+        juce::Array<juce::var> layers;
+        for (const auto& part : s.parts)
+        {
+            juce::var item (new juce::DynamicObject());
+            auto& row = *item.getDynamicObject();
+            row.setProperty ("path", part.path);
+            row.setProperty ("db", part.db);
+            row.setProperty ("pan", part.pan);
+            row.setProperty ("mute", part.mute);
+            row.setProperty ("solo", part.solo);
+            layers.add (item);
+        }
+        d.setProperty ("parts", layers);
         d.setProperty ("scene", s.scene);
         d.setProperty ("semitones", s.options.semitones);
         d.setProperty ("speed", s.options.speed);
@@ -108,7 +123,14 @@ bool Setlist::save (const juce::File& file) const
     juce::var root (new juce::DynamicObject());
     root.getDynamicObject()->setProperty ("version", 1);
     root.getDynamicObject()->setProperty ("songs", items);
+    root.getDynamicObject()->setProperty ("macros", macros.write());
     root.getDynamicObject()->setProperty ("current", current);
+    return root;
+}
+
+bool Setlist::save (const juce::File& file) const
+{
+    const auto root = encode();
     juce::TemporaryFile tmp (file);
     return tmp.getFile().replaceWithText (juce::JSON::toString (root)) && tmp.overwriteTargetFileWithTemporary();
 }
@@ -116,7 +138,11 @@ bool Setlist::save (const juce::File& file) const
 bool Setlist::load (const juce::File& file)
 {
     if (file.getSize() > 16 * 1024 * 1024) return false;
-    const auto root = juce::JSON::parse (file);
+    return decode (juce::JSON::parse (file));
+}
+
+bool Setlist::decode (const juce::var& root)
+{
     const auto* items = root["songs"].getArray();
     if (! items || static_cast<int> (root["version"]) != 1) return false;
     Setlist next;
@@ -127,6 +153,21 @@ bool Setlist::load (const juce::File& file)
         s.lyricPath = obj["lyrics"].toString();
         if (! juce::File::isAbsolutePath (s.path)
             || (s.lyricPath.isNotEmpty() && ! juce::File::isAbsolutePath (s.lyricPath))) return false;
+        s.crossfade = obj.getProperty ("crossfade", 0);
+        if (!(s.crossfade >= 0 && s.crossfade <= 10)) return false;
+        if (obj.hasProperty ("parts"))
+        {
+            const auto* parts = obj["parts"].getArray();
+            if (! parts || parts->size() > BackingTrackPlayer::maxParts) return false;
+            for (const auto& item : *parts)
+            {
+                BackingPart part { item["path"].toString(), item["db"], item["pan"], item["mute"], item["solo"] };
+                if (! juce::File::isAbsolutePath (part.path) || !(part.db >= -60 && part.db <= 12)
+                    || !(part.pan >= -1 && part.pan <= 1)) return false;
+                s.parts.push_back (part);
+            }
+            if (! s.parts.empty() && s.parts.front().path != s.path) return false;
+        }
         if (! s.automation.load (obj["automation"])) return false;
         s.scene = obj["scene"].toString();
         s.options.semitones = std::clamp (static_cast<int> (obj["semitones"]), -12, 12);
@@ -146,6 +187,7 @@ bool Setlist::load (const juce::File& file)
         std::stable_sort (s.markers.begin(), s.markers.end());
         next.songs.push_back (std::move (s));
     }
+    if (root.hasProperty ("macros") && ! next.macros.load (root["macros"])) return false;
     next.current = std::clamp (static_cast<int> (root["current"]), -1, next.size() - 1);
     *this = std::move (next);
     return true;

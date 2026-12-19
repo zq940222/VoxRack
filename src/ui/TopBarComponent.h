@@ -35,7 +35,9 @@ public:
     std::function<void (const juce::String& presetId)> onSelectScene;
     std::function<void (const juce::String& presetId)> onDeleteUserScene;
     std::function<void()> onManageScenes, onSaveSceneClicked;
-    std::function<void()> onToggleRecordClicked;
+    std::function<void()> onToggleRecordClicked, onStems, onProject;
+    void setProjectName (const juce::String&);
+    void setArmedChannels (int);
     std::function<void()> onOpenRecordDirClicked;
     std::function<void (bool enabled)> onToggleMonitor;
     std::function<void()> onOpenAiTuningClicked;
@@ -120,9 +122,8 @@ private:
 
     juce::TextButton recordButton_ { u8 ("● 录音") };
     juce::Label recordTimerLabel_;
-    juce::ToggleButton dryStemToggle_ { u8 ("干声") };
-    juce::ToggleButton wetStemToggle_ { u8 ("湿声") };
-    juce::ToggleButton mixStemToggle_ { u8 ("混音") };
+    RecordStemSelection selection_;
+    juce::TextButton stems_, project_ { u8 ("工程 ▾") };
     NavButton openDirButton_ { 21, "打开录音目录" }, aiTuningButton_ { 22, "AI 调音" }, settingsButton_ { 20, "设置" };
     NavButton feedbackButton_ { 27, "用户反馈" };
     UpdatePillButton updatePillButton_;

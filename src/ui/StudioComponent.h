@@ -6,12 +6,18 @@
 #include <thread>
 
 namespace voxrack {
+class VocalEditor;
+class ProductionPanel;
 class StudioComponent final : public juce::Component, private juce::ListBoxModel, private juce::ChangeListener
 {
 public:
     StudioComponent (VoxRackEngine&, PluginManager&, juce::File root);
     ~StudioComponent() override;
     std::function<void (const juce::String&, bool)> onStatus;
+    bool editingNotes() const { return vocalEditor_ != nullptr; }
+    bool producing() const { return production_ != nullptr; }
+    bool busy() const { return job_ || editingNotes() || producing(); }
+    void setRoot (juce::File dir) { clipboard_.reset(); root_ = dir; search_.clear(); starred_.setToggleState (false, juce::dontSendNotification); refresh(); }
     void refresh (const juce::File& preferred = {});
     void setScenes (const std::vector<ScenePreset>& factories, const std::vector<ScenePreset>& users);
     void leave();
@@ -47,15 +53,52 @@ private:
     void zoom (double, int focusX = -1);
     void navigate (int x);
     Rect overview_;
+    int trackPage_ = 0;
+    juce::TextButton prevTracks_ { "<" }, nextTracks_ { ">" };
+    juce::String pageLabel_;
     bool navigating_ = false;
     juce::TextButton zoomSelection_ { u8 ("放大选区") };
     Frame frameAt (int) const;
     int xFor (Frame) const;
     void drawWaves (juce::Graphics&);
+    void initTimeline();
+    void syncTimeline();
+    void drawClips (juce::Graphics&, int track, Rect bounds, bool audible);
+    void split();
+    void erase (bool ripple);
+    void clipMenu();
+    void compMenu();
+    void paste (StudioTake, int sourceTrack, Frame first, Frame last, Frame at, bool blend);
+    void finishPaste();
+    int clipAt (Frame) const;
+    void beginClipDrag (const juce::MouseEvent&);
+    void dragClip (int x);
+    void dropClip();
+    void updateView();
+    juce::TextButton link_ { u8 ("联动剪切") }, split_ { u8 ("分割") }, erase_ { u8 ("清除") },
+        ripple_ { u8 ("合拢删除") }, copy_ { u8 ("复制") }, paste_ { u8 ("粘贴") },
+        comp_ { u8 ("拼接 ▾") }, clipMenu_ { u8 ("片段 ▾") };
+    int lane_ = 0, dragIndex_ = -1;
+    enum class Drag { move, left, right };
+    Drag drag_ = Drag::move;
+    StudioClip preview_;
+    struct Selection { StudioTake take; int track; Frame first, last; };
+    std::optional<Selection> clipboard_;
+    std::map<juce::String, std::unique_ptr<juce::AudioThumbnail>> imported_;
+    bool splicing_ = false, blend_ = true;
+    StudioTake pasted_;
+    Frame pasteAt_ = 0, pasteEnd_ = 0;
+    int pasteLane_ = 0;
+    juce::TextButton editNotes_ { u8 ("音符编辑") };
+    std::unique_ptr<VocalEditor> vocalEditor_;
+    juce::TextButton produce_ { u8 ("AI 混音与母带") };
+    std::unique_ptr<ProductionPanel> production_;
+    int vocalLane() const;
+    void editNotes();
     void chooseChain();
     void versions();
     void chooseExport();
-    void render (juce::File, const ScenePreset* chain);
+    void render (juce::File, const ScenePreset* chain, bool stems = false);
     void finishJob();
     void status (const juce::String&, bool error = false);
     StudioTake* take();
@@ -71,8 +114,8 @@ private:
     Frame pos_ = 0, anchor_ = -1, left_ = 0, right_ = 0, viewFirst_ = 0, viewSize_ = 0;
     bool wasPlaying_ = false, filtering_ = false, dragging_ = false;
     juce::AudioFormatManager formats_;
-    juce::AudioThumbnailCache cache_ { 12 };
-    std::unique_ptr<juce::AudioThumbnail> thumbs_[3];
+    juce::AudioThumbnailCache cache_ { 48 };
+    std::unique_ptr<juce::AudioThumbnail> thumbs_[StudioLane::count];
     juce::ListBox list_ { "Recordings", this };
     juce::TextEditor search_;
     juce::TextButton refresh_ { u8 ("刷新") }, starred_ { u8 ("★ 收藏") }, rename_ { u8 ("改名") },
@@ -81,16 +124,16 @@ private:
         all_ { u8 ("全段") }, zoomIn_ { "+" }, zoomOut_ { "-" }, trim_ { u8 ("裁至选区") },
         undoButton_ { u8 ("撤销") }, redoButton_ { u8 ("重做") }, reset_ { u8 ("还原") },
         diagnose_ { u8 ("诊断") }, tune_ { u8 ("干声重调 ▾") }, version_ { u8 ("原干声 ▾") }, export_ { u8 ("导出音频") },
-        cancel_ { u8 ("取消") }, mute_[3], solo_[3];
-    juce::Slider gain_[3], fadeIn_, fadeOut_;
+        cancel_ { u8 ("取消") }, mute_[StudioLane::count], solo_[StudioLane::count];
+    juce::Slider gain_[StudioLane::count], fadeIn_, fadeOut_;
     juce::ComboBox format_, target_, range_;
-    Rect sidebar_, title_, time_, tracks_[3], ruler_, waves_, edits_, output_, notice_;
+    Rect sidebar_, title_, time_, tracks_[StudioLane::count], ruler_, waves_, edits_, output_, notice_;
     juce::String message_;
     bool bad_ = false;
     std::unique_ptr<juce::FileChooser> chooser_;
     std::unique_ptr<StudioJob> job_;
     juce::File jobSource_, destination_;
-    bool printing_ = false;
+    bool printing_ = false, exportingStems_ = false;
     std::atomic<bool> done_ {};
     juce::Result result_ = juce::Result::ok();
     std::thread worker_;

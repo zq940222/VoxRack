@@ -1,4 +1,4 @@
-#include "audio/RecordingStudio.h"
+#include "audio/VocalScore.h"
 #include "state/SceneManager.h"
 
 namespace voxrack {
@@ -12,8 +12,9 @@ Result fail (const char* message) { return Result::fail (juce::String::fromUTF8 
 bool reserved (const File& f)
 {
     const auto name = f.getFileName().toLowerCase();
-    return name == "voxrack_dry.wav" || name == "voxrack_wet.wav" || name == "voxrack_mix.wav"
-        || name == "studio.json" || (name.startsWith ("studio_") && name.endsWith (".wav"));
+    for (int i = 0; i < Stem::count; ++i)
+        if (name == Stem::fileName (i)) return true;
+    return name == "studio.json" || (name.startsWith ("clip_") && name.endsWith (".wav")) || (name.startsWith ("studio_") && name.endsWith (".wav"));
 }
 
 std::unique_ptr<juce::AudioFormatWriter> writerFor (const File& file, double rate, bool flac, bool floating)
@@ -42,11 +43,11 @@ float fraction (Frame pos, Frame total)
     return static_cast<float> (static_cast<double> (pos) / static_cast<double> (total));
 }
 
-Result finish (juce::TemporaryFile& tmp, StudioJob& job)
+Result finish (juce::TemporaryFile& tmp, StudioJob& job, float progress = 1.f)
 {
     if (job.cancel) return fail ("已取消");
     if (! tmp.overwriteTargetFileWithTemporary()) return fail ("写入失败，请检查目录或磁盘空间");
-    job.progress = 1;
+    job.progress = progress;
     return Result::ok();
 }
 }
@@ -89,7 +90,226 @@ File StudioJob::encoder()
     return {};
 }
 
+Result StudioJob::printNotes (StudioTake& t, const VocalScore& score, File& created)
+{
+    if (score.harmonyMask()) return fail ("含和声的修正需要多轨渲染");
+    std::vector<File> files;
+    const auto result = printVoices (t, score, files);
+    if (result.wasOk()) created = files.front();
+    return result;
+}
+
+Result StudioJob::printVoices (StudioTake& t, const VocalScore& score, std::vector<File>& created)
+{
+    if (! created.empty() || t.invalidTimeline || cancel || ! score.changed() || score.first < 0 || score.last > t.frames ||
+        score.track < 0 || score.track >= StudioLane::count || ! (t.mask & (1 << score.track))
+        || ! juce::approximatelyEqual (score.rate, t.rate)) return fail ("没有可应用的音符修改");
+    const auto limit = std::llround (score.rate * .25);
+    Frame previous = score.first;
+    for (const auto& note : score.notes)
+    {
+        if (note.start < previous || note.end <= note.start || note.end > score.last || note.shift < -1200
+            || note.shift > 1200 || note.offset < -limit || note.offset > limit
+            || note.level < -240 || note.level > 120 || note.stability < 0 || note.stability > 100
+            || note.above < 0 || note.above > 7 || note.below < 0 || note.below > 7
+            || note.centre < 0 || note.centre > 12700 || note.root < 0 || note.root > 11
+            || (note.tail && (*note.tail < -limit || *note.tail > limit || note.end + *note.tail > score.last))
+            || note.onset() < score.first || note.onset() >= score.last)
+            return fail ("音符超出选区");
+        previous = note.end;
+    }
+    const auto warp = score.warp();
+    if (warp.anchors.back().output != score.last) return fail ("选区边界不可移动");
+    for (const auto& note : score.notes)
+        if (warp.outputAt (note.start) != note.onset()) return fail ("相邻音符的位置冲突");
+    for (size_t i = 1; i < warp.anchors.size(); ++i)
+    {
+        const auto a = warp.anchors[i-1], b = warp.anchors[i];
+        if (b.output <= a.output || b.output - a.output > 2 * (b.source - a.source) + 1
+            || b.source - a.source > 2 * (b.output - a.output) + 1) return fail ("音符间距过小，请减小节奏偏移");
+    }
+    auto edit = t.edit;
+    const int harmonies = score.harmonyMask();
+    if (harmonies && score.track >= StudioLane::upper) return fail ("请从主唱轨生成和声");
+    const int passes = int (! score.changedRange().isEmpty()) + int (bool (harmonies & (1 << StudioLane::upper)))
+                     + int (bool (harmonies & (1 << StudioLane::lower)));
+    std::vector<File> staged;
+    const juce::ScopeGuard cleanup { [&] { for (const auto& f : staged) f.deleteFile(); } };
+    for (const int voice : { -1, int (StudioLane::upper), int (StudioLane::lower) })
+    {
+        if (voice >= 0 && !(harmonies & (1 << voice))) continue;
+        const auto range = score.changedRange (voice);
+        if (range.isEmpty()) continue;
+        if (range.getLength() > 536870000) return fail ("请选择较短的人声片段");
+        const int lane = voice < 0 ? score.track : voice;
+        StudioClip clip;
+        const auto file = t.folder.getChildFile ("clip_" + juce::Uuid().toString() + ".wav");
+        clip.file = file.getFileName();
+        clip.at = range.getStart();
+        clip.length = range.getLength();
+        clip.label = juce::String::fromUTF8 (voice < 0 ? "音符修正" : voice == StudioLane::upper ? "高和声" : "低和声");
+        if (! edit.timeline.put (lane, t.original(), clip)) return fail ("无法添加人声片段");
+        if (voice >= 0)
+        {
+            if (!(t.mask & (1 << lane))) edit.gain[lane] = -9;
+            edit.mute &= ~(1 << lane);
+            if (edit.solo) edit.solo |= 1 << lane;
+        }
+        juce::TemporaryFile temp (file);
+        auto writer = writerFor (temp.getFile(), t.rate, false, true);
+        if (! writer) return fail ("无法创建人声片段");
+        const auto pass = static_cast<int> (staged.size());
+        const juce::Range<float> part (fraction (pass, passes), fraction (pass + 1, passes));
+        if (auto r = score.render (t, *writer, *this, voice, part); r.failed()) return r;
+        if (! writer->flush()) return fail ("无法完成音频写入");
+        writer.reset();
+        if (! validLength (temp.getFile(), clip.length)) return fail ("人声片段长度不匹配");
+        staged.push_back (file);
+        if (auto r = finish (temp, *this, part.getEnd()); r.failed()) return r;
+    }
+    if (staged.empty() || cancel) return fail ("没有可应用的人声片段");
+    t.apply (std::move (edit));
+    created.swap (staged);
+    return Result::ok();
+}
+
+// Capture just the selected material in the receiving folder. This avoids
+// dependencies on another take's edit history, absolute paths and sample rate.
+Result StudioJob::splice (StudioTake source, int sourceTrack, Frame first, Frame last,
+                          StudioTake& destination, int track, Frame at, Frame blend)
+{
+    if (sourceTrack < 0 || sourceTrack >= StudioLane::count || track < 0 || track >= StudioLane::count
+        || !(source.mask & (1 << sourceTrack)) || !(destination.mask & (1 << track))
+        || first < 0 || last <= first || last > source.frames || at < 0 || at > destination.frames
+        || destination.invalidTimeline || !(source.rate >= 8000 && source.rate <= 384000)
+        || !(destination.rate >= 8000 && destination.rate <= 384000))
+        return fail ("请检查源轨道、选区和粘贴位置");
+
+    struct Input final : juce::AudioSource
+    {
+        StudioReader reader;
+        Frame cursor = 0, end = 0;
+        bool failed = false;
+        void prepareToPlay (int, double) override {}
+        void releaseResources() override {}
+        void getNextAudioBlock (const juce::AudioSourceChannelInfo& info) override
+        {
+            info.clearActiveBufferRegion();
+            const int n = static_cast<int> (std::min<Frame> (end - cursor, info.numSamples));
+            if (n <= 0) return;
+            Buffer part (info.buffer->getArrayOfWritePointers(), 2, info.startSample, n);
+            if (! reader.read (part, cursor, n)) failed = true;
+            cursor += n;
+        }
+    } input;
+    // The destination fader and master fades are applied once, on playback.
+    const auto isolate = [] (StudioTake& t, int lane)
+    {
+        t.edit.solo = 1 << lane;
+        t.edit.gain[lane] = 0;
+        t.edit.start = t.edit.fadeIn = t.edit.fadeOut = 0;
+        t.edit.end = t.frames;
+    };
+    isolate (source, sourceTrack);
+    input.cursor = first;
+    input.end = last;
+    if (! input.reader.open (source)) return fail ("拼接源文件无法读取");
+    const auto ratio = source.rate / destination.rate;
+    const Frame length = std::llround (static_cast<double> (last - first) / ratio);
+    if (length < 1 || length > 536870000) return fail ("请调整拼接长度");
+    juce::ResamplingAudioSource converter (&input, false, 2);
+    converter.setResamplingRatio (ratio);
+    converter.prepareToPlay (block, destination.rate);
+    const auto file = destination.folder.getChildFile ("clip_" + juce::Uuid().toString() + ".wav");
+    auto edit = destination.edit;
+    StudioClip clip;
+    clip.file = file.getFileName();
+    clip.label = source.name.substring (0, 80);
+    clip.at = at;
+    clip.length = length;
+    if (! edit.timeline.put (track, destination.original(), clip)) return fail ("无法添加片段");
+    edit.end = std::max (edit.end, clip.end());
+    edit.start = std::min (edit.start, at);
+
+    blend = std::clamp<Frame> (blend, 0, length / 2);
+    const bool left = at > destination.edit.start;
+    const bool right = clip.end() < destination.edit.end;
+    StudioReader previous;
+    if (blend && (left || right))
+    {
+        auto old = destination;
+        isolate (old, track);
+        if (! previous.open (old)) return fail ("原轨道无法读取");
+    }
+    juce::TemporaryFile tmp (file);
+    auto writer = writerFor (tmp.getFile(), destination.rate, false, true);
+    if (! writer) return fail ("无法创建拼接音频");
+    Buffer audio (2, block), old (2, block);
+    for (Frame pos = 0; pos < length; pos += block)
+    {
+        if (cancel) return fail ("已取消");
+        const int n = static_cast<int> (std::min<Frame> (block, length - pos));
+        if (juce::approximatelyEqual (ratio, 1.0)) input.getNextAudioBlock ({ &audio, 0, n });
+        else converter.getNextAudioBlock ({ &audio, 0, n });
+        if (input.failed) return fail ("读取拼接源失败");
+        if (blend && ((left && pos < blend) || (right && pos + n > length - blend)))
+        {
+            if (! previous.read (old, at + pos, n)) return fail ("读取接缝失败");
+            for (int j = 0; j < n; ++j)
+            {
+                const auto p = pos + j;
+                const auto distance = std::min (left ? p : blend, right ? length - p - 1 : blend);
+                if (distance >= blend) continue;
+                const float weight = fraction (distance, blend);
+                for (int ch = 0; ch < 2; ++ch)
+                    audio.setSample (ch, j, audio.getSample (ch, j) * weight + old.getSample (ch, j) * (1 - weight));
+            }
+        }
+        if (! writer->writeFromAudioSampleBuffer (audio, 0, n)) return fail ("拼接写入失败");
+        progress = fraction (pos + n, length);
+    }
+    if (! writer->flush()) return fail ("无法完成拼接写入");
+    writer.reset();
+    if (! validLength (tmp.getFile(), length)) return fail ("拼接长度校验失败");
+    if (auto r = finish (tmp, *this); r.failed()) return r;
+    destination.apply (std::move (edit));
+    return Result::ok();
+}
+
+Result StudioJob::renderStems (StudioTake t, const File& folder)
+{
+    if (! t.mask || folder.exists()) return fail ("请选择新的分轨导出目录");
+    const auto staging = folder.getSiblingFile (".voxrack-" + juce::Uuid().toString());
+    if (auto r = staging.createDirectory(); r.failed()) return r;
+    // Solo each source using the same edit and range. Do not normalize
+    // stems independently: doing so would change the balance on reimport.
+    for (int i = 0; i < StudioLane::count; ++i)
+    {
+        if (! (t.mask & (1 << i))) continue;
+        t.edit.solo = 1 << i;
+        const auto title = File::createLegalFileName (t.titles[static_cast<size_t> (i)]).substring (0, 48);
+        const auto name = juce::String (i+1).paddedLeft ('0', 2) + " " + title + ".wav";
+        if (auto r = render (t, staging.getChildFile (name), false, 0); r.failed())
+        {
+            staging.deleteRecursively();
+            return r;
+        }
+    }
+    if (cancel || folder.exists() || ! staging.moveFileTo (folder))
+    {
+        staging.deleteRecursively();
+        return fail (cancel ? "已取消" : "分轨导出目录不可用");
+    }
+    return Result::ok();
+}
+
 Result StudioJob::render (StudioTake t, const File& target, bool normalize, float goal)
+{
+    return renderFile (std::move (t), target, normalize, goal, false, 0, 1);
+}
+
+Result StudioJob::renderFile (StudioTake t, const File& target, bool normalize, float goal,
+                              bool floating, float base, float weight)
 {
     const auto ext = target.getFileExtension().toLowerCase();
     const bool mp3 = ext == ".mp3", flac = ext == ".flac";
@@ -104,43 +324,50 @@ Result StudioJob::render (StudioTake t, const File& target, bool normalize, floa
     const auto end = selection ? std::min (rangeEnd, t.edit.end) : t.edit.end;
     if (start >= end) return fail ("选区不在编辑范围内");
     const Frame total = end - start;
-    if (! flac && total > 715827000) return fail ("超出 WAV 文件容量，请缩短选区或导出 FLAC");
+    if (! flac && total > (floating ? 536870000 : 715827000)) return fail ("超出 WAV 文件容量，请缩短选区或导出 FLAC");
     lufs = peak = -100;
-    gainDb = progress = 0;
+    gainDb = 0;
+    progress = base;
     Buffer data (2, block);
-    LiveAnalysis meter;
-    meter.prepare (t.rate);
-    // Measure the exact post-fader sum, including fades. The second pass uses
-    // one fixed gain so it cannot pump or change the relative stem balance.
-    for (Frame pos = 0; pos < total; pos += block)
+    // Floating delivery copies must retain the exact edit and balance.
+    // They need no extra loudness pass, even in a 19-lane session.
+    const float measureWeight = floating ? 0.f : .45f;
+    if (! floating)
     {
-        if (cancel) return fail ("已取消");
-        const int n = static_cast<int> (std::min<Frame> (total - pos, block));
-        if (! source.read (data, start + pos, n)) return fail ("读取音频失败");
-        Buffer part (data.getArrayOfWritePointers(), 2, n);
-        meter.measure (part);
-        progress = 0.45f * fraction (pos + n, total);
-    }
-    // Flush the true peak interpolator. Very short selections need a complete
-    // 400 ms K-weighted window, padded with silence.
-    const Frame window = 4 * std::llround (t.rate / 10);
-    data.clear();
-    for (Frame pad = std::max<Frame> (24, window - total); pad > 0; pad -= block)
-    {
-        Buffer part (data.getArrayOfWritePointers(), 2, static_cast<int> (std::min<Frame> (block, pad)));
-        meter.measure (part);
-    }
-    lufs = meter.integrated();
-    peak = meter.truePeak();
-    if (normalize)
-    {
-        if (lufs <= -99 || ! std::isfinite (goal)) return fail ("没有足够的有效信号进行响度标准化");
-        gainDb = std::min (std::clamp (goal, -36.0f, -8.0f) - lufs, -1.0f - peak);
+        LiveAnalysis meter;
+        meter.prepare (t.rate);
+        // Measure the exact post-fader sum, including fades. The second pass uses
+        // one fixed gain so it cannot pump or change the relative stem balance.
+        for (Frame pos = 0; pos < total; pos += block)
+        {
+            if (cancel) return fail ("已取消");
+            const int n = static_cast<int> (std::min<Frame> (total - pos, block));
+            if (! source.read (data, start + pos, n)) return fail ("读取音频失败");
+            Buffer part (data.getArrayOfWritePointers(), 2, n);
+            meter.measure (part);
+            progress = base + weight * measureWeight * fraction (pos + n, total);
+        }
+        // Flush the true peak interpolator. Very short selections need a complete
+        // 400 ms K-weighted window, padded with silence.
+        const Frame window = 4 * std::llround (t.rate / 10);
+        data.clear();
+        for (Frame pad = std::max<Frame> (24, window - total); pad > 0; pad -= block)
+        {
+            Buffer part (data.getArrayOfWritePointers(), 2, static_cast<int> (std::min<Frame> (block, pad)));
+            meter.measure (part);
+        }
+        lufs = meter.integrated();
+        peak = meter.truePeak();
+        if (normalize)
+        {
+            if (lufs <= -99 || ! std::isfinite (goal)) return fail ("没有足够的有效信号进行响度标准化");
+            gainDb = std::min (std::clamp (goal, -36.0f, -8.0f) - lufs, -1.0f - peak);
+        }
     }
     juce::TemporaryFile output (target);
     juce::TemporaryFile intermediate (".wav");
     const auto file = mp3 ? intermediate.getFile() : output.getFile();
-    auto writer = writerFor (file, t.rate, flac, false);
+    auto writer = writerFor (file, t.rate, flac, floating);
     if (! writer) return fail ("不能创建输出文件");
     for (Frame pos = 0; pos < total; pos += block)
     {
@@ -149,7 +376,7 @@ Result StudioJob::render (StudioTake t, const File& target, bool normalize, floa
         if (! source.read (data, start + pos, n)) return fail ("源文件读取失败");
         data.applyGain (0, n, juce::Decibels::decibelsToGain (gainDb));
         if (! writer->writeFromAudioSampleBuffer (data, 0, n)) return fail ("写入音频失败");
-        progress = 0.45f + (mp3 ? 0.38f : 0.54f) * fraction (pos + n, total);
+        progress = base + weight * (measureWeight + ((mp3 ? .83f : .99f) - measureWeight) * fraction (pos + n, total));
     }
     if (! flac && ! writer->flush()) return fail ("无法完成 WAV 文件写入");
     writer.reset();
@@ -158,11 +385,21 @@ Result StudioJob::render (StudioTake t, const File& target, bool normalize, floa
     {
         auto program = encoder();
         juce::StringArray args { program.getFullPathName() };
+        // At MPEG-2 rates LAME silently caps a 320k request at 160k.
+        // Only the MP3 encoder resamples. Keep all lossless masters native.
+        const int rate = juce::roundToInt (t.rate);
+        const bool convert = rate != 32000 && rate != 44100 && rate != 48000;
         if (program.getFileNameWithoutExtension().equalsIgnoreCase ("lame"))
+        {
+            if (convert) args.addArray ({ "--resample", "48" });
             args.addArray ({ "--silent", "-b", "320", file.getFullPathName(), output.getFile().getFullPathName() });
+        }
         else
-            args.addArray ({ "-nostdin", "-v", "error", "-y", "-i", file.getFullPathName(), "-b:a", "320k",
-                             "-f", "mp3", output.getFile().getFullPathName() });
+        {
+            args.addArray ({ "-nostdin", "-v", "error", "-y", "-i", file.getFullPathName() });
+            if (convert) args.addArray ({ "-ar", "48000" });
+            args.addArray ({ "-b:a", "320k", "-f", "mp3", output.getFile().getFullPathName() });
+        }
         juce::ChildProcess child;
         if (! child.start (args, 0)) return fail ("无法启动 MP3 编码器");
         while (child.isRunning())
@@ -175,13 +412,13 @@ Result StudioJob::render (StudioTake t, const File& target, bool normalize, floa
         formats.registerBasicFormats();
         std::unique_ptr<juce::AudioFormatReader> check (formats.createReaderFor (output.getFile()));
         // MP3 frame padding and encoder delay can slightly extend the decoded duration.
-        if (! check || check->sampleRate <= 0 || check->lengthInSamples <= 0 ||
+        if (! check || ! juce::approximatelyEqual (check->sampleRate, convert ? 48000. : t.rate) || check->lengthInSamples <= 0 ||
             std::abs (static_cast<double> (check->lengthInSamples) / check->sampleRate -
                       static_cast<double> (total) / t.rate) > 0.2 ||
             ! check->read (&data, 0, 1, 0, true, true))
             return fail ("MP3 编码结果无法验证，未替换目标文件");
     }
-    return finish (output, *this);
+    return finish (output, *this, base + weight);
 }
 
 Result StudioJob::prepareChain (const ScenePreset& scene, double rate, PluginManager* manager)
@@ -213,6 +450,7 @@ Result StudioJob::reprocess (StudioTake t, const File& target)
     if (target.exists() || target.isSymbolicLink() || ! target.hasFileExtension ("wav"))
         return fail ("重调版本必须写入新 WAV 文件");
     if (t.frames > 536870000) return fail ("录音超出浮点 WAV 容量");
+    t.frames = t.original();
     t.edit = {};
     t.edit.end = t.frames;
     t.edit.solo = 1;

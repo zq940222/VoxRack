@@ -488,12 +488,13 @@ void VocalChannelDsp::processMulti (juce::AudioBuffer<float>& buffer)
         levels_[VocalChainParams::multiband].reduction[i] = static_cast<float> (bandDetectors_[i].reduction);
 }
 
-void VocalChannelDsp::process (juce::AudioBuffer<float>& buffer, LiveAnalysis* analysis, VocalTune* pitch)
+void VocalChannelDsp::process (juce::AudioBuffer<float>& buffer, LiveAnalysis* analysis, VocalTune* pitch,
+                               juce::AudioBuffer<float>* early)
 {
     using P = VocalChainParams;
     juce::ScopedNoDenormals noDenormals;
     pullLatestParams();
-    if (pitch) pitch->process (buffer, activeParams_.tune);
+    if (pitch) pitch->process (buffer, activeParams_.tune, early);
     const int n = buffer.getNumSamples();
     if (buffer.getNumChannels() <= 0 || n <= 0) return;
     auto peak = [&] { return juce::Decibels::gainToDecibels (buffer.getMagnitude (0, n)); };

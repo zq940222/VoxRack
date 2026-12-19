@@ -8,6 +8,7 @@ public:
     ConsoleTests() : UnitTest ("Multi-channel console", "Live") {}
     void runTest() override
     {
+        testBuses();
         beginTest ("Separate input pairs, guest mix-minus, program, recorder and cue");
         VoxRackEngine e;
         e.prepareForTesting (48000, 128);
@@ -130,6 +131,208 @@ public:
         expect (! desk.restore (broken, nullptr, error));
         expect (desk.plan().channels[instrument].solo);
         expect (desk.restore (desk.snapshot(), nullptr, error));
+    }
+
+    void testBuses()
+    {
+        using P = MixPlan;
+        beginTest ("Per-destination sidechain, group pan and route intersection");
+        VoxRackEngine engine;
+        engine.prepareForTesting (48000, 128);
+        auto m = engine.getMixerParams();
+        m.streamLimiterEnabled = false;
+        engine.setMixerParams (m);
+        auto& desk = engine.console();
+        auto plan = desk.plan();
+        const int guitar = plan.add (P::instrument);
+        const int key = plan.add (P::mic);
+        auto& c = plan.channels[guitar];
+        auto& trigger = plan.channels[key];
+        auto& group = plan.groups[0];
+        c.input = 2;
+        c.group = 1;
+        c.routes = P::program | P::recording;
+        trigger.input = 3;
+        trigger.pan = -1;
+        trigger.routes = P::program;
+        group.key = key;
+        group.depth = -12;
+        juce::AudioBuffer<float> in (4, 128), out (10, 128);
+        auto run = [&] (int blocks = 1, int outputs = 10) {
+            for (int k = 0; k < blocks; ++k)
+                engine.audioDeviceIOCallbackWithContext (in.getArrayOfReadPointers(), 4,
+                    out.getArrayOfWritePointers(), outputs, 128, {});
+        };
+        auto near = [this] (float actual, float target) { expectWithinAbsoluteError (actual, target, .0001f); };
+        in.clear();
+        for (int k = 0; k < 128; ++k)
+        {
+            in.setSample (2, k, .08f);
+            in.setSample (3, k, .2f);
+        }
+        desk.setPlan (plan);
+        run (40);
+        near (desk.reduction (0), -12);
+        near (out.getSample (3, 127), .08f * juce::Decibels::decibelsToGain (-12.f));
+        near (desk.record().getSample (1, 127), .08f);
+        group.routes = P::recording;
+        group.pan = 1;
+        desk.setPlan (plan);
+        run();
+        near (out.getSample (3, 127), 0);
+        near (desk.record().getSample (0, 127), 0);
+        near (desk.record().getSample (1, 127), .08f);
+        for (int invalid : { guitar, 3, 15, 32 })
+        {
+            auto test = plan;
+            test.groups[0].key = invalid;
+            test.validate();
+            expectEquals (test.groups[0].key, -1);
+        }
+        beginTest ("Pre/post echo impulse, revoked sends and project changes discard tails");
+        group = {};
+        trigger.routes = 0;
+        c.routes = P::program;
+        c.echo = 0;
+        c.gain = -60;
+        plan.echoMs = 20;
+        plan.feedback = 0;
+        in.clear();
+        desk.setPlan (plan);
+        run (12);
+        auto impulse = [&] {
+            in.setSample (2, 0, .25f);
+            run();
+            near (out.getMagnitude (2, 0, 128), 0);
+            in.clear();
+        };
+        impulse();
+        run (7);
+        near (out.getMagnitude (2, 0, 128), 0);
+        c.preEcho = true;
+        desk.setPlan (plan);
+        impulse();
+        run (7);
+        near (out.getSample (2, 64), .25f);
+        near (desk.record().getMagnitude (0, 128), 0);
+        impulse();
+        c.routes = 0;
+        desk.setPlan (plan);
+        run();
+        c.routes = P::program;
+        desk.setPlan (plan);
+        run (6);
+        near (out.getMagnitude (2, 0, 128), 0);
+        impulse();
+        juce::String error;
+        expect (desk.restore (desk.snapshot(), nullptr, error));
+        run (7);
+        near (out.getMagnitude (2, 0, 128), 0);
+
+        beginTest ("Headphone pairs are independent, pre-fader, limited and silent on missing pairs or panic");
+        c.routes = 0;
+        c.phones[0] = 0;
+        trigger.phones[1] = -6;
+        plan.phones[0].enabled = plan.phones[1].enabled = true;
+        plan.channels[3].phones[0] = 0;
+        plan.channels[3].echo = 0;
+        desk.setPlan (plan);
+        near (desk.plan().channels[3].phones[0], -60);
+        near (desk.plan().channels[3].echo, -60);
+        for (int k = 0; k < 128; ++k) in.setSample (2, k, .1f);
+        run (24);
+        for (int i = 0; i < 10; ++i)
+            if (i == 6 || i == 7) expectGreaterThan (out.getSample (i, 127), .01f);
+            else near (out.getMagnitude (i, 0, 128), 0);
+        for (int k = 0; k < 128; ++k) in.setSample (3, k, .1f);
+        run (24);
+        near (out.getSample (8, 127), out.getSample (6, 127) * juce::Decibels::decibelsToGain (-6.f));
+        run (1, 9);
+        near (out.getMagnitude (8, 0, 128), 0);
+        group.mute = true;
+        desk.setPlan (plan);
+        run();
+        near (out.getMagnitude (6, 0, 128), 0);
+        expectGreaterThan (out.getSample (9, 127), .005f);
+        group.mute = false;
+        plan.phones[0].gain = 6;
+        c.phones[0] = 6;
+        desk.setPlan (plan);
+        for (int k = 0; k < 128; ++k) in.setSample (2, k, 1.f);
+        run (12);
+        expectLessThan (out.getMagnitude (6, 0, 128), .708f);
+        engine.panic (true);
+        run();
+        near (out.getMagnitude (0, 128), 0);
+        engine.panic (false);
+
+        beginTest ("A-only pad preview and vocal fader never feed musician mixes");
+        in.clear();
+        auto monitor = desk.plan();
+        monitor.channels[2].phones[1] = 0;
+        monitor.channels[0].phones[1] = 0;
+        desk.setPlan (monitor);
+        // Use the continuous bell, since the default applause can contain silent blocks.
+        engine.soundboard().setRoute (1, Soundboard::monitor);
+        engine.soundboard().trigger (1);
+        run (16);
+        expectGreaterThan (out.getMagnitude (0, 0, 128), .001f);
+        near (out.getMagnitude (8, 0, 128), 0);
+        engine.soundboard().setRoute (1, Soundboard::both);
+        run (8);
+        expectGreaterThan (out.getMagnitude (8, 0, 128), .001f);
+        engine.soundboard().stopAll();
+        m.cue[Cue::voice] = { false, -60 };
+        m.softwareMonitorEnabled = true;
+        engine.setMixerParams (m);
+        for (int k = 0; k < 128; ++k) in.setSample (0, k, .1f);
+        run (24);
+        near (out.getMagnitude (0, 0, 128), 0);
+        expectGreaterThan (out.getSample (8, 127), .005f);
+        m.softwareMonitorEnabled = false;
+        engine.setMixerParams (m);
+        run (16);
+        near (out.getMagnitude (8, 0, 128), 0);
+        in.clear();
+
+        beginTest ("Mixer snapshots retain sends and sidechains without activating hardware, including legacy defaults");
+        group.key = key;
+        group.release = 345;
+        plan.feedback = .45f;
+        plan.echoReturn = -3;
+        desk.setPlan (plan);
+        expect (desk.restore (juce::JSON::parse (juce::JSON::toString (desk.snapshot())), nullptr, error));
+        const auto saved = desk.plan();
+        expect (! saved.phones[0].enabled && ! saved.phones[1].enabled);
+        near (saved.phones[0].gain, 6);
+        near (saved.channels[key].phones[1], -6);
+        expect (saved.channels[guitar].preEcho);
+        expectEquals (saved.groups[0].key, key);
+        near (saved.groups[0].release, 345);
+        near (saved.feedback, .45f);
+        near (saved.echoReturn, -3);
+        run();
+        near (out.getMagnitude (6, 0, 128), 0);
+        beginTest ("Restart disarms both musician outputs and rejects pre-restart fader updates");
+        auto stale = desk.plan();
+        stale.phones[0].enabled = stale.phones[1].enabled = true;
+        desk.setPlan (stale);
+        engine.audioDeviceStopped();
+        engine.audioDeviceAboutToStart (nullptr);
+        expect (! desk.plan().phones[0].enabled && ! desk.plan().phones[1].enabled);
+        desk.setPlan (stale);
+        run (16);
+        near (out.getMagnitude (6, 0, 128), 0);
+        near (out.getMagnitude (8, 0, 128), 0);
+        beginTest ("Legacy mixer snapshots keep routes open, echo and sidechain off");
+        auto legacy = saved.write();
+        legacy["channels"].getArray()->getReference (guitar).getDynamicObject()->removeProperty ("echo");
+        legacy["groups"].getArray()->getReference (0).getDynamicObject()->removeProperty ("key");
+        legacy["groups"].getArray()->getReference (0).getDynamicObject()->removeProperty ("routes");
+        expect (desk.restore (legacy, nullptr, error));
+        near (desk.plan().channels[guitar].echo, -60);
+        expectEquals (desk.plan().groups[0].key, -1);
+        expectEquals (desk.plan().groups[0].routes, 15);
     }
 };
 static ConsoleTests consoleTests;

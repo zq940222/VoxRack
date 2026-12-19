@@ -199,6 +199,8 @@ MainComponent::MainComponent()
     topBar_.onSelectScene = [this] (const juce::String& id) { handleSelectScene (id); };
     topBar_.onDeleteUserScene = [this] (const juce::String& id) { handleDeleteUserScene (id); };
     topBar_.onSaveSceneClicked = [this] { handleSaveScene(); };
+    topBar_.onStems = [this] { chooseStems(); };
+    topBar_.onProject = [this] { projectMenu(); };
     topBar_.onToggleRecordClicked = [this] { handleToggleRecord(); };
     topBar_.onOpenRecordDirClicked = [this] { handleOpenRecordDirectory(); };
     topBar_.onToggleMonitor = [this] (bool enabled)
@@ -428,12 +430,21 @@ void MainComponent::initializeAudioAndState()
 
 void MainComponent::savePersistentState (bool closing)
 {
-    stage_.save();
-    console_.save();
+    if (workspace_)
+    {
+        saves_.removeAllJobs (false, -1);
+        if (auto r = captureProject().save (projectRoot_, true); r.failed())
+            topBar_.setStatusMessage (r.getErrorMessage(), true);
+    }
+    else
+    {
+        stage_.save();
+        console_.save();
+    }
     storageDir_.createDirectory();
     pluginManager_.saveState (storageDir_);
     if (! closing) saves_.removeAllJobs (false,-1);
-    const auto session = captureSession (closing);
+    const auto session = workspace_ ? workspace_->session : captureSession (closing);
     if (! (closing ? release_.finish (session) : release_.checkpoint (session)))
         topBar_.setStatusMessage (u8 ("工作状态保存失败，请检查磁盘权限及空间"), true);
 }
@@ -514,6 +525,15 @@ void MainComponent::monitorSession()
     // Keep JSON encoding and filesystem I/O off both the audio and message threads.
     if (++saveTicks_ < 900 || saves_.getNumJobs() > 0) return;
     saveTicks_ = 0;
+    if (workspace_)
+    {
+        if (! recording && ! protectedShow() && ! engine_.calibrating())
+            saves_.addJob ([this, root = projectRoot_, project = captureProject()]
+            {
+                checkpointResult_.store (project.save (root, true).wasOk() ? 1 : -1);
+            });
+        return;
+    }
     if (! release_.writable) return;
     saves_.addJob ([this, snapshot = captureSession (false)]
     {
@@ -639,6 +659,9 @@ void MainComponent::refreshSceneButtons()
     {
         const juce::ScopedLock sl (controlServer_.getControlMutex());
         userPresetsCopy = sceneManager_.getUserPresets();
+        for (const auto& preset : projectScenes_)
+            if (std::none_of (userPresetsCopy.begin(), userPresetsCopy.end(), [&] (const auto& local) { return local.id == preset.id; }))
+                userPresetsCopy.push_back (preset);
         activeIdCopy = activePresetId_;
     }
     sceneOrder_.clear();
@@ -810,6 +833,9 @@ bool MainComponent::handleSelectScene (const juce::String& presetId, bool forSon
                 }
             }
         }
+
+        for (const auto& scene : projectScenes_)
+            if (scene.id == presetId && (forSong || ! found)) { selectedPreset = scene; found = true; break; }
 
         if (found)
         {
@@ -1064,7 +1090,8 @@ void MainComponent::handleToggleRecord()
         }
         recorder.stopRecording();
         wasRecording_ = false;
-        singing_.inspect (recorder.getLastRecordingDirectory().getChildFile ("voxrack_dry.wav"), false);
+        const auto dry = recorder.getLastRecordingDirectory().getChildFile ("voxrack_dry.wav");
+        if (dry.existsAsFile()) singing_.inspect (dry, false);
         if (studio_.isVisible()) studio_.refresh (recorder.getLastRecordingDirectory());
         topBar_.setRecordingState (false, 0.0);
         if (recorder.hasWriteError())
@@ -1085,17 +1112,24 @@ void MainComponent::handleToggleRecord()
         guide_.status (error);
         return;
     }
-    const auto selection = topBar_.getStemSelection();
-    if (! selection.recordDry && ! selection.recordWet && ! selection.recordMix)
+    if (engine_.calibrating())
+        return topBar_.setStatusMessage (u8 ("请先结束延迟校准再录音"), true);
+    auto selection = topBar_.getStemSelection();
+    selection.channels = console_.armedChannels();
+    if (! selection.mask())
     {
-        topBar_.setStatusMessage (u8 ("请至少勾选一个录音分轨（干声 / 湿声 / 混音）"), true);
+        topBar_.setStatusMessage (u8 ("请在「分轨」中选择至少一条录音轨道"), true);
         return;
     }
 
     studio_.leave();
     recordingDir_.createDirectory();
-    const int latencySamples = engine_.getPluginRack().getTotalLatencySamples();
-    if (recorder.startRecording (recordingDir_, selection, latencySamples))
+    const int latencySamples = engine_.programLatency();
+    Stem::Names names;
+    const auto plan = engine_.console().plan();
+    for (int i = MixPlan::firstExtra; i < MixPlan::count; ++i)
+        names[static_cast<size_t> (i)] = plan.channels[i].name;
+    if (recorder.startRecording (recordingDir_, selection, latencySamples, names))
     {
         wasRecording_ = true;
         topBar_.setRecordingState (true, 0.0);
@@ -1110,7 +1144,7 @@ void MainComponent::handleToggleRecord()
 void MainComponent::handleOpenRecordDirectory()
 {
     auto targetDir = engine_.getRecorder().getLastRecordingDirectory();
-    if (! targetDir.isDirectory())
+    if (! targetDir.isDirectory() || targetDir.getParentDirectory() != recordingDir_)
     {
         recordingDir_.createDirectory();
         targetDir = recordingDir_;
@@ -1541,6 +1575,7 @@ void MainComponent::timerCallback()
         handleToggleRecord();
     else if (recorder.isRecording() && recorder.getDroppedSamples() > 0)
         topBar_.setStatusMessage (u8 ("录音写入过慢，丢失采样数 ") + juce::String (recorder.getDroppedSamples()), true);
+    topBar_.setArmedChannels (console_.armedChannels());
     topBar_.setRecordingState (recorder.isRecording(), recorder.getRecordedSeconds());
 }
 
@@ -1548,6 +1583,8 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
 {
     if (key == juce::KeyPress::F1Key) { showPanel (TopBarComponent::guide); return true; }
     if (key.getModifiers() != juce::ModifierKeys::commandModifier) return false;
+    if (key.getKeyCode() == 'S') { saveProject(); return true; }
+    if (key.getKeyCode() == 'O') { chooseProject (ProjectAction::open); return true; }
     if (key.getKeyCode() == 'E') { toggleEditor(); return true; }
     constexpr TopBarComponent::Panel panels[] { TopBarComponent::inspector, TopBarComponent::professional,
         TopBarComponent::console, TopBarComponent::stage, TopBarComponent::singing, TopBarComponent::studio, TopBarComponent::live };

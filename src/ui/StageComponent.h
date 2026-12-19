@@ -19,6 +19,9 @@ public:
     std::function<void (const std::vector<float>&)> onWaveform;
     void restore (const juce::File&);
     void save();
+    void releaseProject() { releaseAutomation(); releaseReverb(); }
+    void setProject (Setlist songs);
+    void setProjectMode (bool active) { projectMode_ = active; }
     void excludeSongOverrides (ScenePreset&) const;
     void seek (double seconds);
     void togglePlay() { play_.onClick(); }
@@ -38,6 +41,29 @@ public:
     void visibilityChanged() override;
 private:
     struct Prompter;
+    struct PartPanel final : juce::Component
+    {
+        explicit PartPanel (StageComponent&);
+        void sync();
+        void resized() override;
+        void paint (juce::Graphics&) override;
+        void choosePart (int);
+        void change (size_t);
+        StageComponent& stage;
+        struct Row
+        {
+            juce::Slider db, pan;
+            juce::TextButton file, mute { "M" }, solo { "S" }, remove { u8 ("移除") };
+        };
+        std::array<Row, BackingTrackPlayer::maxParts> rows;
+        juce::TextButton add { u8 ("＋ 添加分轨") }, close { u8 ("完成") };
+        juce::String message;
+    };
+    bool editParts (const BackingParts&);
+    void clearNext();
+    void ensureNext();
+    bool activate (int index, bool start);
+    void finishTransition();
     int getNumRows() override { return set_.size(); }
     void paintListBoxItem (int, juce::Graphics&, int, int, bool) override;
     void listBoxItemClicked (int, const juce::MouseEvent&) override;
@@ -79,6 +105,10 @@ private:
     juce::ToggleButton override_ { u8 ("独立混响") };
     juce::ComboBox scene_, end_;
     juce::Slider pitch_, speed_, gain_, reverb_, offset_;
+    juce::TextButton layers_ { u8 ("多轨伴奏") };
+    juce::Slider crossfade_;
+    PartPanel partPanel_ { *this };
+    int queuedIndex_ = -1, failedNext_ = -1;
     CuePanel cue_;
     std::unique_ptr<Prompter> prompter_;
     std::unique_ptr<juce::FileChooser> chooser_;
@@ -86,7 +116,7 @@ private:
     std::shared_ptr<std::atomic<bool>> cancelled_;
     juce::Rectangle<int> sidebar_, main_, wave_, lines_, settings_, heading_, footer_, meters_;
     int mode_ = 0, dirty_ = 0;
-    bool talking_ = false, scanning_ = false;
+    bool talking_ = false, scanning_ = false, projectMode_ = false;
     juce::String message_;
     struct ReverbOverride
     {

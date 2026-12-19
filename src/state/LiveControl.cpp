@@ -17,7 +17,9 @@ constexpr struct { const char* key; const char* title; } controls[] {
     { "scene3","场景 3" }, { "scene4","场景 4" }, { "record","开始 / 停止录音" }, { "pad1","音效 1" },
     { "pad2","音效 2" }, { "pad3","音效 3" }, { "pad4","音效 4" }, { "pad5","音效 5" },
     { "pad6","音效 6" }, { "pad7","音效 7" }, { "pad8","音效 8" }, { "stopPads","停止音效" },
-    { "panic","紧急静音" }, { "scene","切换场景" }, { "song","选择歌曲" }
+    { "panic","紧急静音" },
+    { "macro1","宏 1" }, { "macro2","宏 2" }, { "macro3","宏 3" }, { "macro4","宏 4" },
+    { "scene","切换场景" }, { "song","选择歌曲" }
 };
 static_assert (std::size (controls) == static_cast<size_t> (A::count));
 constexpr float MixerParams::* members[] {
@@ -39,18 +41,18 @@ std::optional<A> Control::parse (const Str& name)
 }
 float Control::max (A a)
 {
-    if (a == A::tune) return 100;
+    if (a == A::tune || macro (a)) return 100;
     if (a == A::stream || a == A::monitor) return 6.f;
     return a == A::reverb || a == A::delay ? 0.f : 12.f;
 }
 float Control::read (VoxRackEngine& e, A a)
 {
     if (a == A::tune) return e.getVocalChainParams().tune.amount;
-    return continuous (a) ? e.getMixerParams().*members[static_cast<size_t> (a)] : 0;
+    return continuous (a) && ! macro (a) ? e.getMixerParams().*members[static_cast<size_t> (a)] : 0;
 }
 bool Control::set (VoxRackEngine& e, A a, float v)
 {
-    if (! continuous (a) || ! std::isfinite (v) || v < min (a) || v > max (a)) return false;
+    if (macro (a) || ! continuous (a) || ! std::isfinite (v) || v < min (a) || v > max (a)) return false;
     if (e.showLocked() && (a == A::stream || a == A::monitor)) return false;
     if (a == A::tune)
     {
@@ -145,6 +147,67 @@ bool MidiMap::load (const juce::File& f)
     return true;
 }
 
+MacroBank::MacroBank()
+{
+    for (auto& row : routes) row[6] = { false, 0, 100 };
+    routes[0][2] = { true, -48, -6 };
+    routes[0][3] = { true, -60, -12 };
+    routes[1][0] = { true, -6, 3 };
+    routes[1][1] = { true, 0, -9 };
+    routes[2][6].enabled = true;
+    routes[3][4] = { true, -36, 0 };
+    routes[3][5] = { true, -36, 0 };
+}
+
+void MacroBank::expand (Targets& targets, A a, float v) const
+{
+    if (! Control::macro (a) || ! std::isfinite (v) || v < 0 || v > 100) return;
+    const auto& row = routes[index (a)];
+    for (size_t i = 0; i < row.size(); ++i)
+        if (row[i].enabled) targets[i] = std::lerp (row[i].from, row[i].to, v / 100.f);
+}
+
+bool MacroBank::apply (VoxRackEngine& engine, A a, float v) const
+{
+    Targets targets {};
+    expand (targets, a, v);
+    bool applied = false;
+    for (size_t i = 0; i < targets.size(); ++i)
+        if (targets[i]) applied |= Control::set (engine, static_cast<A> (i), *targets[i]);
+    return applied;
+}
+
+juce::var MacroBank::write() const
+{
+    juce::Array<juce::var> rows;
+    for (auto& row : routes)
+        for (auto& r : row)
+            rows.add (juce::var (juce::Array<juce::var> { r.enabled, r.from, r.to }));
+    return rows;
+}
+
+bool MacroBank::load (const juce::var& data)
+{
+    if (! data.isArray() || data.size() != int (routes.size() * routes.front().size())) return false;
+    MacroBank next;
+    int n = 0;
+    for (auto& row : next.routes)
+        for (size_t i = 0; i < row.size(); ++i)
+        {
+            const auto& r = data[n++];
+            if (! r.isArray() || r.size() != 3 || ! r[0].isBool()) return false;
+            for (int j : { 1, 2 })
+            {
+                const auto a = static_cast<A> (i);
+                if ((! r[j].isInt() && ! r[j].isDouble()) || ! std::isfinite (float (r[j]))
+                    || float (r[j]) < Control::min (a) || float (r[j]) > Control::max (a)) return false;
+            }
+            row[i] = { bool (r[0]), float (r[1]), float (r[2]) };
+        }
+    *this = next;
+    return true;
+}
+
 bool Automation::put (Point p)
 {
     if (! Control::automated (p.action) || ! std::isfinite (p.time) || p.time < 0 || p.time > 86400 ||
@@ -171,7 +234,12 @@ float Automation::value (A a, double t) const
     if (! p) return 0;
     if (p->linear)
         for (auto* i = p+1; i < points.data()+points.size(); ++i)
-            if (i->action == a) return std::lerp (p->value, i->value, static_cast<float> ((t-p->time)/(i->time-p->time)));
+            if (i->action == a)
+            {
+                auto x = static_cast<float> ((t-p->time)/(i->time-p->time));
+                if (p->smooth) x = x*x*(3.f - 2.f*x);
+                return std::lerp (p->value, i->value, x);
+            }
     return p->value;
 }
 juce::var Automation::write() const
@@ -179,7 +247,7 @@ juce::var Automation::write() const
     juce::var obj (new juce::DynamicObject());
     juce::Array<juce::var> rows;
     for (auto& p : points)
-        rows.add (juce::var (juce::Array<juce::var> { p.time, Control::key (p.action), p.value, p.linear, p.scene }));
+        rows.add (juce::var (juce::Array<juce::var> { p.time, Control::key (p.action), p.value, p.linear, p.scene, p.smooth }));
     obj.getDynamicObject()->setProperty ("enabled", enabled);
     obj.getDynamicObject()->setProperty ("points", rows);
     return obj;
@@ -193,15 +261,15 @@ bool Automation::load (const juce::var& v)
     next.enabled = v["enabled"];
     for (const auto& row : *list)
     {
-        if (! row.isArray() || row.size() != 5) return false;
+        if (! row.isArray() || (row.size() != 5 && row.size() != 6)) return false;
         const auto action = Control::parse (row[1].toString());
-        if (! action || ! next.put ({ double (row[0]), *action, float (row[2]), bool (row[3]), row[4].toString() })) return false;
+        if (! action || ! next.put ({ double (row[0]), *action, float (row[2]), bool (row[3]), row[4].toString(), row.size() == 6 && bool (row[5]) })) return false;
     }
     *this = std::move (next);
     return true;
 }
 
-bool AutomationPlayer::run (VoxRackEngine& engine, const Automation& data, double t)
+bool AutomationPlayer::run (VoxRackEngine& engine, const Automation& data, double t, const MacroBank* bank)
 {
     if (! data.enabled || t < 0) return stop (engine);
     bool changed = false;
@@ -215,15 +283,24 @@ bool AutomationPlayer::run (VoxRackEngine& engine, const Automation& data, doubl
         changed = true;
     }
     previous_ = t;
+    // Higher numbered macros win overlapping routes. Explicit lanes always win.
+    MacroBank::Targets targets {};
+    if (bank)
+        for (size_t i = 0; i < bank->routes.size(); ++i)
+        {
+            const auto a = MacroBank::action (i);
+            if (data.at (a, t)) bank->expand (targets, a, data.value (a, t));
+        }
     for (size_t i = 0; i < tracks_.size(); ++i)
     {
         auto& track = tracks_[i];
         const auto action = static_cast<A> (i);
         const auto current = Control::read (engine, action);
-        if (data.at (action, t))
+        if (data.at (action, t)) targets[i] = data.value (action, t);
+        if (targets[i])
         {
             if (! track.active) { track.active = true; track.before = current; }
-            track.last = data.value (action, t);
+            track.last = *targets[i];
             if (! juce::approximatelyEqual (current, track.last)) changed |= Control::set (engine, action, track.last);
         }
         else if (track.active)

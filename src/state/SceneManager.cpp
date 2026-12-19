@@ -664,7 +664,7 @@ bool SceneManager::importScene (const juce::File& file, ScenePreset& p)
     return true;
 }
 
-bool SessionState::save (const juce::File& file) const
+juce::var SessionState::encode() const
 {
     juce::var root (new juce::DynamicObject());
     auto& obj = *root.getDynamicObject();
@@ -694,12 +694,24 @@ bool SessionState::save (const juce::File& file) const
     obj.setProperty ("dry", stems.recordDry);
     obj.setProperty ("wet", stems.recordWet);
     obj.setProperty ("mix", stems.recordMix);
+    obj.setProperty ("backingStem", stems.recordBacking);
+    obj.setProperty ("padsStem", stems.recordPads);
+    return root;
+}
+
+bool SessionState::save (const juce::File& file) const
+{
+    const auto root = encode();
     return writeSceneFile (file, juce::JSON::toString (root));
 }
 
 bool SessionState::load (const juce::File& file)
 {
-    const auto root = juce::JSON::parse (file);
+    return decode (juce::JSON::parse (file));
+}
+
+bool SessionState::decode (const juce::var& root)
+{
     if (static_cast<int> (root["version"]) != 1 || ! root["snapshot"]["mixer"].isObject()
         || ! root["snapshot"]["vocal"].isObject() || ! varToPreset (root["snapshot"], snapshot))
         return false;
@@ -727,7 +739,8 @@ bool SessionState::load (const juce::File& file)
             setting.route = route >= Soundboard::monitor && route <= Soundboard::both
                                 ? static_cast<Soundboard::Route> (route) : Soundboard::monitor;
         }
-    stems = { static_cast<bool> (root["dry"]), static_cast<bool> (root["wet"]), static_cast<bool> (root["mix"]) };
+    stems = { static_cast<bool> (root["dry"]), static_cast<bool> (root["wet"]), static_cast<bool> (root["mix"]),
+              static_cast<bool> (root["backingStem"]), static_cast<bool> (root["padsStem"]) };
     return true;
 }
 

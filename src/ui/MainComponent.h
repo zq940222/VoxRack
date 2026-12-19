@@ -7,6 +7,7 @@
 #include "audio/VoxRackEngine.h"
 #include "hosting/PluginManager.h"
 #include "state/SceneManager.h"
+#include "state/VoxProject.h"
 #include "ui/AiTuningDialog.h"
 #include "ui/ChannelStripComponents.h"
 #include "ui/EffectInspectorComponent.h"
@@ -80,6 +81,20 @@ private:
     void handleSaveScene (const juce::String& suggestedName = {});
     void handleDeleteUserScene (const juce::String& presetId);
     void handleToggleRecord();
+    void chooseStems();
+    void projectMenu();
+    enum class ProjectAction { create, open, saveAs, importTake };
+    void chooseProject (ProjectAction);
+    bool projectReady (bool switching = false);
+    VoxProject captureProject();
+    bool saveProject();
+    void openProject (const juce::File& document);
+    void activateProject (const juce::File& folder, VoxProject);
+    bool applyProject (VoxProject&, juce::String& error);
+    std::unique_ptr<juce::FileChooser> projectChooser_;
+    juce::File projectRoot_;
+    std::optional<VoxProject> workspace_;
+    std::vector<ScenePreset> projectScenes_;
     void handleOpenRecordDirectory();
     void openAiTuningWindow();
     void openSettingsWindow (int tabIndex);

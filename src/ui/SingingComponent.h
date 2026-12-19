@@ -7,6 +7,15 @@ namespace voxrack {
 class SingingComponent final : public juce::Component
 {
 public:
+    void setRecordingRoot (juce::File f)
+    {
+        takeJob_.stop();
+        recordings_ = f;
+        useTake_ = false;
+        take_ = juce::File();
+        recorded_ = {};
+        displayReport();
+    }
     SingingComponent (VoxRackEngine&, juce::File storage, juce::File recordings);
     ~SingingComponent() override;
     void tick();

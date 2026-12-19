@@ -53,6 +53,7 @@ bool MixPlan::remove (int i)
 {
     if (i < firstExtra || i >= count || channels[i].source == empty) return false;
     channels[i] = {};
+    for (auto& g : groups) if (g.key == i) g.key = -1;
     return true;
 }
 
@@ -89,7 +90,17 @@ void MixPlan::validate()
         c.icon = std::clamp (c.icon, 1, 9);
         c.routes &= 15;
         if (c.source == guest) c.routes &= ~call;
-        if (c.source == audition) { c.solo = false; c.routes = cue; c.group = 0; c.send = -60; }
+        if (c.source == audition)
+        {
+            c.solo = false;
+            c.routes = cue;
+            c.group = 0;
+            c.send = -60;
+            c.echo = -60;
+            for (auto& level : c.phones) level = -60;
+        }
+        limit (c.echo, -60, 0, -60);
+        for (auto& level : c.phones) limit (level, -60, 6, -60);
         limit (c.gain, -60, 12);
         limit (c.pan, -1, 1);
         limit (c.send, -60, 0, -60);
@@ -98,7 +109,21 @@ void MixPlan::validate()
         limit (c.threshold, -60, 0, -18);
         limit (c.ratio, 1, 20, 3);
     }
-    for (auto& g : groups) limit (g.gain, -60, 12);
+    for (auto& g : groups)
+    {
+        limit (g.gain, -60, 12);
+        limit (g.pan, -1, 1);
+        g.routes &= 15;
+        limit (g.threshold, -80, 0, -25);
+        limit (g.depth, -48, 0, -12);
+        limit (g.release, 5, 2000, 200);
+        if (g.key < 0 || g.key >= count || channels[g.key].source == empty ||
+            channels[g.key].source == audition || channels[g.key].group == (&g - groups) + 1) g.key = -1;
+    }
+    for (auto& pair : phones) limit (pair.gain, -60, 6, -12);
+    limit (echoReturn, -60, 12);
+    limit (echoMs, 20, 1000, 280);
+    limit (feedback, 0, .85f, .25f);
     for (auto& g : masters) limit (g, -60, 12);
     limit (fx, -60, 12);
 }
@@ -110,6 +135,12 @@ juce::var MixPlan::write() const
     obj.setProperty ("version", 1);
     obj.setProperty ("returnEnabled", returnEnabled);
     obj.setProperty ("fx", fx);
+    obj.setProperty ("echoReturn", echoReturn);
+    obj.setProperty ("echoMs", echoMs);
+    obj.setProperty ("feedback", feedback);
+    // Physical cue outputs are armed locally and never by opening a file.
+    obj.setProperty ("phonesB", phones[0].gain);
+    obj.setProperty ("phonesC", phones[1].gain);
     juce::Array<juce::var> rows, buses, levels;
     for (const auto& c : channels)
     {
@@ -122,6 +153,7 @@ juce::var MixPlan::write() const
         row->setProperty ("colour", c.colour);
         row->setProperty ("icon", c.icon);
         row->setProperty ("stereo", c.stereo);
+        row->setProperty ("armed", c.armed);
         row->setProperty ("mute", c.mute);
         row->setProperty ("solo", c.solo);
         row->setProperty ("hidden", c.hidden);
@@ -129,6 +161,11 @@ juce::var MixPlan::write() const
         row->setProperty ("gain", c.gain);
         row->setProperty ("pan", c.pan);
         row->setProperty ("send", c.send);
+        row->setProperty ("preVerb", c.preVerb);
+        row->setProperty ("echo", c.echo);
+        row->setProperty ("preEcho", c.preEcho);
+        row->setProperty ("phonesB", c.phones[0]);
+        row->setProperty ("phonesC", c.phones[1]);
         row->setProperty ("eq", c.eq);
         row->setProperty ("comp", c.comp);
         row->setProperty ("eqHz", c.eqHz);
@@ -142,6 +179,12 @@ juce::var MixPlan::write() const
         auto* bus = new juce::DynamicObject();
         bus->setProperty ("gain", group.gain);
         bus->setProperty ("mute", group.mute);
+        bus->setProperty ("pan", group.pan);
+        bus->setProperty ("key", group.key);
+        bus->setProperty ("routes", group.routes);
+        bus->setProperty ("threshold", group.threshold);
+        bus->setProperty ("depth", group.depth);
+        bus->setProperty ("release", group.release);
         buses.add (juce::var (bus));
     }
     for (float gain : masters) levels.add (gain);
@@ -161,6 +204,11 @@ bool MixPlan::read (const juce::var& root)
     MixPlan next;
     next.returnEnabled = root["returnEnabled"];
     next.fx = root["fx"];
+    next.echoReturn = root.getProperty ("echoReturn", 0);
+    next.echoMs = root.getProperty ("echoMs", 280);
+    next.feedback = root.getProperty ("feedback", .25);
+    next.phones[0].gain = root.getProperty ("phonesB", -12);
+    next.phones[1].gain = root.getProperty ("phonesC", -12);
     for (int i = 0; i < count; ++i)
     {
         const auto& row = rows->getReference (i);
@@ -176,6 +224,7 @@ bool MixPlan::read (const juce::var& root)
         c.colour = row["colour"];
         c.icon = row["icon"];
         c.stereo = row["stereo"];
+        c.armed = i >= firstExtra && static_cast<bool> (row["armed"]);
         c.mute = row["mute"];
         c.solo = row["solo"];
         c.hidden = row["hidden"];
@@ -183,6 +232,11 @@ bool MixPlan::read (const juce::var& root)
         c.gain = row["gain"];
         c.pan = row["pan"];
         c.send = row["send"];
+        c.preVerb = row["preVerb"];
+        c.preEcho = row["preEcho"];
+        c.echo = row.getProperty ("echo", -60);
+        c.phones[0] = row.getProperty ("phonesB", -60);
+        c.phones[1] = row.getProperty ("phonesC", -60);
         c.eq = row["eq"];
         c.comp = row["comp"];
         c.eqHz = row["eqHz"];
@@ -196,6 +250,12 @@ bool MixPlan::read (const juce::var& root)
         if (! bus.isObject()) return false;
         next.groups[i].gain = bus["gain"];
         next.groups[i].mute = bus["mute"];
+        next.groups[i].pan = bus["pan"];
+        next.groups[i].key = bus.getProperty ("key", -1);
+        next.groups[i].routes = bus.getProperty ("routes", 15);
+        next.groups[i].threshold = bus.getProperty ("threshold", -25);
+        next.groups[i].depth = bus.getProperty ("depth", -12);
+        next.groups[i].release = bus.getProperty ("release", 200);
         next.masters[i] = levels->getReference (i);
     }
     next.validate();
