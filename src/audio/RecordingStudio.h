@@ -11,6 +11,7 @@
 namespace voxrack {
 struct ScenePreset;
 struct VocalScore;
+struct VocalEdit;
 // Rendered harmony lanes exist only on the edit timeline. They never
 // occupy hardware input slots or change the recorder's WAV numbering.
 struct StudioLane
@@ -91,6 +92,7 @@ struct StudioEdit
     juce::String version;
     bool useVersion = false;
     StudioTimeline timeline;
+    std::vector<std::shared_ptr<const VocalEdit>> vocalEdits;
     MasterSettings master;
     MusicMap music;
     int audible (int mask) const;

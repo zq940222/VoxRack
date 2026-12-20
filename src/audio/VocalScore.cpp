@@ -147,6 +147,7 @@ Result VocalScore::analyse (StudioTake take, int lane, Frame begin, Frame end, S
     }
     segment (next);
     if (next.notes.empty()) return fail ("未检测到稳定音符，请选择有清晰单人演唱的干声或湿声");
+    next.detected = next.notes;
     *this = std::move (next);
     return Result::ok();
 }
@@ -202,12 +203,33 @@ void VocalScore::tune (size_t i, int root, bool minor, double amount)
     n.shift = std::clamp (n.shift + juce::roundToInt ((target - pitch) * std::clamp (amount, 0., 1.)), -1200, 1200);
 }
 
-float VocalScore::correction (const VocalNote& n, float midi) const
+float VocalNote::bendAt (Frame time) const
+{
+    if (bends.empty() || time < start || time > end) return 0;
+    const auto right = bends.lower_bound (time);
+    if (right != bends.end() && right->first == time) return static_cast<float> (right->second);
+    const auto a = right == bends.begin() ? start : std::prev (right)->first;
+    const auto b = right == bends.end() ? end : right->first;
+    const auto leftValue = right == bends.begin() ? 0 : std::prev (right)->second;
+    const auto rightValue = right == bends.end() ? 0 : right->second;
+    return std::lerp (static_cast<float> (leftValue), static_cast<float> (rightValue),
+                      static_cast<float> (time - a) / static_cast<float> (b - a));
+}
+
+float VocalScore::pitchAt (const VocalNote& note, Frame time) const
+{
+    if (curve.empty()) return 0;
+    auto it = std::lower_bound (curve.begin(), curve.end(), time, [] (const Point& pt, Frame p) { return pt.time < p; });
+    if (it == curve.end() || (it != curve.begin() && time - (it-1)->time < it->time - time)) --it;
+    return it->time >= note.start && it->time < note.end ? it->midi : 0.f;
+}
+
+float VocalScore::correction (const VocalNote& n, float midi, Frame source) const
 {
     // Keep unvoiced consonants and outlying tracker frames out of the pitch servo.
     const auto deviation = static_cast<float> (n.centre) * .01f - midi;
     const float adjust = midi > 0 && std::abs (deviation) < 1.5f ? deviation * static_cast<float> (n.stability) * .01f : 0;
-    return static_cast<float> (n.shift) * .01f + adjust;
+    return (static_cast<float> (n.shift) + (midi > 0 ? n.bendAt (source) : 0.f)) * .01f + adjust;
 }
 
 std::optional<VocalScore::Tempo> VocalScore::detectTempo (int minBpm, int maxBpm) const
@@ -249,6 +271,7 @@ std::optional<VocalScore::Tempo> VocalScore::detectTempo (int minBpm, int maxBpm
 
 bool VocalScore::changed() const
 {
+    if (! detected.empty()) return notes != detected;
     return std::any_of (notes.begin(), notes.end(), [] (const auto& n) { return n.edited() || n.above || n.below; });
 }
 
@@ -326,6 +349,14 @@ bool VocalScore::split (size_t i, Frame p)
     if (p < right.start + margin || p > right.end - margin) return false;
     const int a = centre (right.start, p), b = centre (p, right.end);
     if (! a || ! b) return false;
+    if (! right.bends.empty())
+    {
+        const auto atCut = juce::roundToInt (right.bendAt (p));
+        auto& left = notes[i].bends;
+        left.erase (left.lower_bound (p), left.end());
+        right.bends.erase (right.bends.begin(), right.bends.upper_bound (p));
+        left[p] = right.bends[p] = atCut;
+    }
     right.offset = warp().outputAt (p) - p;
     right.start = p;
     right.centre = b;
@@ -338,10 +369,32 @@ bool VocalScore::split (size_t i, Frame p)
 
 bool VocalScore::merge (size_t i)
 {
-    if (i + 1 >= notes.size()) return false;
-    notes[i].end = notes[i+1].end;
-    notes[i].tail = notes[i+1].tail;
-    notes[i].centre = centre (notes[i].start, notes[i].end);
+    if (i >= notes.size() || i + 1 >= notes.size()) return false;
+    auto& left = notes[i];
+    const auto& right = notes[i+1];
+    if (left.level != right.level || left.formant != right.formant || left.stability != right.stability
+        || left.above != right.above || left.below != right.below
+        || ((left.above || left.below) && (left.root != right.root || left.minor != right.minor))) return false;
+
+    // Preserve independent transpositions as a step in the combined contour.
+    const int delta = right.shift - left.shift;
+    if (delta || ! left.bends.empty() || ! right.bends.empty())
+    {
+        auto combined = left.bends;
+        const int a = juce::roundToInt (left.bendAt (left.end));
+        const int b = juce::roundToInt (right.bendAt (right.start)) + delta;
+        if (left.end == right.start && a != b)
+            combined[left.end - 1] = juce::roundToInt (left.bendAt (left.end - 1));
+        else combined[left.end] = a;
+        combined[right.start] = b;
+        for (const auto& [time, cents] : right.bends) combined[time] = cents + delta;
+        combined[right.end] = juce::roundToInt (right.bendAt (right.end)) + delta;
+        for (const auto& point : combined) if (std::abs (point.second) > 1200) return false;
+        left.bends = std::move (combined);
+    }
+    left.end = right.end;
+    left.tail = right.tail;
+    left.centre = centre (left.start, left.end);
     notes.erase (notes.begin() + static_cast<std::ptrdiff_t> (i + 1));
     return true;
 }
@@ -430,7 +483,6 @@ Result VocalScore::render (StudioTake take, juce::AudioFormatWriter& writer, Stu
 
     signalsmith::stretch::SignalsmithStretch<float> stretch (1);
     stretch.configure (2, juce::roundToInt (rate * .064), juce::roundToInt (rate * .008));
-    stretch.setFormantFactor (1.f, true);
     const int hop = juce::roundToInt (rate * .005);
     Buffer input (2, std::max (stretch.inputLatency(), hop * 3)), output (2, hop), original (2, hop);
     if (! lane.read (input, map.inputAt (start), stretch.inputLatency())) return fail ("无法读取人声起点");
@@ -452,21 +504,16 @@ Result VocalScore::render (StudioTake take, juce::AudioFormatWriter& writer, Stu
         if (count < 1 || count > input.getNumSamples() || ! lane.read (input, source + stretch.inputLatency(), count))
             return fail ("节奏范围无效或人声读取失败");
         const auto index = find (source + count/2);
-        float semitones = 0;
+        float semitones = 0, formant = 0;
         if (index < notes.size())
         {
             const auto& note = notes[index];
-            float midi = 0;
-            if (note.stability && ! curve.empty())
-            {
-                const auto t = source + count/2;
-                auto it = std::lower_bound (curve.begin(), curve.end(), t, [] (const Point& pt, Frame p) { return pt.time < p; });
-                if (it == curve.end() || (it != curve.begin() && t - (it-1)->time < it->time - t)) --it;
-                if (it->time >= note.start && it->time < note.end) midi = it->midi;
-            }
-            semitones = correction (note, midi) + static_cast<float> (note.interval (harmony)) * .01f;
+            const float midi = note.stability || ! note.bends.empty() ? pitchAt (note, source + count/2) : 0.f;
+            formant = static_cast<float> (note.formant) * .01f;
+            semitones = correction (note, midi, source + count/2) + static_cast<float> (note.interval (harmony)) * .01f;
             stretch.setFormantBase (440.f * std::exp2 (static_cast<float> (note.centre - 6900) / 1200.f) / static_cast<float> (rate));
         }
+        stretch.setFormantSemitones (formant, true);
         stretch.setTransposeSemitones (semitones);
         stretch.process (input.getArrayOfReadPointers(), count, output.getArrayOfWritePointers(), n);
         time += n;

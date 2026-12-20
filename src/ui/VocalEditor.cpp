@@ -11,7 +11,7 @@ Str noteName (int cents)
 {
     const int semi = juce::roundToInt (static_cast<double> (cents) / 100);
     static const char* names[] { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
-    return Str (names[semi % 12]) + Str (semi / 12 - 1);
+    return Str (names[(semi % 12 + 12) % 12]) + Str (semi / 12 - 1);
 }
 void label (juce::Graphics& g, juce::Rectangle<int> r, const Str& s, juce::Colour colour = kTextSecondary,
             float size = 14, int align = juce::Justification::centredLeft)
@@ -32,11 +32,39 @@ VocalEditor::VocalEditor (StudioTransport& transport, StudioTake take, int lane,
     setComponentID ("vocalEditor");
     for (auto* b : { &originalPlay_, &correctedPlay_, &stop_, &backing_, &repeat_, &apply_, &cancel_, &reset_,
                      &snap_, &split_, &merge_, &undoButton_, &redoButton_, &alignOne_, &alignAll_, &zero_, &prev_,
-                     &next_, &zoomIn_, &zoomOut_, &fit_ })
+                     &next_, &zoomIn_, &zoomOut_, &fit_, &editCurve_, &resetCurve_, &resetAll_ })
     {
         addAndMakeVisible (b);
         b->setColour (juce::TextButton::buttonOnColourId, kAccentCyanDim);
     }
+    previousMask_ = original_.mask;
+    previousMute_ = original_.edit.mute;
+    previousSolo_ = original_.edit.solo;
+    editCurve_.setComponentID ("editCurve");
+    resetCurve_.setComponentID ("resetCurve");
+    resetAll_.setComponentID ("resetAll");
+    split_.setComponentID ("splitNote");
+    merge_.setComponentID ("mergeNote");
+    split_.setTooltip (u8 ("点击音符内部，按 S 在播放头切分"));
+    merge_.setTooltip (u8 ("按 M 向右合并，保留两侧的音高变化"));
+    editCurve_.setClickingTogglesState (true);
+    editCurve_.setTooltip (u8 ("单击添加控制点，拖动调整，右键删除"));
+    editCurve_.onClick = [this] { message_.clear(); repaint(); };
+    resetCurve_.setTooltip (u8 ("清空当前音符的音高控制点，保留整体移调"));
+    resetCurve_.onClick = [this]
+    {
+        auto before = score_.notes;
+        score_.notes[index_].bends.clear();
+        remember (std::move (before));
+    };
+    resetAll_.setTooltip (u8 ("恢复原始分音、音高、时间、音色和和声，可撤销"));
+    resetAll_.onClick = [this]
+    {
+        auto before = score_.notes;
+        score_.notes = score_.detected;
+        index_ = std::min (index_, score_.notes.size() - 1);
+        remember (std::move (before));
+    };
     backing_.setClickingTogglesState (true);
     repeat_.setClickingTogglesState (true);
     correctedPlay_.setColour (juce::TextButton::buttonColourId, kAccentCyanDim);
@@ -47,7 +75,7 @@ VocalEditor::VocalEditor (StudioTransport& transport, StudioTake take, int lane,
     alignAll_.setComponentID ("alignAll");
     snap_.setTooltip (u8 ("将当前音符的中位音高移到最近的半音，保留颤音"));
     zero_.setTooltip (u8 ("以播放头位置作为节拍网格的参考点"));
-    for (auto* s : { &bpm_, &amount_, &cents_, &offset_, &level_, &stability_, &tail_ })
+    for (auto* s : { &bpm_, &amount_, &cents_, &offset_, &level_, &stability_, &tail_, &formant_ })
     {
         addAndMakeVisible (s);
         s->setSliderStyle (juce::Slider::LinearHorizontal);
@@ -87,7 +115,9 @@ VocalEditor::VocalEditor (StudioTransport& transport, StudioTake take, int lane,
     {
         auto before = score_.notes;
         auto& n = score_.notes[index_];
-        n.shift = n.stability = n.level = n.above = n.below = 0;
+        n.shift = n.stability = n.level = n.above = n.below = n.root = n.formant = 0;
+        n.minor = false;
+        n.bends.clear();
         n.tail.reset();
         score_.move (index_, 0);
         remember (std::move (before));
@@ -107,6 +137,7 @@ VocalEditor::VocalEditor (StudioTransport& transport, StudioTake take, int lane,
     {
         auto before = score_.notes;
         if (score_.merge (index_)) remember (std::move (before));
+        else { message_ = u8 ("合并需两侧音量、稳定度、共振峰和和声一致，曲线偏移不超过 12 个半音"); repaint(); }
     };
     alignOne_.onClick = [this] { align (false); };
     alignAll_.onClick = [this] { align (true); };
@@ -156,6 +187,17 @@ void VocalEditor::setupTools()
     clearHarmony_.setComponentID ("clearHarmony");
     tempo_.setComponentID ("detectTempo");
     bpm_.setComponentID ("tempo");
+    formant_.setComponentID ("noteFormant");
+    formant_.setRange (-12., 12., .1);
+    formant_.setTextValueSuffix (u8 (" 半音"));
+    formant_.setDoubleClickReturnValue (true, 0.);
+    formant_.setTooltip (u8 ("独立调整音色，0 保持原共振峰，双击归零"));
+    formant_.onValueChange = [this]
+    {
+        auto before = score_.notes;
+        score_.notes[index_].formant = juce::roundToInt (formant_.getValue() * 100);
+        remember (std::move (before));
+    };
     level_.setComponentID ("noteGain");
     stability_.setComponentID ("noteStability");
     tail_.setComponentID ("noteTail");
@@ -169,7 +211,7 @@ void VocalEditor::setupTools()
     tail_.setTooltip (u8 ("相对原始音尾的偏移，连唱时与下个起音共用边界"));
     tempo_.setTooltip (u8 ("从独立伴奏的重音估计速度和网格起点，至少需要四个重音"));
     harmonyAll_.setTooltip (u8 ("按当前调性为选区生成独立和声轨，应用后替换同声部重叠区间"));
-    clearHarmony_.setTooltip (u8 ("取消本次编辑生成的和声，已应用的和声可在时间线上清除"));
+    clearHarmony_.setTooltip (u8 ("清除当前修音段的和声，应用后生效"));
     level_.onValueChange = [this]
     {
         auto before = score_.notes;
@@ -271,11 +313,17 @@ void VocalEditor::run (Task task)
     {
         try
         {
-            if (task == Task::detect) status_ = analysis_.analyse (original_, lane_, first_, last_, *job_);
+            rendered_ = original_;
+            if (task == Task::detect) status_ = analysis_.open (rendered_, lane_, first_, last_, *job_);
             else
             {
-                rendered_ = original_;
-                status_ = job_->printVoices (rendered_, score_, preview_);
+                status_ = score_.changed() ? job_->printVoices (rendered_, score_, preview_) : juce::Result::ok();
+                // Recreating a previously printed harmony must preserve its mix.
+                const auto existing = score_.harmonyMask() & previousMask_;
+                for (int i = StudioLane::upper; i < StudioLane::count; ++i)
+                    if (existing & (1 << i)) rendered_.edit.gain[i] = original_.edit.gain[i];
+                rendered_.edit.mute = (rendered_.edit.mute & ~existing) | (previousMute_ & existing);
+                rendered_.edit.solo = (rendered_.edit.solo & ~existing) | (previousSolo_ & existing);
             }
         }
         catch (...) { status_ = juce::Result::fail (u8 ("人声处理失败，原录音已保留")); }
@@ -297,7 +345,19 @@ void VocalEditor::tick()
         {
             if (finished == Task::detect)
             {
+                using Origin = VocalScore::Origin;
+                resumed_ = analysis_.editOrigin == Origin::saved || analysis_.editOrigin == Origin::partial;
+                original_ = std::move (rendered_);
                 score_ = std::move (analysis_);
+                opened_ = score_.notes;
+                cue_ = origin_ = cursor_ = view_ = first_ = score_.first;
+                last_ = score_.last;
+                width_ = last_ - first_;
+                if (score_.editOrigin == Origin::stale)
+                    message_ = u8 ("源版本或片段已变更，本次从当前时间线开始修音。撤销时间线改动可恢复之前的编辑。");
+                else if (score_.editOrigin == Origin::partial)
+                    message_ = u8 ("已恢复主唱修音。单独编辑过的和声已独立保留，重新生成会替换重叠部分。");
+                else if (resumed_) message_ = u8 ("已恢复上次编辑，听原声可对比修音前的录音。还原全段后应用可撤回本段修音。");
                 low_ = 127;
                 high_ = 0;
                 for (const auto& n : score_.notes)
@@ -342,6 +402,7 @@ void VocalEditor::commit()
 void VocalEditor::audition (bool edited)
 {
     if (job_ || score_.notes.empty()) return;
+    if (edited && score_.changedRange().isEmpty() && ! score_.harmonyMask()) edited = false;
     if (edited && ! hasPreview()) { run (Task::listen); return; }
     auto playback = edited ? rendered_ : original_;
     const int harmony = edited ? score_.harmonyMask() : 0;
@@ -375,6 +436,9 @@ void VocalEditor::sync()
         offset_.setValue (1000. * static_cast<double> (n.offset) / score_.rate, quiet);
         level_.setValue (static_cast<double> (n.level) / 10, quiet);
         stability_.setValue (n.stability, quiet);
+        formant_.setValue (n.formant / 100., quiet);
+        resetCurve_.setEnabled (! n.bends.empty());
+        resetAll_.setEnabled (score_.changed());
         tail_.setValue (1000. * static_cast<double> (map_.outputAt (n.end) - n.end) / score_.rate, quiet);
         tail_.setEnabled (n.end < last_);
         const auto& music = original_.edit.music;
@@ -397,15 +461,21 @@ void VocalEditor::sync()
         for (const auto& note : score_.notes)
         {
             const int pitch = note.centre + note.shift;
+            for (const auto& point : note.bends)
+            {
+                low_ = std::min (low_, (pitch + point.second) / 100 - 1);
+                high_ = std::max (high_, (pitch + point.second) / 100 + 2);
+            }
             low_ = std::min (low_, (pitch + note.interval (StudioLane::lower)) / 100 - 1);
             high_ = std::max (high_, (pitch + note.interval (StudioLane::upper)) / 100 + 2);
         }
+        low_ = std::max (0, low_);
         prev_.setEnabled (index_ > 0);
         next_.setEnabled (index_ + 1 < score_.notes.size());
         merge_.setEnabled (next_.isEnabled());
         undoButton_.setEnabled (! undo_.empty());
         redoButton_.setEnabled (! redo_.empty());
-        apply_.setEnabled (score_.changed());
+        apply_.setEnabled (changed());
         correctedPlay_.setEnabled (score_.changed());
         backing_.setEnabled ((original_.mask & (1 << Stem::backing)) != 0);
         division_.setItemEnabled (5, ! score_.beats.empty());
@@ -514,12 +584,16 @@ void VocalEditor::resized()
     top.removeFromRight (12);
     redoButton_.setBounds (top.removeFromRight (64).reduced (2, 1));
     undoButton_.setBounds (top.removeFromRight (64).reduced (2, 1));
+    resetAll_.setBounds (top.removeFromRight (92).reduced (2, 1));
     toolbar_ = r.removeFromTop (44);
     auto play = toolbar_.reduced (6, 6);
     for (auto* b : { &originalPlay_, &correctedPlay_, &stop_, &repeat_, &backing_ })
         b->setBounds (play.removeFromLeft (b == &stop_ ? 62 : 88).reduced (2, 0));
     for (auto* b : { &zoomIn_, &zoomOut_, &fit_ })
         b->setBounds (play.removeFromRight (b == &fit_ ? 64 : 42).reduced (2, 0));
+    play.removeFromRight (8);
+    resetCurve_.setBounds (play.removeFromRight (86).reduced (2, 0));
+    editCurve_.setBounds (play.removeFromRight (86).reduced (2, 0));
     legend_ = play;
     info_ = r.removeFromBottom (30);
     footer_ = r.removeFromBottom (std::clamp (getHeight() / 3, 148, 168));
@@ -534,9 +608,9 @@ void VocalEditor::resized()
     offset_.setBounds (pitch.withTrimmedLeft (54).withTrimmedRight (6));
     auto detail = rows.removeFromTop (height).reduced (0, 3);
     tails_.setBounds (detail.removeFromRight (120).reduced (2, 0));
-    const int third = detail.getWidth() / 3;
-    for (auto* slider : { &level_, &stability_, &tail_ })
-        slider->setBounds (detail.removeFromLeft (third).withTrimmedLeft (60).withTrimmedRight (6));
+    const int column = detail.getWidth() / 4;
+    for (auto* slider : { &level_, &stability_, &tail_, &formant_ })
+        slider->setBounds (detail.removeFromLeft (column).withTrimmedLeft (60).withTrimmedRight (6));
     auto time = rows.removeFromTop (height).reduced (0, 3);
     alignAll_.setBounds (time.removeFromRight (90).reduced (2, 0));
     alignOne_.setBounds (time.removeFromRight (90).reduced (2, 0));
@@ -670,7 +744,7 @@ void VocalEditor::drawScore (juce::Graphics& g)
         const auto& p = *point;
         if (p.midi <= 0) { connected = false; continue; }
         const auto i = score_.find (p.time);
-        const float change = i < score_.notes.size() ? score_.correction (score_.notes[i], p.midi) : 0;
+        const float change = i < score_.notes.size() ? score_.correction (score_.notes[i], p.midi, p.time) : 0;
         auto add = [&] (juce::Path& path, Frame time, float pitch)
         {
             const float px = static_cast<float> (x (time));
@@ -687,6 +761,17 @@ void VocalEditor::drawScore (juce::Graphics& g)
     g.strokePath (edited, juce::PathStrokeType (1.7f));
     g.setColour (kWarningAmber);
     g.fillRect (x (cursor_), plot_.getY(), 2, plot_.getHeight());
+    for (const auto& [time, cents] : selected.bends)
+    {
+        const auto pitch = score_.pitchAt (selected, time);
+        if (pitch <= 0) continue;
+        const auto px = static_cast<float> (x (map_.outputAt (time)));
+        const auto py = y (pitch + score_.correction (selected, pitch, time));
+        g.setColour (kControlBg);
+        g.fillEllipse (px - 5, py - 5, 10, 10);
+        g.setColour (editCurve_.getToggleState() ? kWarningAmber : kAccentCyan);
+        g.fillEllipse (px - 3.5f, py - 3.5f, 7, 7);
+    }
 }
 
 void VocalEditor::paint (juce::Graphics& g)
@@ -694,7 +779,7 @@ void VocalEditor::paint (juce::Graphics& g)
     g.fillAll (kBackground);
     drawPanel (g, toolbar_);
     drawPanel (g, footer_);
-    label (g, { 14, 8, 230, 36 }, u8 ("音符编辑  ·  ") + original_.titles[static_cast<size_t> (lane_)], kTextPrimary, 18);
+    label (g, { 14, 8, 230, 36 }, (resumed_ ? u8 ("继续修音  ·  ") : u8 ("音符编辑  ·  ")) + original_.titles[static_cast<size_t> (lane_)], kTextPrimary, 18);
     label (g, legend_.reduced (10, 0).withWidth (88), u8 ("━  原音高"), kAccentViolet, 13);
     label (g, legend_.withTrimmedLeft (100), u8 ("━  目标音高"), kAccentCyan, 13);
     if (legend_.getWidth() >= 360)
@@ -712,6 +797,7 @@ void VocalEditor::paint (juce::Graphics& g)
     caption (level_, "音量");
     caption (stability_, "稳定度");
     caption (tail_, "音尾");
+    caption (formant_, "共振峰");
     caption (root_, "调性");
     caption (voicing_, "和声");
     if (job_)
@@ -733,12 +819,15 @@ void VocalEditor::paint (juce::Graphics& g)
     const auto& n = score_.notes[index_];
     const auto target = n.centre + n.shift;
     const int error = target - juce::roundToInt (target / 100.) * 100;
-    label (g, { 250, 8, undoButton_.getX() - 260, 36 }, Str (static_cast<int> (index_ + 1)) + " / " +
+    label (g, { 250, 8, resetAll_.getX() - 260, 36 }, Str (static_cast<int> (index_ + 1)) + " / " +
            Str (static_cast<int> (score_.notes.size())) + "     " + noteName (n.centre) + "   →   " + noteName (target)
            + "  " + (error > 0 ? "+" : "") + Str (error) + u8 (" 音分     ") + Str (static_cast<double> (cursor_)/score_.rate, 3) + " s" +
            u8 ("     音长 ") + Str (juce::roundToInt (1000. * static_cast<double> (map_.outputAt (n.end) - n.onset()) / score_.rate)) + " ms", kAccentCyan);
     if (! plot_.isEmpty()) drawScore (g);
-    label (g, info_, message_.isEmpty() ? u8 ("上下改音高，Shift 微调  ·  左右改起音，拖右边缘改音尾  ·  绿色为高和声，蓝色为低和声  ·  ⌘ / Ctrl + 滚轮缩放") : message_);
+    const auto hint = editCurve_.getToggleState()
+        ? u8 ("单击设置音高点，拖动调整时间和音高，右键删除  ·  两点间平滑过渡  ·  每个音符可单独清空")
+        : u8 ("上下改音高，Shift 微调  ·  左右改起音，拖右边缘改音尾  ·  S 分割，M 向右合并  ·  ⌘ / Ctrl + 滚轮缩放");
+    label (g, info_, message_.isEmpty() ? hint : message_);
 }
 
 void VocalEditor::zoom (double factor, Frame centre)
@@ -746,6 +835,27 @@ void VocalEditor::zoom (double factor, Frame centre)
     width_ = std::clamp<Frame> (std::llround (static_cast<double> (width_) * factor),
                                std::min<Frame> (last_ - first_, std::llround (score_.rate * .25)), last_ - first_);
     view_ = std::clamp (centre - width_/2, first_, last_ - width_);
+    repaint();
+}
+
+void VocalEditor::editPoint (const juce::MouseEvent& e)
+{
+    auto& n = score_.notes[index_];
+    const auto time = std::clamp (map_.inputAt (timeAt (e.x)), n.start, n.end - 1);
+    const auto midi = score_.pitchAt (n, time);
+    if (midi <= 0)
+    {
+        message_ = u8 ("请在有音高曲线的部分添加控制点");
+        repaint();
+        return;
+    }
+    const float target = static_cast<float> (low_) - .5f + static_cast<float> (plot_.getBottom() - e.y) / rowHeight();
+    const auto cents = std::clamp (juce::roundToInt ((target - midi - score_.correction (n, midi)) * 100.f), -1200, 1200);
+    if (point_ >= 0) n.bends.erase (point_);
+    point_ = time;
+    n.bends[time] = cents;
+    cursor_ = map_.outputAt (time);
+    message_ = u8 ("曲线偏移  ") + (cents > 0 ? "+" : "") + Str (cents) + u8 (" 音分   ·   拖动调整，右键删除");
     repaint();
 }
 
@@ -764,6 +874,23 @@ void VocalEditor::mouseDown (const juce::MouseEvent& e)
         index_ = i;
         dragging_ = score_.notes;
         const auto& note = score_.notes[i];
+        if (editCurve_.getToggleState())
+        {
+            point_ = -1;
+            int distance = 9;
+            for (const auto& bend : note.bends)
+            {
+                const auto dx = std::abs (x (map_.outputAt (bend.first)) - e.x);
+                if (dx < distance) { distance = dx; point_ = bend.first; }
+            }
+            if (e.mods.isPopupMenu())
+            {
+                if (point_ >= 0) score_.notes[i].bends.erase (point_);
+                mouseUp (e);
+            }
+            else editPoint (e);
+            return;
+        }
         const auto right = x (map_.outputAt (note.end));
         draggingEnd_ = note.end < last_ && right - e.x <= std::min (9, (right - x (note.onset())) / 3);
         sync();
@@ -774,6 +901,7 @@ void VocalEditor::mouseDown (const juce::MouseEvent& e)
 void VocalEditor::mouseDrag (const juce::MouseEvent& e)
 {
     if (job_ || dragging_.empty()) return;
+    if (editCurve_.getToggleState()) return editPoint (e);
     const int dx = e.getDistanceFromDragStartX(), dy = e.getDistanceFromDragStartY();
     const auto& n = dragging_[index_];
     auto& current = score_.notes[index_];
@@ -818,6 +946,9 @@ bool VocalEditor::keyPressed (const juce::KeyPress& key)
     if (job_ || score_.notes.empty() || ! dragging_.empty()) return true;
     const int code = key.getKeyCode();
     if (key.getModifiers().isCommandDown() && code == 'Z') history (key.getModifiers().isShiftDown());
+    else if (key.getModifiers().isCommandDown()) return false;
+    else if (code == 'S') split_.onClick();
+    else if (code == 'M' && merge_.isEnabled()) merge_.onClick();
     else if (key == juce::KeyPress::spaceKey)
     {
         if (playing_) stop_.onClick(); else audition (score_.changed());

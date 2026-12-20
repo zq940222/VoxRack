@@ -13,7 +13,7 @@ public:
     ~VocalEditor() override;
     void tick();
     void suspend();
-    bool changed() const { return score_.changed(); }
+    bool changed() const { return score_.notes != opened_; }
     bool closed() const { return close_; }
     bool accepted() const { return accepted_; }
     const StudioTake& result() const { return rendered_; }
@@ -48,6 +48,7 @@ private:
     Frame timeAt (int) const;
     float y (float midi) const;
     float rowHeight() const;
+    void editPoint (const juce::MouseEvent&);
     void drawScore (juce::Graphics&);
 
     StudioTransport& transport_;
@@ -59,7 +60,10 @@ private:
     VocalScore score_, analysis_;
     VocalScore::Warp map_;
     std::vector<Notes> undo_, redo_;
-    Notes dragging_;
+    Notes dragging_, opened_;
+    Frame point_ = -1;
+    bool resumed_ = false;
+    int previousMask_ = 0, previousMute_ = 0, previousSolo_ = 0;
     bool accepted_ = false, close_ = false, playing_ = false, suspended_ = false;
     Task task_ = Task::idle;
     std::unique_ptr<StudioJob> job_;
@@ -77,7 +81,8 @@ private:
         zero_ { u8 ("设为首拍") }, prev_ { "<" }, next_ { ">" }, zoomIn_ { "+" }, zoomOut_ { "-" }, fit_ { u8 ("全段") };
     juce::Slider bpm_, amount_, cents_, offset_;
     juce::ComboBox division_, root_, scale_, voicing_;
-    juce::Slider level_, stability_, tail_;
+    juce::Slider level_, stability_, tail_, formant_;
+    juce::TextButton editCurve_ { u8 ("编辑曲线") }, resetCurve_ { u8 ("清空曲线") }, resetAll_ { u8 ("还原全段") };
     juce::TextButton tuneAll_ { u8 ("按调校准全段") }, tempo_ { u8 ("测速度") }, tails_ { u8 ("同时对齐音尾") },
         harmonyOne_ { u8 ("生成本音") }, harmonyAll_ { u8 ("生成全段") }, clearHarmony_ { u8 ("清除和声") },
         listenHarmony_ { u8 ("独听和声") };

@@ -95,7 +95,7 @@ Result StudioJob::printNotes (StudioTake& t, const VocalScore& score, File& crea
     if (score.harmonyMask()) return fail ("含和声的修正需要多轨渲染");
     std::vector<File> files;
     const auto result = printVoices (t, score, files);
-    if (result.wasOk()) created = files.front();
+    if (result.wasOk()) created = files.empty() ? File() : files.front();
     return result;
 }
 
@@ -104,30 +104,7 @@ Result StudioJob::printVoices (StudioTake& t, const VocalScore& score, std::vect
     if (! created.empty() || t.invalidTimeline || cancel || ! score.changed() || score.first < 0 || score.last > t.frames ||
         score.track < 0 || score.track >= StudioLane::count || ! (t.mask & (1 << score.track))
         || ! juce::approximatelyEqual (score.rate, t.rate)) return fail ("没有可应用的音符修改");
-    const auto limit = std::llround (score.rate * .25);
-    Frame previous = score.first;
-    for (const auto& note : score.notes)
-    {
-        if (note.start < previous || note.end <= note.start || note.end > score.last || note.shift < -1200
-            || note.shift > 1200 || note.offset < -limit || note.offset > limit
-            || note.level < -240 || note.level > 120 || note.stability < 0 || note.stability > 100
-            || note.above < 0 || note.above > 7 || note.below < 0 || note.below > 7
-            || note.centre < 0 || note.centre > 12700 || note.root < 0 || note.root > 11
-            || (note.tail && (*note.tail < -limit || *note.tail > limit || note.end + *note.tail > score.last))
-            || note.onset() < score.first || note.onset() >= score.last)
-            return fail ("音符超出选区");
-        previous = note.end;
-    }
-    const auto warp = score.warp();
-    if (warp.anchors.back().output != score.last) return fail ("选区边界不可移动");
-    for (const auto& note : score.notes)
-        if (warp.outputAt (note.start) != note.onset()) return fail ("相邻音符的位置冲突");
-    for (size_t i = 1; i < warp.anchors.size(); ++i)
-    {
-        const auto a = warp.anchors[i-1], b = warp.anchors[i];
-        if (b.output <= a.output || b.output - a.output > 2 * (b.source - a.source) + 1
-            || b.source - a.source > 2 * (b.output - a.output) + 1) return fail ("音符间距过小，请减小节奏偏移");
-    }
+    if (auto result = score.validate(); result.failed()) return result;
     auto edit = t.edit;
     const int harmonies = score.harmonyMask();
     if (harmonies && score.track >= StudioLane::upper) return fail ("请从主唱轨生成和声");
@@ -167,7 +144,14 @@ Result StudioJob::printVoices (StudioTake& t, const VocalScore& score, std::vect
         staged.push_back (file);
         if (auto r = finish (temp, *this, part.getEnd()); r.failed()) return r;
     }
-    if (staged.empty() || cancel) return fail ("没有可应用的人声片段");
+    if (cancel) return fail ("已取消修正");
+    // A split alone is a meaningful edit and requires no new audio.
+    std::erase_if (edit.vocalEdits, [&] (const auto& old)
+    {
+        return old->track == score.track && old->first < score.last && old->last > score.first;
+    });
+    edit.vocalEdits.push_back (std::make_shared<VocalEdit> (t, score, edit.timeline));
+    progress = 1.f;
     t.apply (std::move (edit));
     created.swap (staged);
     return Result::ok();

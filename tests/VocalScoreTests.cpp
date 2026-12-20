@@ -56,9 +56,14 @@ public:
         expectWithinAbsoluteError (score.notes[2].centre, 6900, 4);
         expect (! score.changed());
         expect (score.split (0, 14400) && score.notes.size() == 4);
+        expect (score.changed(), "A split must be savable before changing pitch");
+        auto incompatible = score;
+        incompatible.notes[1].level = -40;
+        expect (! incompatible.merge (0), "Never discard a different right-side gain");
         expect (! score.split (0, score.notes[0].start));
         expect (score.merge (0) && score.notes.size() == 3);
         expect (! score.merge (2));
+        expect (! score.changed());
 
         beginTest ("Align onsets against beat, anchor and backing while preserving monotone time");
         auto timing = score;
@@ -129,10 +134,99 @@ public:
         const auto imported = root.getChildFile ("Copy");
         expect (VoxProject::copyTake (t.folder, imported).wasOk());
         auto copy = StudioTake::scan (imported).at (0);
+        expect (juce::JSON::parse (copy.folder.getChildFile ("studio.json"))["vocalEdits"].isArray(),
+                "Imported projects should retain editable notes");
         copy.edit.solo = 1;
         expect (reader.open (copy) && reader.read (out, 0, 2 * rate));
         expectWithinAbsoluteError (frequency (12000), 261.63f, 2.5f);
         reader = {};
+        beginTest ("Curve interpolation, cuts and independent transpositions survive a merge");
+        auto bent = baseline;
+        bent.notes[0].bends = { { 9600, 0 }, { 12000, 300 }, { 16800, 300 }, { 20400, 0 } };
+        expectWithinAbsoluteError (bent.correction (bent.notes[0], 57, 10800), 1.5f, .001f);
+        expectWithinAbsoluteError (bent.correction (bent.notes[0], 0, 10800), 0.f, .001f);
+        expect (bent.split (0, 14400));
+        expectWithinAbsoluteError (bent.notes[0].bendAt (14400), 300.f, .01f);
+        expectWithinAbsoluteError (bent.notes[1].bendAt (14400), 300.f, .01f);
+        bent.notes[1].shift = -100;
+        expect (bent.merge (0));
+        expectWithinAbsoluteError (bent.notes[0].bendAt (14399), 300.f, .01f);
+        expectWithinAbsoluteError (bent.notes[0].bendAt (14400), 200.f, .01f);
+        expectWithinAbsoluteError (bent.notes[0].bendAt (20400), -100.f, .01f);
+        auto invalid = bent;
+        invalid.notes[0].bends[-1] = 1;
+        expect (invalid.validate().failed());
+        invalid = bent;
+        invalid.notes[0].formant = 1201;
+        expect (invalid.validate().failed());
+
+        beginTest ("Save cuts without audio and re-edit from raw samples across project copies");
+        VocalScore reopened;
+        expect (reopened.open (copy, 0, 10000, 17000, job).wasOk());
+        expect (reopened.notes == score.notes && copy.edit.timeline == before && copy.edit.vocalEdits.empty());
+        auto cut = baseline;
+        expect (cut.split (0, 14400));
+        File silent;
+        expect (job.printNotes (copy, cut, silent).wasOk() && silent == File() && copy.save());
+        auto cuts = StudioTake::scan (imported).at (0);
+        expect (cuts.edit.timeline == before && cuts.edit.vocalEdits.size() == 1);
+        expect (reopened.open (cuts, 0, 0, cuts.frames, job).wasOk() && reopened.notes == cut.notes);
+        expect (reopened.merge (0) && ! reopened.changed());
+        auto direct = original;
+        auto curveEdit = baseline;
+        curveEdit.notes[0].bends = { { 9600, 300 }, { 18000, 300 }, { 21000, 0 } };
+        curveEdit.notes[1].formant = -240;
+        curveEdit.notes[1].stability = 75;
+        curveEdit.moveEnd (1, -1200);
+        expect (job.printNotes (cuts, curveEdit, silent).wasOk() && cuts.save());
+        auto printedCurve = StudioTake::scan (imported).at (0);
+        printedCurve.edit.solo = 1;
+        expect (reader.open (printedCurve) && reader.read (out, 0, 2 * rate));
+        expectWithinAbsoluteError (frequency (12000), 261.63f, 3.f);
+        reader = {};
+        auto altered = printedCurve;
+        expect (altered.edit.timeline.split (1, altered.original(), 15000));
+        expect (altered.edit.vocalEdits.size() == 1 && altered.edit.vocalEdits.front()->matchingLanes (altered) == 0);
+        const auto alteredTimeline = altered.edit.timeline;
+        expect (reopened.open (altered, 0, 0, altered.frames, job).wasOk());
+        expect (reopened.editOrigin == VocalScore::Origin::stale && altered.edit.timeline == alteredTimeline);
+        expect (reopened.open (printedCurve, 0, 0, printedCurve.frames, job).wasOk());
+        expect (reopened.notes == curveEdit.notes && printedCurve.edit.timeline == before);
+        reopened.notes[0].bends[9600] = -100;
+        curveEdit.notes[0].bends[9600] = -100;
+        expect (job.printNotes (printedCurve, reopened, silent).wasOk());
+        expect (job.printNotes (direct, curveEdit, silent).wasOk());
+        direct.edit.solo = 1;
+        Buffer once (2, 2 * rate);
+        expect (reader.open (direct) && reader.read (once, 0, 2 * rate));
+        expect (reader.open (printedCurve) && reader.read (out, 0, 2 * rate));
+        for (int channel = 0; channel < 2; ++channel)
+        {
+            once.addFrom (channel, 0, out, channel, 0, 2 * rate, -1);
+            expectWithinAbsoluteError (once.getMagnitude (channel, 0, 2 * rate), 0.f, 0.f);
+        }
+        reader = {};
+
+        beginTest ("Non-overlapping vocal edits preserve one another and ignore malformed metadata");
+        auto multiple = original;
+        VocalScore verse, chorus;
+        expect (verse.open (multiple, 0, 0, rate, job).wasOk());
+        verse.notes[0].shift = -125;
+        expect (job.printNotes (multiple, verse, silent).wasOk());
+        expect (chorus.open (multiple, 0, rate, rate * 2, job).wasOk());
+        chorus.notes.back().shift = 200;
+        expect (job.printNotes (multiple, chorus, silent).wasOk());
+        expectEquals (static_cast<int> (multiple.edit.vocalEdits.size()), 2);
+        expect (reopened.open (multiple, 0, 0, multiple.frames, job).failed());
+        expect (reopened.open (multiple, 0, 0, rate, job).wasOk() && reopened.notes == verse.notes);
+        expect (multiple.edit.vocalEdits.size() == 1 && multiple.edit.vocalEdits.front()->matchingLanes (multiple) == 1);
+        if (! multiple.edit.vocalEdits.empty())
+        {
+            auto bad = multiple.edit.vocalEdits.front()->encode();
+            bad.getDynamicObject()->setProperty ("last", -1);
+            expect (! VocalEdit::decode (bad, multiple));
+        }
+
         beginTest ("Diatonic harmonies follow edited notes, root, mode and octave boundaries");
         auto melodyEdit = baseline;
         auto& first = melodyEdit.notes[0];
@@ -238,6 +332,18 @@ public:
         expect (reader.open (migrated) && reader.read (out, 0, 2 * rate));
         expectWithinAbsoluteError (frequency (72000), 523.25f, 3.f);
         reader = {};
+        beginTest ("An independently trimmed harmony remains on the timeline when reopening the lead");
+        auto trimmed = migrated;
+        const auto highBit = 1 << StudioLane::upper;
+        expect (trimmed.edit.timeline.erase (highBit, trimmed.original(), 15000, 18000, false));
+        const auto independent = trimmed.edit.timeline.lanes.at (StudioLane::upper);
+        expect (reopened.open (trimmed, 0, 0, trimmed.frames, job).wasOk());
+        expect (reopened.harmonyMask() == (1 << StudioLane::lower));
+        expect (reopened.notes[0].level == -60 && ! trimmed.edit.timeline.lanes.count (Stem::dry));
+        expect (trimmed.edit.timeline.lanes.at (StudioLane::upper) == independent);
+        expect (! trimmed.edit.timeline.lanes.count (StudioLane::lower));
+        expect (job.printNotes (trimmed, reopened, silent).failed());
+        beginTest ("Harmony-only rendering leaves the lead intact");
         auto harmonyOnly = baseline;
         harmonyOnly.notes[1].above = 4;
         session = original;
@@ -248,6 +354,49 @@ public:
         expectEquals (session.mask, original.mask | (1 << StudioLane::upper));
         session.apply (original.edit);
         expectEquals (session.mask, original.mask);
+
+        beginTest ("Formant shift moves the harmonic envelope without transposing the fundamental");
+        const auto vowels = root.getChildFile ("Vowels");
+        expect (rec.startRecording (vowels, RecordStemSelection::fromMask (1), 0));
+        for (int i = 0; i < 2 * rate; ++i)
+        {
+            const auto phase0 = juce::MathConstants<double>::twoPi * i * 160 / rate;
+            double sample = .13 * std::sin (phase0);
+            for (int h = 2; h <= 24; ++h)
+                sample += (.007 + .06 * std::exp (-std::pow ((h - 7.) / 2.5, 2))) * std::sin (phase0 * h);
+            for (int c = 0; c < 2; ++c) dry.setSample (c, i, static_cast<float> (sample));
+        }
+        rec.pushAudioBlock (dry, dry, dry, 0, {});
+        rec.stopRecording();
+        const auto vowel = StudioTake::scan (vowels).at (0);
+        VocalScore timbre;
+        expect (timbre.analyse (vowel, 0, 0, vowel.frames, job).wasOk());
+        auto centroid = [&] (int formant)
+        {
+            auto voice = vowel;
+            for (auto& note : timbre.notes) note.formant = formant;
+            if (formant) expect (job.printNotes (voice, timbre, silent).wasOk());
+            expect (reader.open (voice) && reader.read (out, 0, 2 * rate));
+            expectWithinAbsoluteError (frequency (12000), 160.f, 2.f);
+            double mass = 0, moment = 0;
+            for (int h = 2; h <= 24; ++h)
+            {
+                double re = 0, im = 0;
+                for (int i = 0; i < 4800; ++i)
+                {
+                    const double angle = juce::MathConstants<double>::twoPi * 160 * i * h / rate;
+                    re += out.getSample (0, i + 12000) * std::cos (angle);
+                    im += out.getSample (0, i + 12000) * std::sin (angle);
+                }
+                mass += re * re + im * im;
+                moment += h * 160 * (re * re + im * im);
+            }
+            return moment / mass;
+        };
+        const double reference = centroid (0);
+        expectLessThan (centroid (-500), reference - 50);
+        expectGreaterThan (centroid (500), reference + 50);
+        reader = {};
 
         beginTest ("Stability reduces measured vibrato on a sustained tone without moving its centre");
         const auto vibrato = root.getChildFile ("Vibrato");
@@ -350,6 +499,23 @@ public:
                 auto button = [&] (const char* id) { return dynamic_cast<juce::TextButton*> (editor->findChildWithID (id)); };
                 auto slider = [&] (const char* id) { return dynamic_cast<juce::Slider*> (editor->findChildWithID (id)); };
                 expect (button ("harmonyAll") && button ("detectTempo") && slider ("noteGain") && slider ("noteTail"));
+                expect (slider ("noteFormant") && button ("editCurve") && button ("resetCurve") && button ("resetAll"),
+                        "Pitch control points, formants and restore controls");
+                if (auto* formant = slider ("noteFormant"))
+                {
+                    formant->setValue (2.5, juce::sendNotificationSync);
+                    auto* draw = button ("editCurve");
+                    draw->setToggleState (true, juce::dontSendNotification);
+                    gesture (525, 0, -36);
+                    expect (button ("resetCurve")->isEnabled());
+                    button ("resetCurve")->onClick();
+                    expect (! button ("resetCurve")->isEnabled());
+                    editor->keyPressed (juce::KeyPress ('Z', juce::ModifierKeys::commandModifier, 0));
+                    expect (button ("resetCurve")->isEnabled());
+                    draw->setToggleState (false, juce::dontSendNotification);
+                    expect (editor->keyPressed (juce::KeyPress ('S', 0, 0)));
+                    expect (editor->keyPressed (juce::KeyPress ('M', 0, 0)));
+                }
                 button ("detectTempo")->onClick();
                 expectWithinAbsoluteError (slider ("tempo")->getValue(), 120., .1);
                 slider ("noteGain")->setValue (-3.0, juce::sendNotificationSync);
@@ -373,6 +539,14 @@ public:
                 studio.setSize (1120, 640);
                 const auto snapshot = studio.createComponentSnapshot (studio.getLocalBounds());
                 expect (snapshot.isValid());
+                const auto png = juce::SystemStats::getEnvironmentVariable ("VOXRACK_NOTES_SNAPSHOT", {});
+                if (pass && png.isNotEmpty())
+                {
+                    juce::FileOutputStream stream { File (png) };
+                    stream.setPosition (0);
+                    stream.truncate();
+                    expect (juce::PNGImageFormat().writeImageToStream (snapshot, stream));
+                }
                 expect (preview->isEnabled());
                 preview->onClick();
                 await ([&] { return engine.studio().playing(); });
@@ -424,6 +598,28 @@ public:
             expectEquals (StudioTake::scan (demo).at (0).mask, 9);
             expect (studio.keyPressed (juce::KeyPress ('Z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0)));
             expectEquals (StudioTake::scan (demo).at (0).mask, 9 | StudioLane::harmonies);
+            beginTest ("Reopen applied notes after studio redo and revert to the original without printing");
+            open->onClick();
+            auto* reopenedEditor = studio.findChildWithID ("vocalEditor");
+            if (! reopenedEditor) { expect (false); return; }
+            auto* apply = dynamic_cast<juce::TextButton*> (reopenedEditor->findChildWithID ("applyNotes"));
+            auto* reset = dynamic_cast<juce::TextButton*> (reopenedEditor->findChildWithID ("resetAll"));
+            auto* formant = dynamic_cast<juce::Slider*> (reopenedEditor->findChildWithID ("noteFormant"));
+            await ([&] { return reopenedEditor->findChildWithID ("noteCents")->isEnabled(); });
+            expect (reopenedEditor->findChildWithID ("soloHarmony")->isEnabled() && ! apply->isEnabled());
+            if (reset && formant)
+            {
+                for (int i = 0; i < 3; ++i) reopenedEditor->keyPressed (juce::KeyPress (juce::KeyPress::rightKey, 0, 0));
+                expectWithinAbsoluteError (formant->getValue(), 2.5, .01);
+                expect (reopenedEditor->findChildWithID ("resetCurve")->isEnabled());
+                reset->onClick();
+                expect (apply->isEnabled());
+                apply->onClick();
+                await ([&] { return ! studio.busy(); });
+                auto reverted = StudioTake::scan (demo).at (0);
+                expect (reverted.edit.timeline.lanes.empty() && reverted.mask == 9);
+                expectEquals (reverted.folder.getNumberOfChildFiles (File::findFiles, "clip_*.wav"), 3);
+            }
         }
         beginTest ("Closing a take with imported harmony waveforms releases its audio files");
         {

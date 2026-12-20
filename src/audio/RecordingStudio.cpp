@@ -1,4 +1,5 @@
 #include "audio/RecordingStudio.h"
+#include "audio/VocalScore.h"
 #include <algorithm>
 #include <cmath>
 #include <thread>
@@ -95,6 +96,9 @@ std::vector<StudioTake> StudioTake::scan (const juce::File& root, const juce::Fi
                 t.invalidTimeline = ! edit.timeline.decode (meta["timeline"], t.mask, t.originalFrames);
                 t.frames = edit.timeline.duration (t.originalFrames);
             }
+            if (auto* entries = meta["vocalEdits"].getArray())
+                for (const auto& entry : *entries)
+                    if (auto saved = VocalEdit::decode (entry, t)) edit.vocalEdits.push_back (std::move (saved));
             edit.start = meta["start"];
             edit.end = meta["end"];
             edit.fadeIn = meta["fadeIn"];
@@ -124,6 +128,12 @@ bool StudioTake::save() const
     auto& o = *root.getDynamicObject();
     o.setProperty ("schema", 1);
     if (! edit.timeline.lanes.empty()) o.setProperty ("timeline", edit.timeline.encode());
+    if (! edit.vocalEdits.empty())
+    {
+        juce::Array<juce::var> entries;
+        for (const auto& saved : edit.vocalEdits) entries.add (saved->encode());
+        o.setProperty ("vocalEdits", entries);
+    }
     o.setProperty ("name", name);
     o.setProperty ("star", star);
     o.setProperty ("start", edit.start);
