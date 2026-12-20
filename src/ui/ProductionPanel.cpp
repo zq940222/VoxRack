@@ -31,7 +31,7 @@ Str ProductionPanel::prompt (const StudioTake& take, const MixAnalysis& analysis
         if (!(take.edit.audible (take.mask) & (1 << i))) continue;
         const auto& info = analysis.tracks[size_t (i)];
         const auto role = i <= Stem::backing || i == Stem::pads ? Stem::title (i) :
-                          i >= StudioLane::upper ? u8 ("和声") : u8 ("附加轨");
+                          StudioLane::harmony (i) ? u8 ("和声") : u8 ("附加轨");
         data += "id=" + Str (i+1) + "  " + role + "  gainDb=" + Str (take.edit.gain[i], 2);
         if (analysis.measured & (1 << i))
             data += "  RMS=" + Str (info.activeDb, 1) + "  peak=" + Str (info.peakDb, 1) + "  mid=" + Str (info.presence, 3);

@@ -203,7 +203,7 @@ std::shared_ptr<const VocalEdit> VocalEdit::decode (const Var& data, const Studi
                 || ! n.bends.emplace (Frame (bends[k]), int (bends[k+1])).second) return {};
         score.notes.push_back (std::move (n));
     }
-    if (score.validate().failed() || (score.track >= StudioLane::upper && score.harmonyMask())) return {};
+    if (score.validate().failed() || (StudioLane::harmony (score.track) && score.harmonyMask())) return {};
     auto edit = std::make_shared<VocalEdit>();
     if (! edit->before.decode (data["before"], take.mask, take.original())
         || ! edit->after.decode (data["after"], take.mask, take.original())) return {};

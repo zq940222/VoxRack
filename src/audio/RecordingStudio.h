@@ -16,7 +16,8 @@ struct VocalEdit;
 // occupy hardware input slots or change the recorder's WAV numbering.
 struct StudioLane
 {
-    enum { upper = Stem::count, lower, count };
+    enum { upper = Stem::count, lower, firstTrack, count = 31 };
+    static constexpr bool harmony (int lane) { return lane == upper || lane == lower; }
     static constexpr int harmonies = (1 << upper) | (1 << lower);
 };
 class PluginManager;
@@ -84,6 +85,34 @@ struct MasterReport
     float compressionDb = 0, limitingDb = 0;
 };
 
+struct StudioPlugins;
+struct TrackInsert
+{
+    enum Kind { gain, drive, compressor, width, external };
+    Kind kind = gain;
+    int value = 0; // tenths of a dB, or width in percent
+    bool bypass = false;
+    juce::String identifier, name, state;
+    int minimum() const;
+    int maximum() const;
+    juce::String label() const;
+    bool operator== (const TrackInsert&) const = default;
+};
+
+struct TrackStrip
+{
+    using Curve = std::map<Frame, int>;
+    static constexpr size_t slots = 8, maxPoints = 8192;
+    juce::String name;
+    int pan = 0;
+    std::vector<TrackInsert> inserts;
+    Curve volume, balance; // additive tenths of a dB and balance percent
+    juce::String frozen, freezeKey;
+    void thaw() { frozen.clear(); freezeKey.clear(); }
+    static float at (const Curve&, Frame);
+    bool operator== (const TrackStrip&) const = default;
+};
+
 struct StudioEdit
 {
     Frame start = 0, end = 0, fadeIn = 0, fadeOut = 0;
@@ -92,6 +121,11 @@ struct StudioEdit
     juce::String version;
     bool useVersion = false;
     StudioTimeline timeline;
+    std::map<int, TrackStrip> strips;
+    int addTrack (const juce::String&);
+    bool removeTrack (int);
+    juce::var encodeStrips() const;
+    bool decodeStrips (const juce::var&);
     std::vector<std::shared_ptr<const VocalEdit>> vocalEdits;
     MasterSettings master;
     MusicMap music;
@@ -112,6 +146,8 @@ struct StudioTake
     Frame original() const { return originalFrames > 0 ? originalFrames : frames; }
     void apply (StudioEdit);
     StudioEdit edit;
+    std::shared_ptr<const StudioPlugins> plugins;
+    juce::String freezeKey (int lane) const;
     static std::vector<StudioTake> scan (const juce::File& root, const juce::File& exclude = {});
     juce::File source (int track) const;
     bool save() const;
@@ -120,14 +156,14 @@ struct StudioTake
 class StudioReader
 {
 public:
-    bool open (const StudioTake&);
+    bool open (const StudioTake&, bool withMix = true);
     bool read (juce::AudioBuffer<float>&, Frame first, int count);
 private:
-    struct Region { StudioClip clip; juce::AudioFormatReader* reader; float gain; };
+    struct Channel;
     std::map<juce::String, std::unique_ptr<juce::AudioFormatReader>> readers_;
-    std::vector<Region> regions_;
+    std::vector<std::shared_ptr<Channel>> channels_;
     StudioEdit edit_;
-    juce::AudioBuffer<float> scratch_;
+    juce::AudioBuffer<float> scratch_, audio_;
 };
 
 // One SPSC queue for all stems. The audio callback consumes only ready stereo frames.
@@ -160,6 +196,7 @@ class StudioJob
 public:
     StudioJob();
     ~StudioJob();
+    juce::Result freeze (StudioTake&, int lane);
     juce::Result printVoices (StudioTake&, const VocalScore&, std::vector<juce::File>& created);
     juce::Result printNotes (StudioTake&, const VocalScore&, juce::File& created);
     juce::Result splice (StudioTake source, int sourceTrack, Frame first, Frame last,

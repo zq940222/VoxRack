@@ -96,6 +96,9 @@ std::vector<StudioTake> StudioTake::scan (const juce::File& root, const juce::Fi
                 t.invalidTimeline = ! edit.timeline.decode (meta["timeline"], t.mask, t.originalFrames);
                 t.frames = edit.timeline.duration (t.originalFrames);
             }
+            if (meta.hasProperty ("strips") && ! edit.decodeStrips (meta["strips"])) t.invalidTimeline = true;
+            for (const auto& lane : edit.timeline.lanes)
+                if (lane.first >= StudioLane::firstTrack && ! edit.strips.contains (lane.first)) t.invalidTimeline = true;
             if (auto* entries = meta["vocalEdits"].getArray())
                 for (const auto& entry : *entries)
                     if (auto saved = VocalEdit::decode (entry, t)) edit.vocalEdits.push_back (std::move (saved));
@@ -128,6 +131,7 @@ bool StudioTake::save() const
     auto& o = *root.getDynamicObject();
     o.setProperty ("schema", 1);
     if (! edit.timeline.lanes.empty()) o.setProperty ("timeline", edit.timeline.encode());
+    if (! edit.strips.empty()) o.setProperty ("strips", edit.encodeStrips());
     if (! edit.vocalEdits.empty())
     {
         juce::Array<juce::var> entries;
@@ -151,64 +155,6 @@ bool StudioTake::save() const
     o.setProperty ("levels", values);
     juce::TemporaryFile temp (folder.getChildFile ("studio.json"));
     return temp.getFile().replaceWithText (juce::JSON::toString (root)) && temp.overwriteTargetFileWithTemporary();
-}
-
-bool StudioReader::open (const StudioTake& t)
-{
-    edit_ = t.edit;
-    edit_.validate (t.frames, t.mask);
-    const int active = edit_.audible (t.mask);
-    readers_.clear();
-    regions_.clear();
-    if (! active || t.frames < 1 || t.rate < 8000 || t.invalidTimeline) return false;
-    for (int i = 0; i < StudioLane::count; ++i)
-    {
-        if (! (active & (1 << i))) continue;
-        for (const auto& clip : edit_.timeline.clips (i, t.original()))
-        {
-            auto file = clip.file.isEmpty() ? t.source (i) : t.folder.getChildFile (clip.file);
-            if (file.isSymbolicLink() || file.getParentDirectory() != t.folder) return false;
-            auto& reader = readers_[file.getFileName()];
-            if (! reader) reader = readerFor (file);
-            if (! reader || ! juce::approximatelyEqual (t.rate, reader->sampleRate)
-                || (clip.file.isNotEmpty() && clip.offset + clip.length > reader->lengthInSamples)) return false;
-            const auto gain = juce::Decibels::decibelsToGain (edit_.gain[i], -60.f)
-                            * juce::Decibels::decibelsToGain (clip.db, -60.f);
-            regions_.push_back ({ clip, reader.get(), gain });
-        }
-    }
-    return true;
-}
-
-bool StudioReader::read (Buffer& out, Frame first, int count)
-{
-    if (out.getNumChannels() < 2 || count > out.getNumSamples() || first < 0 || count <= 0) return false;
-    if (scratch_.getNumSamples() < count) scratch_.setSize (2, count);
-    out.clear (0, count);
-    for (const auto& region : regions_)
-    {
-        const auto& c = region.clip;
-        const auto begin = std::max (first, c.at);
-        const auto stop = std::min (first + count, c.end());
-        if (begin >= stop) continue;
-        const auto source = c.offset + begin - c.at;
-        auto* r = region.reader;
-        const int n = static_cast<int> (std::min (stop - begin, r->lengthInSamples - source));
-        if (n <= 0) continue; // A partially recovered take can have shorter stems.
-        if (! r->read (&scratch_, 0, n, source, true, true)) return false;
-        for (int ch = 0; ch < 2; ++ch)
-        {
-            auto* dst = out.getWritePointer (ch, static_cast<int> (begin - first));
-            const auto* src = scratch_.getReadPointer (r->numChannels > 1 ? ch : 0);
-            for (int j = 0; j < n; ++j) dst[j] += src[j] * region.gain * c.envelope (begin + j);
-        }
-    }
-    for (int i = 0; i < count; ++i)
-    {
-        const float scale = edit_.envelope (first + i);
-        for (int ch = 0; ch < 2; ++ch) out.getWritePointer (ch)[i] *= scale;
-    }
-    return true;
 }
 
 struct StudioTransport::Stream final : juce::Thread, juce::AudioSource

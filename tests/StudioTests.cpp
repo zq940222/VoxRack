@@ -1,4 +1,5 @@
 #include "audio/RecordingStudio.h"
+#include "audio/StudioPlugins.h"
 #include "audio/VoxRackEngine.h"
 #include "state/SceneManager.h"
 #include "state/VoxProject.h"
@@ -241,6 +242,111 @@ public:
         const auto cancelled = multi.getChildFile ("Cancelled");
         expect (batch.renderStems (take, cancelled).failed() && ! cancelled.exists());
 
+        beginTest ("Dynamic tracks, serial inserts and sample-accurate automation survive save, freeze and thaw");
+        {
+            const auto independent = root.getChildFile ("MixerCopy");
+            expect (VoxProject::copyTake (take.folder, independent).wasOk());
+            auto session = StudioTake::scan (independent).front();
+            StudioJob work;
+            auto edit = session.edit;
+            const int id = edit.addTrack ("Doubles");
+            expectEquals (id, int (StudioLane::firstTrack));
+            expect (! edit.removeTrack (0));
+            edit.solo = 1 << id;
+            session.apply (edit);
+            expect (session.mask & (1 << id));
+            expect (work.splice (take, 15, 0, take.frames, session, id, 0, 0).wasOk());
+            auto& strip = session.edit.strips.at (id);
+            TrackInsert level, drive;
+            level.value = -60;
+            drive.kind = TrackInsert::drive;
+            drive.value = 60;
+            strip.inserts = { level, drive };
+            strip.volume = { { 0, -120 }, { 40, 0 } };
+            strip.balance = { { 0, -100 }, { 40, 0 } };
+            expectWithinAbsoluteError (TrackStrip::at (strip.volume, 20), -60.f, .001f);
+            expectWithinAbsoluteError (TrackStrip::at (strip.balance, 400), 0.f, .001f);
+            const float expected = std::tanh (.25f) * juce::Decibels::decibelsToGain (-6.f);
+            expect (reader.open (session) && reader.read (buf, 0, 128));
+            expectWithinAbsoluteError (buf.getSample (0, 20), expected, .00001f);
+            expectWithinAbsoluteError (buf.getSample (1, 20), std::tanh (.125f) * .5f * juce::Decibels::decibelsToGain (-6.f), .00001f);
+            std::reverse (strip.inserts.begin(), strip.inserts.end());
+            expect (reader.open (session) && reader.read (buf, 12, 32));
+            expectGreaterThan (expected - buf.getSample (0, 8), .003f);
+            std::reverse (strip.inserts.begin(), strip.inserts.end());
+            strip.inserts[1].bypass = true;
+            expect (reader.open (session) && reader.read (buf, 0, 128));
+            expectWithinAbsoluteError (buf.getSample (0, 20), .25f * juce::Decibels::decibelsToGain (-12.f), .00001f);
+            strip.inserts[1].bypass = false;
+            work.cancel = true;
+            expect (work.freeze (session, id).failed() && strip.frozen.isEmpty());
+            work.cancel = false;
+            expect (work.freeze (session, id).wasOk() && session.save());
+            auto frozen = StudioTake::scan (independent).front();
+            expect (! frozen.invalidTimeline && frozen.mask == session.mask);
+            expect (frozen.edit.strips == session.edit.strips && frozen.titles[size_t (id)] == "Doubles");
+            expect (reader.open (frozen) && reader.read (buf, 0, 128));
+            expectWithinAbsoluteError (buf.getSample (0, 20), expected, .00001f);
+            frozen.edit.gain[id] = -6;
+            expect (reader.open (frozen) && reader.read (buf, 18, 32));
+            expectWithinAbsoluteError (buf.getSample (0, 2), expected * juce::Decibels::decibelsToGain (-6.f), .00001f);
+            const auto bounce = multi.getChildFile ("dynamic.wav");
+            expect (work.render (frozen, bounce, false, 0).wasOk());
+            std::unique_ptr<juce::AudioFormatReader> file (formats.createReaderFor (bounce));
+            expect (file && file->read (&buf, 0, 128, 0, true, true));
+            expectWithinAbsoluteError (buf.getSample (0, 20), expected * juce::Decibels::decibelsToGain (-6.f), .00001f);
+            auto split = frozen.edit;
+            expect (split.timeline.split (1 << id, frozen.original(), 1200));
+            frozen.apply (split);
+            expect (frozen.edit.strips.at (id).frozen.isEmpty());
+            reader = {};
+            expect (session.folder.getChildFile (strip.frozen).deleteFile());
+            auto missing = StudioTake::scan (independent).front();
+            expect (missing.edit.strips.at (id).frozen.isEmpty());
+            expect (reader.open (missing) && reader.read (buf, 0, 128));
+            expectWithinAbsoluteError (buf.getSample (0, 20), expected, .00001f);
+            auto malformed = missing.edit.encodeStrips();
+            malformed[0].getDynamicObject()->setProperty ("pan", 101);
+            expect (! missing.edit.decodeStrips (malformed));
+            expect (missing.edit.removeTrack (id));
+            missing.apply (missing.edit);
+            expect (missing.mask == take.mask && ! missing.edit.timeline.lanes.contains (id));
+            for (int i = StudioLane::firstTrack; i < StudioLane::count; ++i) expectEquals (missing.edit.addTrack ({}), i);
+            expectEquals (missing.edit.addTrack ({}), -1);
+            reader = {};
+        }
+
+        beginTest ("Isolated VST3 delay is compensated and frozen playback works without the plugin");
+        {
+            PluginManager catalog;
+            juce::OwnedArray<juce::PluginDescription> found;
+            for (auto* format : catalog.getFormatManager().getFormats())
+                if (format->getName() == "VST3")
+                    catalog.getKnownPlugins().scanAndAddFile (juce::String::fromUTF8 (VR_TEST_EFFECT), false, found, *format);
+            expect (! found.isEmpty());
+            if (! found.isEmpty())
+            {
+                auto session = take;
+                session.edit.solo = 1 << 15;
+                session.edit.gain[15] = 0;
+                auto& fx = session.edit.strips[15];
+                fx.inserts.push_back ({ TrackInsert::external, 0, false, found[0]->createIdentifierString(), found[0]->name, {} });
+                expect (! reader.open (session));
+                session.plugins = std::make_shared<StudioPlugins> (StudioPlugins { catalog.getKnownPlugins().getTypes() });
+                expect (reader.open (session) && reader.read (buf, 0, 128));
+                expectWithinAbsoluteError (buf.getSample (0, 20), .125f, .00001f);
+                reader = {};
+                StudioJob work;
+                expect (work.freeze (session, 15).wasOk());
+                session.plugins.reset();
+                expect (reader.open (session) && reader.read (buf, 0, 128));
+                expectWithinAbsoluteError (buf.getSample (0, 20), .125f, .00001f);
+                fx.thaw();
+                expect (! reader.open (session));
+                reader = {};
+            }
+        }
+
         beginTest ("Studio pages through all recorded tracks and restores the last track solo");
         {
             PluginManager manager;
@@ -256,6 +362,139 @@ public:
             const auto after = StudioTake::scan (multi);
             expect (! after.empty() && after[0].edit.solo == ((1 << 15) | (1 << 16)));
             if (last) last->onClick();
+            beginTest ("Studio mixer creates an editable track with inserts, automation and reversible freeze");
+            auto* mixer = dynamic_cast<juce::TextButton*> (studio.findChildWithID ("trackMixer"));
+            expect (mixer && mixer->isEnabled(), "Track mixer must be reachable on a populated take");
+            if (mixer)
+            {
+                mixer->onClick();
+                auto* panel = studio.findChildWithID ("trackPanel");
+                expect (panel && studio.busy());
+                if (panel)
+                {
+                    for (auto id : { "addTrack", "duplicateTrack", "deleteTrack", "addInsert", "addPoint", "freezeTrack", "applyMixer" })
+                        expect (panel->findChildWithID (id) != nullptr, id);
+                    const auto click = [&] (const char* name)
+                    {
+                        auto* button = dynamic_cast<juce::TextButton*> (panel->findChildWithID (name));
+                        expect (button && button->isEnabled(), name);
+                        if (button && button->isEnabled()) button->onClick();
+                    };
+                    const auto waitForRender = [&]
+                    {
+                        for (int i = 0; i < 500 && ! panel->findChildWithID ("applyMixer")->isEnabled(); ++i)
+                        { juce::Thread::sleep (5); studio.tick(); }
+                        expect (panel->findChildWithID ("applyMixer")->isEnabled());
+                    };
+                    const auto clipsBefore = take.folder.getNumberOfChildFiles (juce::File::findFiles, "clip_*.wav");
+                    auto* drop = dynamic_cast<juce::FileDragAndDropTarget*> (panel);
+                    expect (drop != nullptr, "Drop audio files onto mixer");
+                    if (drop)
+                    {
+                        expect (drop->isInterestedInFileDrag ({ flac.getFullPathName() }));
+                        drop->filesDropped ({ flac.getFullPathName() }, 32, 64);
+                        waitForRender();
+                        expect (panel->findChildWithID ("deleteTrack")->isEnabled());
+                        expectEquals (take.folder.getNumberOfChildFiles (juce::File::findFiles, "clip_*.wav"), clipsBefore + 1);
+                        click ("deleteTrack");
+                    }
+                    click ("addTrack");
+                    expect (panel->findChildWithID ("deleteTrack")->isEnabled());
+                    click ("deleteTrack");
+                    click ("duplicateTrack");
+                    waitForRender();
+                    auto* title = dynamic_cast<juce::TextEditor*> (panel->findChildWithID ("trackName"));
+                    expect (title && ! title->isReadOnly());
+                    if (title) { title->setText (juce::String::fromUTF8 ("副歌叠唱"), false); title->onReturnKey(); }
+                    auto* type = dynamic_cast<juce::ComboBox*> (panel->findChildWithID ("insertType"));
+                    auto* param = dynamic_cast<juce::Slider*> (panel->findChildWithID ("insertValue"));
+                    auto* pan = dynamic_cast<juce::Slider*> (panel->findChildWithID ("trackPan"));
+                    if (pan) pan->setValue (24, juce::sendNotificationSync);
+                    if (type && param)
+                    {
+                        for (const int choice : { 1, 3, 2 })
+                        {
+                            type->setSelectedId (choice, juce::dontSendNotification);
+                            click ("addInsert");
+                            if (choice == 1) param->setValue (-3., juce::sendNotificationSync);
+                        }
+                    }
+                    click ("bypassInsert");
+                    studio.setSize (1136, 646);
+                    const auto drag = [&] (int x1, int y1, int x2, int y2)
+                    {
+                        const auto event = [&] (int x, int y)
+                        {
+                            return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                                { float (x), float (y) }, juce::ModifierKeys::leftButtonModifier,
+                                1.f, 0.f, 0.f, 0.f, 0.f, panel, panel, juce::Time::getCurrentTime(),
+                                { float (x1), float (y1) }, juce::Time::getCurrentTime(), 1, true);
+                        };
+                        panel->mouseDown (event (x1, y1));
+                        panel->mouseDrag (event (x2, y2));
+                        panel->mouseUp (event (x2, y2));
+                    };
+                    drag (410, 530, 440, 520);
+                    drag (590, 475, 590, 475);
+                    drag (725, 495, 725, 495);
+                    drag (860, 460, 860, 460);
+                    drag (1080, 535, 1080, 535);
+                    drag (960, 480, 960, 480);
+                    expect (panel->findChildWithID ("deletePoint")->isEnabled());
+                    const auto path = juce::SystemStats::getEnvironmentVariable ("VOXRACK_MIXER_SNAPSHOT", {});
+                    if (path.isNotEmpty())
+                    {
+                        juce::FileOutputStream stream { juce::File (path) };
+                        stream.setPosition (0);
+                        stream.truncate();
+                        expect (juce::PNGImageFormat().writeImageToStream (panel->createComponentSnapshot (panel->getLocalBounds()), stream));
+                    }
+                    studio.setSize (1012, 512);
+                    for (auto* child : panel->getChildren())
+                    {
+                        if (! child->isVisible()) continue;
+                        expect (panel->getLocalBounds().contains (child->getBounds()) && child->getHeight() >= 22);
+                        for (auto* other : panel->getChildren())
+                            if (child != other && other->isVisible() && child->getBounds().intersects (other->getBounds()))
+                                expect (false, "Overlapping mixer controls");
+                    }
+                    click ("previewMixer");
+                    expect (e.studio().playing());
+                    click ("previewMixer");
+                    expect (! e.studio().playing());
+                    click ("freezeTrack");
+                    waitForRender();
+                    expect (! panel->findChildWithID ("addInsert")->isEnabled());
+                    click ("freezeTrack");
+                    expect (panel->findChildWithID ("addInsert")->isEnabled());
+                    click ("discardMixer");
+                    studio.tick();
+                    expect (! studio.busy());
+                    expectEquals (take.folder.getNumberOfChildFiles (juce::File::findFiles, "clip_*.wav"), clipsBefore);
+                    mixer->onClick();
+                    panel = studio.findChildWithID ("trackPanel");
+                    click ("duplicateTrack");
+                    waitForRender();
+                    click ("addInsert");
+                    studio.setSize (1136, 646);
+                    drag (410, 530, 440, 520);
+                    drag (590, 475, 590, 475);
+                    drag (440, 520, 590, 475);
+                    auto* curve = dynamic_cast<juce::ComboBox*> (panel->findChildWithID ("curveType"));
+                    if (curve) curve->setSelectedId (2, juce::sendNotificationSync);
+                    drag (560, 510, 650, 490);
+                    click ("freezeTrack");
+                    waitForRender();
+                    click ("applyMixer");
+                    studio.tick();
+                    const auto active = StudioTake::scan (multi).front();
+                    const auto entry = active.edit.strips.find (StudioLane::firstTrack);
+                    expect (entry != active.edit.strips.end() && entry->second.inserts.size() == 1
+                        && entry->second.volume.size() == 2 && entry->second.balance.size() == 1 && entry->second.frozen.isNotEmpty(), "Moving a point across another must not erase its neighbour");
+                    expect (studio.keyPressed (juce::KeyPress ('Z', juce::ModifierKeys::commandModifier, 0)));
+                    expectEquals (StudioTake::scan (multi).front().mask, fullMask);
+                }
+            }
             studio.setRoot (root.getChildFile ("empty"));
             expect (last && ! last->isVisible());
         }

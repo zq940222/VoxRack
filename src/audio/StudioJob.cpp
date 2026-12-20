@@ -90,6 +90,45 @@ File StudioJob::encoder()
     return {};
 }
 
+Result StudioJob::freeze (StudioTake& take, int lane)
+{
+    if (lane < 0 || lane >= StudioLane::count || !(take.mask & (1 << lane)) || take.invalidTimeline
+        || take.frames < 1 || take.frames > 536870000 || cancel) return fail ("无法冻结此轨道");
+    auto source = take;
+    auto& strip = source.edit.strips[lane];
+    strip.thaw();
+    strip.volume.clear();
+    strip.balance.clear();
+    strip.pan = 0;
+    source.edit.solo = 1 << lane;
+    source.edit.gain[lane] = 0;
+    source.edit.start = source.edit.fadeIn = source.edit.fadeOut = 0;
+    source.edit.end = source.frames;
+    StudioReader reader;
+    if (! reader.open (source)) return fail ("请检查音频文件或扫描轨道插件");
+    const auto file = take.folder.getChildFile ("clip_" + juce::Uuid().toString() + ".wav");
+    juce::TemporaryFile tmp (file);
+    auto writer = writerFor (tmp.getFile(), take.rate, false, true);
+    if (! writer) return fail ("无法创建冻结文件");
+    Buffer audio (2, block);
+    for (Frame pos = 0; pos < source.frames; pos += block)
+    {
+        if (cancel) return fail ("已取消冻结");
+        const int n = int (std::min<Frame> (block, source.frames - pos));
+        if (! reader.read (audio, pos, n) || ! writer->writeFromAudioSampleBuffer (audio, 0, n))
+            return fail ("轨道渲染失败");
+        progress = fraction (pos + n, source.frames);
+    }
+    if (! writer->flush()) return fail ("冻结写入失败");
+    writer.reset();
+    if (! validLength (tmp.getFile(), source.frames)) return fail ("冻结长度错误");
+    if (auto result = finish (tmp, *this); result.failed()) return result;
+    auto& output = take.edit.strips[lane];
+    output.frozen = file.getFileName();
+    output.freezeKey = take.freezeKey (lane);
+    return Result::ok();
+}
+
 Result StudioJob::printNotes (StudioTake& t, const VocalScore& score, File& created)
 {
     if (score.harmonyMask()) return fail ("含和声的修正需要多轨渲染");
@@ -107,7 +146,7 @@ Result StudioJob::printVoices (StudioTake& t, const VocalScore& score, std::vect
     if (auto result = score.validate(); result.failed()) return result;
     auto edit = t.edit;
     const int harmonies = score.harmonyMask();
-    if (harmonies && score.track >= StudioLane::upper) return fail ("请从主唱轨生成和声");
+    if (harmonies && StudioLane::harmony (score.track)) return fail ("请从主唱轨生成和声");
     const int passes = int (! score.changedRange().isEmpty()) + int (bool (harmonies & (1 << StudioLane::upper)))
                      + int (bool (harmonies & (1 << StudioLane::lower)));
     std::vector<File> staged;
@@ -198,7 +237,7 @@ Result StudioJob::splice (StudioTake source, int sourceTrack, Frame first, Frame
     isolate (source, sourceTrack);
     input.cursor = first;
     input.end = last;
-    if (! input.reader.open (source)) return fail ("拼接源文件无法读取");
+    if (! input.reader.open (source, false)) return fail ("拼接源文件无法读取");
     const auto ratio = source.rate / destination.rate;
     const Frame length = exactLength ? exactLength : std::llround (static_cast<double> (last - first) / ratio);
     if (length < 1 || length > 536870000) return fail ("请调整拼接长度");
@@ -225,7 +264,7 @@ Result StudioJob::splice (StudioTake source, int sourceTrack, Frame first, Frame
     {
         auto old = destination;
         isolate (old, track);
-        if (! previous.open (old)) return fail ("原轨道无法读取");
+        if (! previous.open (old, false)) return fail ("原轨道无法读取");
     }
     juce::TemporaryFile tmp (file);
     auto writer = writerFor (tmp.getFile(), destination.rate, false, true);

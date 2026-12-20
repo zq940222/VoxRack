@@ -4,7 +4,7 @@ if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS deployment version")
 endif()
 
-project(VoxRack VERSION 2.6.0)
+project(VoxRack VERSION 2.7.0)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -73,6 +73,7 @@ add_library(VoxRackCore STATIC
     src/audio/VocalScore.cpp
     src/audio/VocalEdit.cpp
     src/audio/StudioJob.cpp
+    src/audio/StudioMixer.cpp
     src/audio/Production.cpp
     src/audio/MixConsole.cpp
     src/audio/MixPlan.cpp
@@ -248,6 +249,7 @@ target_sources(VoxRack
         src/ui/ProductionPanel.cpp
         src/ui/SeparationPanel.cpp
         src/ui/StudioComponent.cpp
+        src/ui/TrackMixerPanel.cpp
         src/ui/StudioMusic.cpp
         src/ui/TempoPanel.cpp
         src/ui/LayerPanel.cpp
@@ -340,6 +342,7 @@ target_sources(VoxRackTests
         src/ui/ProductionPanel.cpp
         src/ui/SeparationPanel.cpp
         src/ui/StudioComponent.cpp
+        src/ui/TrackMixerPanel.cpp
         src/ui/StudioMusic.cpp
         src/ui/TempoPanel.cpp
         src/ui/LayerPanel.cpp
@@ -421,5 +424,5 @@ if(APPLE)
     target_link_libraries(VoxRackTests PRIVATE "-framework AVFoundation")
     set_source_files_properties(tests/CoreAudioSoak_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 endif()
-set_source_files_properties(tests/PluginIsolationTests.cpp tests/CoreAudioSoak_mac.mm PROPERTIES
+set_source_files_properties(tests/PluginIsolationTests.cpp tests/CoreAudioSoak_mac.mm tests/StudioTests.cpp PROPERTIES
     COMPILE_DEFINITIONS "VR_TEST_EFFECT=\"$<GENEX_EVAL:$<TARGET_PROPERTY:VoxRackTestEffect_VST3,JUCE_PLUGIN_ARTEFACT_FILE>>\"")

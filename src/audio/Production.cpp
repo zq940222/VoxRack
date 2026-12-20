@@ -214,7 +214,7 @@ Result StudioJob::suggestMix (StudioTake& take, MixAnalysis& analysis, bool useP
         const auto stats = next.tracks[size_t (i)];
         float goal = -18.f;
         if ((1 << i) & vocals) goal += vocalFocus;
-        if (i >= StudioLane::upper) goal = -27.f + .5f * vocalFocus;
+        if (StudioLane::harmony (i)) goal = -27.f + .5f * vocalFocus;
         if (i == Stem::pads) goal = -27.f;
         if (bed & (1 << i))
         {

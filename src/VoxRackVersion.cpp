@@ -1,7 +1,7 @@
 #include "VoxRackVersion.h"
 
 #ifndef VOXRACK_VERSION_STRING
-#define VOXRACK_VERSION_STRING "2.6.0"
+#define VOXRACK_VERSION_STRING "2.7.0"
 #endif
 
 namespace voxrack {

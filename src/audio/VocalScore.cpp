@@ -16,7 +16,7 @@ bool openLane (StudioReader& reader, StudioTake& t, int track)
     t.edit.gain[track] = 0;
     t.edit.start = t.edit.fadeIn = t.edit.fadeOut = 0;
     t.edit.end = t.frames;
-    return reader.open (t);
+    return reader.open (t, false);
 }
 
 void segment (VocalScore& score)

@@ -5,6 +5,7 @@
 #include "ui/SeparationPanel.h"
 #include "ui/LayerPanel.h"
 #include "ui/TempoPanel.h"
+#include "ui/TrackMixerPanel.h"
 
 namespace voxrack {
 namespace {
@@ -49,6 +50,19 @@ StudioComponent::StudioComponent (VoxRackEngine& e, PluginManager& plugins, File
 {
     formats_.registerBasicFormats();
     initTimeline();
+    addAndMakeVisible (mixTracks_);
+    mixTracks_.setComponentID ("trackMixer");
+    mixTracks_.setColour (juce::TextButton::buttonColourId, kAccentCyanDim);
+    mixTracks_.onClick = [this]
+    {
+        if (busy() || ! take() || take()->invalidTimeline) return;
+        pause();
+        take()->plugins = std::make_shared<StudioPlugins> (StudioPlugins { plugins_.getKnownPlugins().getTypes() });
+        mixer_ = std::make_unique<TrackMixerPanel> (transport_, *take(), lane_, pos_);
+        addAndMakeVisible (*mixer_);
+        mixer_->setBounds (getLocalBounds());
+        if (isShowing()) mixer_->grabKeyboardFocus();
+    };
     addAndMakeVisible (editNotes_);
     play_.setComponentID ("playTake");
     editNotes_.setComponentID ("editNotes");
@@ -288,11 +302,13 @@ void StudioComponent::status (const Str& msg, bool error)
 
 void StudioComponent::refresh (const File& preferred)
 {
-    if (separation_ || vocalEditor_ || production_ || layers_ || tempo_) return;
+    if (mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_) return;
     auto& recorder = engine_.getRecorder();
     const auto folder = preferred == File() && take() ? take()->folder : preferred;
     pause();
     takes_ = StudioTake::scan (root_, recorder.isRecording() ? recorder.getLastRecordingDirectory() : File());
+    const auto catalog = std::make_shared<StudioPlugins> (StudioPlugins { plugins_.getKnownPlugins().getTypes() });
+    for (auto& t : takes_) t.plugins = catalog;
     current_ = -1;
     for (int i = 0; i < 2; ++i)
     {
@@ -538,6 +554,7 @@ void StudioComponent::locate (const File& folder, double seconds)
 void StudioComponent::leave()
 {
     if (layers_) engine_.stopClick();
+    if (mixer_) mixer_->suspend();
     if (production_) production_->suspend();
     if (vocalEditor_) vocalEditor_->suspend();
     pause();
@@ -570,6 +587,27 @@ void StudioComponent::stopLayers()
 
 void StudioComponent::tick()
 {
+    if (mixer_)
+    {
+        mixer_->tick();
+        if (! mixer_->closed()) return;
+        auto session = std::move (mixer_);
+        if (session->accepted() && take() && session->result().folder == take()->folder)
+        {
+            const auto selected = session->selection();
+            const auto preceding = unsigned (session->result().mask) & ((1u << selected) - 1);
+            const auto perPage = std::clamp (waves_.getHeight() / 76, 1, 6);
+            trackPage_ = std::popcount (preceding) / perPage;
+            lane_ = selected;
+            bad_ = false;
+            change (session->result().edit);
+            resized();
+            sync();
+            if (! bad_) status (u8 ("已应用轨道混音 · 可撤销"));
+        }
+        if (isShowing()) grabKeyboardFocus();
+        return;
+    }
     if (separation_)
     {
         separation_->tick();
@@ -697,6 +735,7 @@ void StudioComponent::sync()
     target_.setEnabled (! stems);
     export_.setButtonText (stems ? u8 ("导出全部轨") : u8 ("导出音频"));
     separate_.setEnabled (! job_);
+    mixTracks_.setEnabled (t && ! t->invalidTimeline && ! job_);
     produce_.setEnabled (t && ! t->invalidTimeline && ! job_);
     export_.setEnabled ((stems ? exists : play_.isEnabled()) && ! job_);
     cancel_.setVisible (job_ != nullptr);
@@ -904,6 +943,7 @@ void StudioComponent::finishJob()
 
 void StudioComponent::resized()
 {
+    if (mixer_) mixer_->setBounds (getLocalBounds());
     if (separation_) separation_->setBounds (getLocalBounds());
     if (tempo_) tempo_->setBounds (getLocalBounds());
     if (layers_) layers_->setBounds (getLocalBounds());
@@ -955,6 +995,7 @@ void StudioComponent::resized()
     auto dest = output_.reduced (6, 7);
     produce_.setBounds (dest.removeFromRight (130).reduced (2, 0));
     export_.setBounds (dest.removeFromRight (100).reduced (2, 0));
+    mixTracks_.setBounds (dest.removeFromRight (112).reduced (2, 0));
     dest.removeFromRight (8);
     target_.setBounds (dest.removeFromRight (116).reduced (2, 0));
     format_.setBounds (dest.removeFromRight (125).reduced (2, 0));
@@ -1333,7 +1374,7 @@ void StudioComponent::mouseWheelMove (const juce::MouseEvent& e, const juce::Mou
 
 bool StudioComponent::keyPressed (const juce::KeyPress& key)
 {
-    if (separation_ || vocalEditor_ || production_ || layers_ || tempo_) return false;
+    if (mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_) return false;
     if (search_.hasKeyboardFocus (true) || ! take()) return false;
     const auto code = key.getKeyCode();
     if (! key.getModifiers().isAnyModifierKeyDown() && (code == '[' || code == ']'))

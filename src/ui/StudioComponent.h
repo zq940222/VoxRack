@@ -7,6 +7,7 @@
 
 namespace voxrack {
 class VocalEditor;
+class TrackMixerPanel;
 class ProductionPanel;
 class SeparationPanel;
 class LayerPanel;
@@ -28,7 +29,7 @@ public:
     const MusicMap& music() const { return music_; }
     Frame position() const { return pos_; }
     std::function<juce::File()> backingSource;
-    bool busy() const { return separation_ || tempo_ || layering() || job_ || editingNotes() || producing(); }
+    bool busy() const { return mixer_ || separation_ || tempo_ || layering() || job_ || editingNotes() || producing(); }
     void setRoot (juce::File dir, std::optional<MusicMap> project = {});
     void refresh (const juce::File& preferred = {});
     void setScenes (const std::vector<ScenePreset>& factories, const std::vector<ScenePreset>& users);
@@ -112,6 +113,8 @@ private:
     StudioTake pasted_;
     Frame pasteAt_ = 0, pasteEnd_ = 0;
     int pasteLane_ = 0;
+    juce::TextButton mixTracks_ { u8 ("轨道混音台") };
+    std::unique_ptr<TrackMixerPanel> mixer_;
     juce::TextButton editNotes_ { u8 ("音符编辑") };
     std::unique_ptr<VocalEditor> vocalEditor_;
     juce::TextButton separate_ { u8 ("AI 音轨分离") };

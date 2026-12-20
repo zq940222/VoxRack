@@ -198,14 +198,23 @@ void StudioTake::apply (StudioEdit next)
 {
     originalFrames = original();
     frames = next.timeline.duration (originalFrames);
-    mask &= ~StudioLane::harmonies;
-    for (int i = StudioLane::upper; i < StudioLane::count; ++i)
+    mask &= (1 << Stem::count) - 1;
+    for (int i = StudioLane::upper; i < StudioLane::firstTrack; ++i)
     {
         titles[static_cast<size_t> (i)] = juce::String::fromUTF8 (i == StudioLane::upper ? "高和声" : "低和声");
         if (auto it = next.timeline.lanes.find (i); it != next.timeline.lanes.end() && ! it->second.empty())
             mask |= 1 << i;
     }
+    for (int i = StudioLane::firstTrack; i < StudioLane::count; ++i)
+    {
+        const auto it = next.strips.find (i);
+        titles[static_cast<size_t> (i)] = it == next.strips.end() ? juce::String() : it->second.name;
+        if (it != next.strips.end()) mask |= 1 << i;
+    }
     next.validate (frames, mask);
     edit = std::move (next);
+    for (auto& [lane, strip] : edit.strips)
+        if (strip.frozen.isNotEmpty() && (strip.freezeKey != freezeKey (lane)
+            || ! folder.getChildFile (strip.frozen).existsAsFile())) strip.thaw();
 }
 }

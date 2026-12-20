@@ -450,7 +450,7 @@ void VocalEditor::sync()
         }
         tempo_.setEnabled (! music.enabled && score_.beats.size() >= 4);
         tails_.setEnabled (division_.getSelectedId() != 5);
-        const bool canGenerate = lane_ < StudioLane::upper;
+        const bool canGenerate = ! StudioLane::harmony (lane_);
         harmonyOne_.setEnabled (canGenerate);
         harmonyAll_.setEnabled (canGenerate);
         voicing_.setEnabled (canGenerate);
