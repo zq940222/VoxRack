@@ -255,8 +255,12 @@ struct StudioReader::Channel
             const Frame pos = first + written + delay - skip;
             audio.setSize (2, frames, false, false, true);
             audio.clear();
-            for (const auto& region : regions)
+            // Non-overlapping clips have strictly increasing ends, even across gaps.
+            auto it = std::upper_bound (regions.begin(), regions.end(), pos,
+                [] (Frame p, const Region& r) { return p < r.clip.end(); });
+            for (; it != regions.end(); ++it)
             {
+                const auto& region = *it;
                 const auto& c = region.clip;
                 if (c.at >= pos + frames) break;
                 const auto begin = std::max (pos, c.at);
@@ -271,13 +275,25 @@ struct StudioReader::Channel
                 {
                     auto* dst = audio.getWritePointer (ch, int (begin - pos));
                     const auto* src = scratch.getReadPointer (reader->numChannels > 1 ? ch : 0);
-                    for (int j = 0; j < length; ++j) dst[j] = src[j] * region.gain * c.envelope (begin + j);
+                    if (c.fadeIn == 0 && c.fadeOut == 0)
+                        juce::FloatVectorOperations::copyWithMultiply (dst, src, region.gain, int (length));
+                    else
+                        for (int j = 0; j < length; ++j) dst[j] = src[j] * region.gain * c.envelope (begin + j);
                 }
             }
             if (! process (audio)) return false;
             smart.process (audio);
             const auto dropped = std::min (frames, skip);
             skip -= dropped;
+            if (dropped == frames) continue;
+            if (strip.balance.empty() && strip.volume.empty())
+            {
+                const auto pan = std::clamp (float (strip.pan) * .01f, -1.f, 1.f);
+                out.addFrom (0, written, audio, 0, dropped, frames - dropped, fader * (1.f - std::max (pan, 0.f)));
+                out.addFrom (1, written, audio, 1, dropped, frames - dropped, fader * (1.f + std::min (pan, 0.f)));
+                written += frames - dropped;
+                continue;
+            }
             for (int j = dropped; j < frames; ++j, ++written)
             {
                 const auto p = first + written;
@@ -300,7 +316,8 @@ bool StudioReader::open (const StudioTake& t, bool withMix)
     edit_ = t.edit;
     edit_.validate (t.frames, t.mask);
     const int active = edit_.audible (t.mask);
-    if (! active || t.frames < 1 || t.rate < 8000 || t.invalidTimeline) return false;
+    if (! active || t.frames < 1 || !(t.rate >= 8000 && t.rate <= 384000) || t.invalidTimeline) return false;
+    decltype (channels_) ready;
     scratch_.setSize (2, blockSize);
     audio_.setSize (2, blockSize);
     for (int i = 0; i < StudioLane::count; ++i)
@@ -325,8 +342,14 @@ bool StudioReader::open (const StudioTake& t, bool withMix)
                 strip.inserts.clear();
             }
         }
+        channel->regions.reserve (clips.size());
+        Frame previousEnd = 0;
         for (const auto& clip : clips)
         {
+            if (clip.at < previousEnd || clip.length <= 0 || clip.length > t.frames - clip.at
+                || clip.offset < 0 || clip.offset > std::numeric_limits<Frame>::max() - clip.length
+                || ! std::isfinite (clip.db)) return false;
+            previousEnd = clip.end();
             auto file = clip.file.isEmpty() ? t.source (i) : t.folder.getChildFile (clip.file);
             if (file.isSymbolicLink() || file.getParentDirectory() != t.folder) return false;
             auto& reader = readers_[file.getFileName()];
@@ -350,17 +373,20 @@ bool StudioReader::open (const StudioTake& t, bool withMix)
             channel->regions.push_back ({ clip, reader.get(), juce::Decibels::decibelsToGain (clip.db, -60.f) });
         }
         if (! channel->prepare()) return false;
-        channels_.push_back (std::move (channel));
+        ready.push_back (std::move (channel));
     }
+    channels_.swap (ready);
     return true;
 }
 
 bool StudioReader::read (Buffer& out, Frame first, int count)
 {
-    if (out.getNumChannels() < 2 || count > out.getNumSamples() || first < 0 || count <= 0) return false;
+    if (channels_.empty() || out.getNumChannels() < 2 || count > out.getNumSamples() || first < 0 || count <= 0
+        || first > std::numeric_limits<Frame>::max() - count - 16384) return false;
     out.clear (0, count);
     for (const auto& channel : channels_)
         if (! channel->mix (out, scratch_, audio_, first, count)) return false;
+    if (first >= edit_.start + edit_.fadeIn && first <= edit_.end - edit_.fadeOut - count) return true;
     for (int i = 0; i < count; ++i)
     {
         const float scale = edit_.envelope (first + i);

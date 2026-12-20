@@ -9,6 +9,7 @@ namespace voxrack {
 class VocalEditor;
 class TrackMixerPanel;
 class ProductionPanel;
+class WorkspacePanel;
 class SeparationPanel;
 class LayerPanel;
 class TempoPanel;
@@ -23,6 +24,7 @@ public:
     const VocalEditor* noteEditor() const { return vocalEditor_.get(); }
     const ProductionPanel* productionPanel() const { return production_.get(); }
     bool editingNotes() const { return vocalEditor_ != nullptr; }
+    bool inWorkspace() const { return workspace_ != nullptr; }
     bool producing() const { return production_ != nullptr; }
     bool layering() const { return layers_ != nullptr; }
     void stopLayers();
@@ -30,7 +32,7 @@ public:
     const MusicMap& music() const { return music_; }
     Frame position() const { return pos_; }
     std::function<juce::File()> backingSource;
-    bool busy() const { return mixer_ || separation_ || tempo_ || chords_ || layering() || job_ || editingNotes() || producing(); }
+    bool busy() const { return workspace_ || mixer_ || separation_ || tempo_ || chords_ || layering() || job_ || editingNotes() || producing(); }
     void setRoot (juce::File dir, std::optional<MusicMap> project = {});
     void refresh (const juce::File& preferred = {});
     void setScenes (const std::vector<ScenePreset>& factories, const std::vector<ScenePreset>& users);
@@ -59,7 +61,7 @@ private:
     void scanWaves();
     void sync();
     void save();
-    void change (StudioEdit);
+    void change (StudioEdit, bool saved = false);
     void history (bool redo);
     void play();
     void pause();
@@ -127,6 +129,9 @@ private:
     juce::TextButton recordLayers_ { u8 ("分层录音") };
     std::unique_ptr<LayerPanel> layers_;
     std::unique_ptr<ProductionPanel> production_;
+    juce::TextButton workspaceButton_ { u8 ("制作工作台") };
+    std::unique_ptr<WorkspacePanel> workspace_;
+    bool returnToWorkspace_ = false;
     int vocalLane() const;
     void editNotes();
     void chooseChain();

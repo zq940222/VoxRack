@@ -92,6 +92,11 @@ void MainComponent::chooseStems()
 
 bool MainComponent::projectReady (bool switching)
 {
+    if (studio_.inWorkspace())
+    {
+        topBar_.setStatusMessage (u8 ("请先在制作工作台应用方案或返回时间线"), true);
+        return false;
+    }
     if (studio_.producing())
     {
         topBar_.setStatusMessage (u8 ("请先在录音工作室应用或取消混音与母带设置"), true);

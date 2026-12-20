@@ -3,6 +3,7 @@
 #include "ui/StudioComponent.h"
 #include "ui/VocalEditor.h"
 #include "ui/ProductionPanel.h"
+#include "ui/WorkspacePanel.h"
 #include "ui/SeparationPanel.h"
 #include "ui/LayerPanel.h"
 #include "ui/TempoPanel.h"
@@ -269,6 +270,21 @@ StudioComponent::StudioComponent (VoxRackEngine& e, PluginManager& plugins, File
         addAndMakeVisible (*separation_);
         separation_->setBounds (getLocalBounds());
     };
+    addAndMakeVisible (workspaceButton_);
+    workspaceButton_.setComponentID ("productionWorkspace");
+    workspaceButton_.setColour (juce::TextButton::buttonColourId, kAccentCyanDim);
+    workspaceButton_.onClick = [this]
+    {
+        if (busy() || engine_.getRecorder().isRecording()) return status (u8 ("请先结束录音或当前任务"), true);
+        if (take() && take()->invalidTimeline) return;
+        pause();
+        auto source = take() ? *take() : StudioTake {};
+        source.plugins = std::make_shared<StudioPlugins> (StudioPlugins { plugins_.getKnownPlugins().getTypes() });
+        workspace_ = std::make_unique<WorkspacePanel> (transport_, std::move (source), vocalLane() >= 0);
+        addAndMakeVisible (*workspace_);
+        workspace_->setBounds (getLocalBounds());
+        if (isShowing()) workspace_->grabKeyboardFocus();
+    };
     addAndMakeVisible (produce_);
     produce_.setComponentID ("produce");
     produce_.setColour (juce::TextButton::buttonColourId, kAccentCyanDim);
@@ -314,7 +330,7 @@ void StudioComponent::status (const Str& msg, bool error)
 
 void StudioComponent::refresh (const File& preferred)
 {
-    if (mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_ || chords_) return;
+    if (workspace_ || mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_ || chords_) return;
     auto& recorder = engine_.getRecorder();
     const auto folder = preferred == File() && take() ? take()->folder : preferred;
     pause();
@@ -466,7 +482,7 @@ void StudioComponent::save()
     if (take() && ! take()->save()) status (u8 ("无法保存编辑，请检查录音目录写入权限"), true);
 }
 
-void StudioComponent::change (StudioEdit edit)
+void StudioComponent::change (StudioEdit edit, bool saved)
 {
     auto* t = take();
     if (! t) return;
@@ -486,7 +502,8 @@ void StudioComponent::change (StudioEdit edit)
     if (left_ >= right_) { left_ = applied.start; right_ = applied.end; }
     pos_ = std::clamp (pos_, left_, right_);
     if (waveChanged || timelineChanged) scanWaves();
-    save();
+    if (saved) music_ = applied.music;
+    else save();
     restart();
     sync();
 }
@@ -567,6 +584,7 @@ void StudioComponent::leave()
 {
     if (layers_) engine_.stopClick();
     if (mixer_) mixer_->suspend();
+    if (workspace_) workspace_->suspend();
     if (production_) production_->suspend();
     if (vocalEditor_) vocalEditor_->suspend();
     pause();
@@ -599,6 +617,34 @@ void StudioComponent::stopLayers()
 
 void StudioComponent::tick()
 {
+    if (returnToWorkspace_ && ! busy())
+    {
+        returnToWorkspace_ = false;
+        workspaceButton_.onClick();
+    }
+    if (workspace_)
+    {
+        const auto action = workspace_->tick (take());
+        if (action == WorkspacePanel::none) return;
+        auto session = std::move (workspace_);
+        if (action == WorkspacePanel::apply)
+        {
+            const auto& result = session->result()->take;
+            take()->plugins = result.plugins;
+            change (result.edit, true);
+            status (u8 ("已应用智能制作方案 · 可一次撤销全部修改"));
+        }
+        else if (action != WorkspacePanel::back)
+        {
+            juce::TextButton* tools[] = { &recordLayers_, &separate_, &musicButton_, &chordButton_,
+                                         &editNotes_, &mixTracks_, &produce_ };
+            session.reset();
+            tools[action - WorkspacePanel::layers]->onClick();
+            returnToWorkspace_ = busy();
+        }
+        if (! busy() && isShowing()) grabKeyboardFocus();
+        return;
+    }
     if (mixer_)
     {
         mixer_->tick();
@@ -767,6 +813,7 @@ void StudioComponent::sync()
     const bool stems = format_.getSelectedId() == 4;
     target_.setEnabled (! stems);
     export_.setButtonText (stems ? u8 ("导出全部轨") : u8 ("导出音频"));
+    workspaceButton_.setEnabled (! job_ && (! t || ! t->invalidTimeline));
     separate_.setEnabled (! job_);
     chordButton_.setEnabled (t && ! t->invalidTimeline && ! job_);
     if (t && chordRow_.isEmpty() != music_.chords.events.empty()) resized();
@@ -983,6 +1030,7 @@ void StudioComponent::resized()
     if (chords_) chords_->setBounds (getLocalBounds());
     if (tempo_) tempo_->setBounds (getLocalBounds());
     if (layers_) layers_->setBounds (getLocalBounds());
+    if (workspace_) workspace_->setBounds (getLocalBounds());
     if (production_) production_->setBounds (getLocalBounds());
     if (vocalEditor_) vocalEditor_->setBounds (getLocalBounds());
     auto area = getLocalBounds();
@@ -1008,6 +1056,7 @@ void StudioComponent::resized()
     auto meter = side.removeFromBottom (34);
     snap_.setBounds (meter.removeFromRight (62).reduced (2, 2));
     musicButton_.setBounds (meter.reduced (1, 2));
+    workspaceButton_.setBounds (side.removeFromTop (38).reduced (1, 3));
     auto analysis = side.removeFromTop (38).reduced (1, 3);
     chordButton_.setBounds (analysis.removeFromRight (84).withTrimmedLeft (4));
     separate_.setBounds (analysis);
@@ -1426,7 +1475,7 @@ void StudioComponent::mouseWheelMove (const juce::MouseEvent& e, const juce::Mou
 
 bool StudioComponent::keyPressed (const juce::KeyPress& key)
 {
-    if (mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_ || chords_) return false;
+    if (workspace_ || mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_ || chords_) return false;
     if (search_.hasKeyboardFocus (true) || ! take()) return false;
     const auto code = key.getKeyCode();
     if (! key.getModifiers().isAnyModifierKeyDown() && (code == '[' || code == ']'))

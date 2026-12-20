@@ -221,6 +221,16 @@ struct StudioTransport::Stream final : juce::Thread, juce::AudioSource
         if (n <= 0 || fifo.getFreeSpace() < n) return false;
         resampler.getNextAudioBlock ({ &block, 0, n });
         if (failed) return false;
+        // Check after inserts and resampling, before publishing any frames to the audio callback.
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const auto* data = block.getReadPointer (ch);
+            if (! std::all_of (data, data + n, [] (float s) { return std::isfinite (s); }))
+            {
+                failed = true;
+                return false;
+            }
+        }
         const auto region = fifo.write (n);
         for (int ch = 0; ch < 2; ++ch)
         {
@@ -256,7 +266,8 @@ void StudioTransport::stop()
 bool StudioTransport::play (const StudioTake& take, Frame a, Frame b, Frame from, bool loop)
 {
     const juce::ScopedLock lock (control_);
-    if (a < 0 || b > take.frames || b <= a || !(take.rate > 0 && rate_ > 0)) return false;
+    if (a < 0 || b > take.frames || b <= a || !(take.rate >= 8000 && take.rate <= 384000)
+        || !(rate_ > 0 && std::isfinite (rate_))) return false;
     if (from < a || from >= b) from = a;
     auto next = std::make_unique<Stream> (a, b, from, loop, take.rate / rate_);
     if (! next->mix.open (take)) return false;

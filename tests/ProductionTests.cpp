@@ -1,3 +1,5 @@
+#include "ui/WorkspacePanel.h"
+#include "audio/ProductionWorkflow.h"
 #include "ui/ProductionPanel.h"
 #include "ui/StudioComponent.h"
 #include "state/VoxProject.h"
@@ -195,7 +197,52 @@ struct ProductionTests final : juce::UnitTest
         expect (job.suggestMix (empty, mix, false, 0).failed());
         expect (! fail.exists() && root.findChildFiles (File::findDirectories, false, ".voxrack-*").isEmpty());
         testPanel (library, folder);
+        beginTest ("Fragmented reads preserve boundaries and reject invalid in-memory regions");
+        auto fragmented = rows.front();
+        fragmented.edit.solo = 1;
+        StudioReader baseline, reader;
+        expect (baseline.open (fragmented));
+        auto& clips = fragmented.edit.timeline.lanes[0];
+        for (int i = 0; i < 1000; ++i)
+        {
+            StudioClip clip;
+            clip.at = clip.offset = i * 96;
+            clip.length = 96;
+            clips.push_back (clip);
+        }
+        expect (reader.open (fragmented));
+        Buffer contiguous (2, 4096), sliced (2, 4096);
+        for (int pos : { 91904, 0, 960, 24575 })
+        {
+            expect (baseline.read (contiguous, pos, 4096) && reader.read (sliced, pos, 4096));
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                contiguous.addFrom (ch, 0, sliced, ch, 0, 4096, -1.f);
+                expectLessThan (contiguous.getMagnitude (ch, 0, 4096), .0000001f);
+            }
+        }
+        clips.back().at--;
+        expect (! reader.open (fragmented), "Reject overlapping clips before indexed lookup");
+        expect (! reader.read (sliced, 0, 128), "Do not play after a failed open");
+        beginTest ("Non-finite float recordings never enter the monitor queue");
+        auto damaged = rows.front();
+        damaged.edit.solo = 1;
+        damaged.files[0] = folder.getChildFile ("invalid.wav");
+        {
+            std::unique_ptr<juce::OutputStream> out = damaged.files[0].createOutputStream();
+            juce::WavAudioFormat format;
+            auto writer = format.createWriterFor (out, juce::AudioFormatWriterOptions().withSampleRate (damaged.rate)
+                                                   .withNumChannels (2).withBitsPerSample (32));
+            sliced.clear();
+            sliced.setSample (1, 54, std::numeric_limits<float>::quiet_NaN());
+            expect (writer && writer->writeFromAudioSampleBuffer (sliced, 0, 4096));
+        }
+        StudioTransport transport;
+        transport.prepare (48000);
+        expect (! transport.play (damaged, 0, 4096, 0, false), "Reject NaN before playback");
+        transport.stop();
         testSmart (root);
+        testWorkflow (root);
 
         beginTest ("Low-rate delivery retains native WAV and produces MPEG-1 320k preview when encoder is available");
         const auto low = root.getChildFile ("low-rate/voice");
@@ -217,6 +264,180 @@ struct ProductionTests final : juce::UnitTest
             expect (listen && juce::approximatelyEqual (listen->sampleRate, 48000.));
             expect (file.getSize() >= 79500 && file.getSize() < 85000);
         }
+    }
+
+    void testWorkflow (const File& root)
+    {
+        beginTest ("Practice take to tempo, chords, vocal, harmony, adaptive mix and verified master");
+        const auto demo = root.getChildFile ("Workflow.voxproject");
+        expect (VoxProject::createPractice (demo).wasOk());
+        const auto library = VoxProject::recordings (demo);
+        auto takes = StudioTake::scan (library);
+        if (takes.empty()) { expect (false); return; }
+        const auto& source = takes.front();
+        const auto clips = [&] { return source.folder.findChildFiles (File::findFiles, false, "clip_*.wav").size(); };
+        StudioJob job;
+        ProductionPlan plan;
+        plan.harmony = true;
+        File preview;
+        {
+            ProductionDraft draft;
+            const auto result = draft.build (job, source, plan);
+            expect (result.wasOk(), result.getErrorMessage());
+            const auto& edit = draft.take.edit;
+            expect (edit.music.enabled, "Tempo");
+            expect (! edit.music.chords.events.empty(), "Chords");
+            expect (edit.vocalEdits.size() == 1, draft.voiceSummary);
+            expect ((draft.take.mask & StudioLane::harmonies) != 0, "Harmony");
+            expect (edit.strips.contains (0) && edit.strips.at (0).smart.learned);
+            expect (draft.report.outputPeak <= -.99f && draft.report.outputLufs > -24);
+            expect (clips() >= 2 && source.edit.vocalEdits.empty());
+            preview = draft.preview;
+            expect (preview.existsAsFile());
+            ProductionDraft again;
+            expect (again.build (job, draft.take, plan).wasOk());
+            expect (again.take.edit.vocalEdits == edit.vocalEdits && again.take.edit.music == edit.music);
+            expect (again.take.edit.timeline == edit.timeline);
+        }
+        expect (clips() == 0 && ! preview.exists());
+        job.cancel = true;
+        ProductionDraft cancelled;
+        expect (cancelled.build (job, source, plan).failed() && clips() == 0);
+        job.cancel = false;
+        auto broken = source;
+        broken.files[Stem::backing] = source.folder.getChildFile ("lost.wav");
+        ProductionDraft failed;
+        expect (failed.build (job, broken, plan).failed() && clips() == 0);
+        auto mixed = source;
+        mixed.mask = 15;
+        mixed.edit.solo = 4;
+        expectEquals (ProductionDraft::sources (mixed, false), 4);
+        expectEquals (ProductionDraft::sources (mixed, true), 9);
+
+        beginTest ("Workspace round trip, cancellation, preview invalidation, delivery and one-step undo");
+        VoxRackEngine engine;
+        engine.prepareForTesting (48000, 256);
+        PluginManager plugins;
+        VoxRackLookAndFeel look;
+        StudioComponent studio (engine, plugins, library);
+        studio.setLookAndFeel (&look);
+        studio.setSize (1012, 512);
+        studio.setVisible (true);
+        studio.refresh (source.folder);
+        auto click = [&] (juce::Component& parent, const char* id)
+        {
+            auto* b = dynamic_cast<juce::Button*> (parent.findChildWithID (id));
+            expect (b && b->isEnabled() && b->isVisible(), id);
+            if (b && b->isEnabled()) b->onClick();
+        };
+        const auto workspace = [&] { return dynamic_cast<WorkspacePanel*> (studio.findChildWithID ("workspace")); };
+        click (studio, "productionWorkspace");
+        if (! workspace()) { expect (false); return; }
+        for (auto* item : workspace()->getChildren())
+        {
+            expect (workspace()->getLocalBounds().contains (item->getBounds()) && item->getHeight() >= 22, item->getComponentID());
+            for (auto* other : workspace()->getChildren())
+                if (item != other && item->getBounds().intersects (other->getBounds()))
+                    expect (false, "Overlapping workspace controls");
+        }
+        click (*workspace(), "openProduction");
+        studio.tick();
+        auto* production = studio.findChildWithID ("production");
+        if (! production) { expect (false); return; }
+        click (*production, "cancelProduction");
+        studio.tick();
+        studio.tick();
+        auto* panel = workspace();
+        if (! panel) { expect (false); return; }
+        const auto wait = [&]
+        {
+            for (int i = 0; panel->running() && i < 5000; ++i)
+            {
+                juce::Thread::sleep (2);
+                studio.tick();
+            }
+            expect (! panel->running());
+        };
+        click (*panel, "generateDraft");
+        expect (panel->running() && ! panel->findChildWithID ("leaveWorkspace")->isEnabled());
+        click (*panel, "stopWorkflow");
+        wait();
+        expect (! panel->result() && ! clips());
+        click (*panel, "generateDraft");
+        wait();
+        if (! panel->result()) { expect (false); return; }
+        const auto oldPreview = panel->result()->preview;
+        click (*panel, "listenOriginal");
+        expect (engine.studio().playing());
+        click (*panel, "listenDraft");
+        expect (engine.studio().playing());
+        auto* target = dynamic_cast<juce::ComboBox*> (panel->findChildWithID ("workflowTarget"));
+        if (! target) { expect (false); return; }
+        target->setSelectedId (2, juce::sendNotificationSync);
+        expect (! engine.studio().playing() && ! panel->result() && ! oldPreview.exists() && ! clips());
+        auto* harmony = dynamic_cast<juce::ToggleButton*> (panel->findChildWithID ("workflowHarmony"));
+        if (! harmony) { expect (false); return; }
+        harmony->setToggleState (true, juce::sendNotificationSync);
+        click (*panel, "generateDraft");
+        wait();
+        if (! panel->result()) { expect (false); return; }
+        studio.setSize (1120, 640);
+        const auto path = juce::SystemStats::getEnvironmentVariable ("VOXRACK_WORKSPACE_SNAPSHOT", {});
+        if (path.isNotEmpty())
+        {
+            juce::FileOutputStream stream { File (path) };
+            stream.setPosition (0);
+            stream.truncate();
+            expect (juce::PNGImageFormat().writeImageToStream (studio.createComponentSnapshot (studio.getLocalBounds()), stream));
+        }
+        const auto packages = root.getChildFile ("WorkspaceOutput");
+        expect (packages.createDirectory().wasOk());
+        panel->deliverTo (packages);
+        wait();
+        auto folders = packages.findChildFiles (File::findDirectories, false);
+        if (folders.size() != 1) { expect (false); return; }
+        const auto package = folders[0];
+        expect (package.getChildFile ("Master.wav").hasIdenticalContentTo (panel->result()->preview));
+        expect (package.getChildFile ("Master.flac").existsAsFile() && package.getChildFile ("Mix.wav").existsAsFile());
+        expect (package.getChildFile ("Stems").getNumberOfChildFiles (File::findFiles, "*.wav") == 3);
+        expect (juce::JSON::parse (package.getChildFile ("Delivery.json"))["tracks"].size() == 3);
+        expect (StudioTake::scan (library).front().edit.vocalEdits.empty());
+        preview = panel->result()->preview;
+        const auto files = source.folder.findChildFiles (File::findFiles, false, "clip_*.wav");
+        if (files.isEmpty()) { expect (false); return; }
+        const auto moved = root.getChildFile ("relocated.wav");
+        expect (files[0].moveFileTo (moved));
+        click (*panel, "applyDraft");
+        studio.tick();
+        expect (studio.busy() && StudioTake::scan (library).front().edit.vocalEdits.empty(),
+                "A missing staged clip must not replace the saved take");
+        expect (moved.moveFileTo (files[0]));
+        if (! workspace()) return;
+        click (*panel, "applyDraft");
+        studio.tick();
+        expect (! studio.busy() && ! preview.exists() && clips() == 2);
+        const auto applied = StudioTake::scan (library).front();
+        expect (applied.edit.vocalEdits.size() == 1 && applied.edit.music.enabled && ! applied.edit.music.chords.events.empty());
+        expect (applied.edit.strips.contains (0) && applied.edit.strips.at (0).smart.learned);
+        expectWithinAbsoluteError (applied.edit.master.target, -16.f, .01f);
+        expect (studio.keyPressed (juce::KeyPress ('Z', juce::ModifierKeys::commandModifier, 0)));
+        const auto undone = StudioTake::scan (library).front();
+        expect (undone.edit.timeline == source.edit.timeline && undone.edit.music == source.edit.music
+                && undone.edit.strips.empty() && undone.edit.vocalEdits.empty());
+        expect (studio.keyPressed (juce::KeyPress ('Z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0)));
+        StudioReader reader;
+        const auto redone = StudioTake::scan (library).front();
+        expect (redone.edit.timeline == applied.edit.timeline && reader.open (redone));
+        studio.setRoot (root.getChildFile ("EmptyLibrary"));
+        click (studio, "productionWorkspace");
+        if (! workspace()) { expect (false); return; }
+        expect (workspace()->findChildWithID ("openLayers")->isEnabled()
+                && workspace()->findChildWithID ("openSeparation")->isEnabled()
+                && ! workspace()->findChildWithID ("generateDraft")->isEnabled());
+        click (*workspace(), "leaveWorkspace");
+        studio.tick();
+        expect (! studio.busy());
+        studio.setLookAndFeel (nullptr);
     }
 
     void testSmart (const File& root)
@@ -397,6 +618,7 @@ struct ProductionTests final : juce::UnitTest
             expect (b && b->isEnabled() && b->isVisible(), id);
             if (b && b->isEnabled()) b->onClick();
         };
+        expect (studio.findChildWithID ("productionWorkspace") != nullptr, "Unified workspace entry");
         click (studio, "produce");
         auto* panel = dynamic_cast<ProductionPanel*> (studio.findChildWithID ("production"));
         if (! panel) { expect (false); return; }
