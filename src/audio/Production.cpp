@@ -120,7 +120,7 @@ bool MasterSettings::valid() const
 {
     return target >= -23 && target <= -9 && ceiling >= -3 && ceiling <= -.3f &&
            tone >= -4 && tone <= 4 && width >= 70 && width <= 130 && glue >= 0 && glue <= 100 &&
-           artist.length() <= 100 && title.length() <= 100;
+           enhance >= 0 && enhance <= 100 && reference.valid() && artist.length() <= 100 && title.length() <= 100;
 }
 
 juce::var MasterSettings::encode() const
@@ -132,6 +132,8 @@ juce::var MasterSettings::encode() const
     d.setProperty ("tone", tone);
     d.setProperty ("width", width);
     d.setProperty ("glue", glue);
+    d.setProperty ("enhance", enhance);
+    if (reference.loaded) d.setProperty ("reference", reference.encode());
     d.setProperty ("artist", artist);
     d.setProperty ("title", title);
     return out;
@@ -148,12 +150,99 @@ MasterSettings MasterSettings::decode (const juce::var& value)
     s.tone = value["tone"];
     s.width = value["width"];
     s.glue = value["glue"];
+    if (value["enhance"].isInt() || value["enhance"].isDouble()) s.enhance = value["enhance"];
+    s.reference = ReferenceMatch::decode (value["reference"]);
     s.artist = value["artist"].toString();
     s.title = value["title"].toString();
     return s.valid() ? s : MasterSettings {};
 }
 
-Result StudioJob::suggestMix (StudioTake& take, MixAnalysis& analysis, bool useParts, float vocalFocus)
+Result StudioJob::learnTrack (StudioTake& take, int lane)
+{
+    auto t = take;
+    Frame start, end;
+    if (cancel || lane < 0 || lane >= StudioLane::count || ! (t.mask & (1 << lane)) ||
+        ! selectRange (t, *this, start, end)) return fail ("请检查分析范围和选中轨道");
+    t.edit.solo = 1 << lane;
+    t.edit.gain[lane] = 0;
+    auto& strip = t.edit.strips[lane];
+    strip.smart = {};
+    strip.volume.clear();
+    strip.balance.clear();
+    strip.pan = 0;
+    StudioReader reader;
+    if (! reader.open (t)) return fail ("无法读取音轨，请检查音频文件和轨道插件");
+    Buffer audio (2, block);
+    ProfileMeter meter (t.rate);
+    for (Frame pos = start; pos < end; pos += block)
+    {
+        if (cancel) return fail ("已取消分析");
+        const int n = int (std::min<Frame> (end-pos, block));
+        if (! reader.read (audio, pos, n) || ! finite (audio, n)) return fail ("无法分析无效音频");
+        meter.add (audio, n);
+        progress = fraction (pos + n - start, end - start);
+    }
+    const auto model = meter.learn (lane <= Stem::wet || StudioLane::harmony (lane));
+    if (cancel || ! model.learned || ! model.valid()) return fail ("没有足够的有效信号，请更换选区或轨道");
+    take.edit.strips[lane].smart = model;
+    return Result::ok();
+}
+
+Result StudioJob::matchReference (StudioTake& take, const File& file)
+{
+    auto t = take;
+    Frame start, end;
+    if (cancel || ! selectRange (t, *this, start, end) || ! file.existsAsFile())
+        return fail ("请检查混音范围和参考曲文件");
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> input (formats.createReaderFor (file));
+    if (! input || !(input->sampleRate >= 8000 && input->sampleRate <= 384000)
+        || input->numChannels < 1 || input->numChannels > 2 || double (input->lengthInSamples) < input->sampleRate * .4)
+        return fail ("请选择至少 0.4 秒的单声道或立体声参考曲");
+    StudioReader mix;
+    if (! mix.open (t)) return fail ("没有可听轨道或混音不可用");
+    struct Measurement { Bands spectrum; float lufs, crest, side; };
+    Measurement data[2] {};
+    Buffer audio (2, block);
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        const double rate = pass ? input->sampleRate : t.rate;
+        const auto length = pass ? input->lengthInSamples : end - start;
+        ProfileMeter profile (rate);
+        LiveAnalysis meter;
+        meter.prepare (rate);
+        for (Frame pos = 0; pos < length; pos += block)
+        {
+            if (cancel) return fail ("已取消匹配");
+            const int n = int (std::min<Frame> (block, length-pos));
+            Buffer view (audio.getArrayOfWritePointers(), 2, n);
+            const bool ok = pass ? input->read (&view, 0, n, pos, true, true) : mix.read (view, start+pos, n);
+            if (! ok || ! finite (view, n)) return fail ("参考曲或混音读取失败");
+            profile.add (view, n);
+            meter.measure (view);
+            progress = .5f * (float (pass) + fraction (pos+n, length));
+        }
+        flushMeter (meter, rate, length);
+        if (!(meter.integrated() > -75 && profile.energy() > 0)) return fail ("参考曲或混音没有足够的有效信号");
+        data[pass] = { profile.spectrum(), meter.integrated(), meter.truePeak()-meter.integrated(), profile.sideFraction() };
+    }
+    const auto& source = data[0];
+    const auto& ref = data[1];
+    ReferenceMatch proposal;
+    proposal.loaded = true;
+    proposal.amount = 65;
+    for (size_t k = 0; k < proposal.correction.size(); ++k)
+        proposal.correction[k] = std::clamp (ref.spectrum[k] - source.spectrum[k], -6.f, 6.f);
+    proposal.loudness = ref.lufs;
+    proposal.width = std::clamp (100.f * std::sqrt ((ref.side + .005f) / (source.side + .005f)), 70.f, 130.f);
+    proposal.glueDelta = std::clamp ((source.crest - ref.crest) * 3, -30.f, 30.f);
+    if (cancel || ! proposal.valid()) return fail ("匹配未完成，原方案已保留");
+    take.edit.master.reference = proposal;
+    return Result::ok();
+}
+
+Result StudioJob::suggestMix (StudioTake& take, MixAnalysis& analysis, bool useParts, float vocalFocus, bool learn)
 {
     StudioTake t = take;
     Frame start, end;
@@ -162,6 +251,7 @@ Result StudioJob::suggestMix (StudioTake& take, MixAnalysis& analysis, bool useP
     const int mask = useParts ? t.mask : t.edit.audible (t.mask);
     if (! mask) return fail ("没有可分析的轨道");
     MixAnalysis next;
+    std::array<SmartTrack, StudioLane::count> learned {};
     const int window = juce::roundToInt (.1 * t.rate);
     Buffer audio (2, window);
     const int tracks = std::popcount (unsigned (mask));
@@ -173,6 +263,8 @@ Result StudioJob::suggestMix (StudioTake& take, MixAnalysis& analysis, bool useP
         StudioReader reader;
         t.edit.solo = 1 << i;
         t.edit.gain[i] = 0;
+        if (learn && t.edit.strips.contains (i)) t.edit.strips.at (i).smart = {};
+        ProfileMeter profile (t.rate);
         if (! reader.open (t)) return fail ("无法读取分析轨道");
         Features features (t.rate);
         for (Frame pos = start; pos < end; pos += window)
@@ -181,9 +273,11 @@ Result StudioJob::suggestMix (StudioTake& take, MixAnalysis& analysis, bool useP
             const int n = int (std::min<Frame> (end - pos, window));
             if (! reader.read (audio, pos, n) || ! finite (audio, n)) return fail ("分轨包含无效音频");
             features.add (audio, n);
+            if (learn) profile.add (audio, n);
             progress = .8f * (float (completed) + fraction (pos+n-start, end-start)) / float (tracks);
         }
         const auto stats = features.fit();
+        if (learn) learned[size_t (i)] = profile.learn (i <= Stem::wet || StudioLane::harmony (i));
         next.tracks[size_t (i)] = stats;
         next.measured |= 1 << i;
         if (stats.activeDb > -75) active |= 1 << i;
@@ -221,6 +315,7 @@ Result StudioJob::suggestMix (StudioTake& take, MixAnalysis& analysis, bool useP
             const float conflict = std::sqrt (leadBand * stats.presence);
             goal = -20.f - share - (active & vocals ? 3.f * conflict : 0.f);
         }
+        if (learn && learned[size_t (i)].learned) proposal.strips[i].smart = learned[size_t (i)];
         proposal.gain[i] = std::clamp (goal - stats.activeDb, -48.f, 12.f);
     }
     t.apply (proposal);
@@ -317,7 +412,8 @@ Result StudioJob::master (StudioTake t, const File& target, MasterReport& result
     Frame start, end;
     if (! selectRange (t, *this, start, end) || end-start > 715827000) return fail ("母带范围无效或超出 WAV 容量");
     const Frame length = end - start;
-    const auto& settings = t.edit.master;
+    const auto settings = t.edit.master.matched();
+    ProfileMeter profile (t.rate);
     StudioReader source;
     if (! source.open (t)) return fail ("没有可听轨道或分轨不可用");
     juce::TemporaryFile output (target);
@@ -331,6 +427,8 @@ Result StudioJob::master (StudioTake t, const File& target, MasterReport& result
         LiveAnalysis meter;
         meter.prepare (t.rate);
         MasterChain chain (settings, t.rate, report.inputLufs);
+        MasterEnhancer enhancer;
+        if (pass == 1 || pass == 2) enhancer.prepare (t.rate, settings, profile);
         std::unique_ptr<juce::AudioFormatWriter> writer;
         std::unique_ptr<juce::AudioFormatReader> decoded;
         juce::WavAudioFormat wav;
@@ -356,8 +454,10 @@ Result StudioJob::master (StudioTake t, const File& target, MasterReport& result
             Buffer view (audio.getArrayOfWritePointers(), 2, n);
             const bool ok = decoded ? decoded->read (&view, 0, n, pos, true, true) : source.read (view, pos + start, n);
             if (! ok || ! finite (view, n)) return fail ("音频读取失败或包含无效采样");
+            if (pass == 0 && settings.enhance > 0) profile.add (view, n);
             if (pass == 1 || pass == 2)
             {
+                enhancer.process (view);
                 chain.process (view, settings.target, report);
                 if (! finite (view, n)) return fail ("母带处理产生无效采样");
             }
@@ -470,6 +570,8 @@ Result StudioJob::deliver (StudioTake t, const File& folder, MasterReport& resul
         row.setProperty ("track", i + 1);
         row.setProperty ("name", t.titles[size_t (i)]);
         row.setProperty ("gainDb", t.edit.gain[i]);
+        if (t.edit.strips.contains (i) && t.edit.strips.at (i).smart.learned)
+            row.setProperty ("smart", t.edit.strips.at (i).smart.encode());
         if (stems)
         {
             const auto name = "Stems/" + Str (i+1).paddedLeft ('0', 2) + ".wav";
@@ -488,6 +590,10 @@ Result StudioJob::deliver (StudioTake t, const File& folder, MasterReport& resul
     d.setProperty ("frames", end-start);
     d.setProperty ("tracks", tracks);
     d.setProperty ("files", files);
+    const auto effective = t.edit.master.matched();
+    d.setProperty ("effectiveTargetLUFS", effective.target);
+    d.setProperty ("effectiveWidth", effective.width);
+    d.setProperty ("effectiveGlue", effective.glue);
     d.setProperty ("inputLUFS", report.inputLufs);
     d.setProperty ("inputDbTP", report.inputPeak);
     d.setProperty ("masterLUFS", report.outputLufs);

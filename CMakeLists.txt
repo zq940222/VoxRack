@@ -4,7 +4,7 @@ if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS deployment version")
 endif()
 
-project(VoxRack VERSION 2.8.0)
+project(VoxRack VERSION 2.9.0)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -76,6 +76,7 @@ add_library(VoxRackCore STATIC
     src/audio/StudioJob.cpp
     src/audio/StudioMixer.cpp
     src/audio/Production.cpp
+    src/audio/SmartProduction.cpp
     src/audio/MixConsole.cpp
     src/audio/MixPlan.cpp
     src/audio/ConsoleLinks.cpp

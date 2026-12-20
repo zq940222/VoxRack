@@ -2,6 +2,7 @@
 
 #include "audio/MultiStemRecorder.h"
 #include "audio/MusicMap.h"
+#include "audio/SmartProduction.h"
 #include <array>
 #include <atomic>
 #include <memory>
@@ -63,6 +64,9 @@ struct MasterSettings
 {
     float target = -14, ceiling = -1, tone = 0, width = 100, glue = 35;
     juce::String artist, title;
+    float enhance = 0;
+    ReferenceMatch reference {};
+    MasterSettings matched() const;
     bool valid() const;
     juce::var encode() const;
     static MasterSettings decode (const juce::var&);
@@ -106,6 +110,7 @@ struct TrackStrip
     juce::String name;
     int pan = 0;
     std::vector<TrackInsert> inserts;
+    SmartTrack smart;
     Curve volume, balance; // additive tenths of a dB and balance percent
     juce::String frozen, freezeKey;
     void thaw() { frozen.clear(); freezeKey.clear(); }
@@ -202,7 +207,9 @@ public:
     juce::Result splice (StudioTake source, int sourceTrack, Frame first, Frame last,
                          StudioTake& destination, int track, Frame at, Frame blend, Frame exactLength = 0,
                          Frame blendOut = -1, bool equalPower = false);
-    juce::Result suggestMix (StudioTake&, MixAnalysis&, bool useParts, float vocalFocus);
+    juce::Result suggestMix (StudioTake&, MixAnalysis&, bool useParts, float vocalFocus, bool learn = false);
+    juce::Result learnTrack (StudioTake&, int lane);
+    juce::Result matchReference (StudioTake&, const juce::File&);
     juce::Result master (StudioTake, const juce::File&, MasterReport&);
     juce::Result deliver (StudioTake, const juce::File& folder, MasterReport&, bool mp3, bool stems);
     juce::Result renderStems (StudioTake, const juce::File& folder);

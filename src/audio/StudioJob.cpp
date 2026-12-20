@@ -97,6 +97,7 @@ Result StudioJob::freeze (StudioTake& take, int lane)
     auto source = take;
     auto& strip = source.edit.strips[lane];
     strip.thaw();
+    strip.smart = {}; // Smart processing stays editable after freezing the inserts.
     strip.volume.clear();
     strip.balance.clear();
     strip.pan = 0;

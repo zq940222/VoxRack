@@ -17,6 +17,7 @@ public:
     bool hasAnalysis() const { return analysis_.measured != 0; }
     bool hasMaster() const { return previewReady_; }
     bool delivered() const { return lastDelivery_ != juce::File(); }
+    void matchReference (const juce::File&);
     void deliverTo (const juce::File& directory);
     bool running() const { return job_ != nullptr; }
     const StudioTake& result() const { return draft_; }
@@ -26,12 +27,17 @@ public:
     void resized() override;
 
 private:
-    enum class Task { analyse, preview, deliver };
+    enum class Task { analyse, preview, deliver, learn, match };
     using Rect = juce::Rectangle<int>;
     using Button = juce::TextButton;
     using Str = juce::String;
     void run (Task);
     void chooseFolder();
+    void setupSmart();
+    void syncSmart();
+    void layoutSmart();
+    void drawSmart (juce::Graphics&);
+    int selectedLane() const { return lane_.getSelectedId() - 1; }
     void listen (bool master);
     void sync();
     void invalidate();
@@ -65,6 +71,12 @@ private:
         reset_ { u8 ("恢复原混音") }, mix_ { u8 ("试听混音") }, master_ { u8 ("试听母带") },
         stop_ { u8 ("停止") }, deliver_ { u8 ("生成交付包") }, locate_ { u8 ("查看") },
         close_ { u8 ("取消") }, apply_ { u8 ("应用并返回") };
+    Button smart_ { u8 ("智能制作") }, learn_ { u8 ("分析本轨") }, clearTrack_ { u8 ("清除处理") }, bypass_ { u8 ("旁通") },
+           match_ { u8 ("匹配参考曲") }, clearMatch_ { u8 ("移除参考") };
+    juce::ComboBox lane_;
+    juce::Slider eq_, compression_, denoise_, enhance_, amount_;
+    juce::File referenceFile_;
+    Rect trackGraph_, masterGraph_;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ProductionPanel)
 };
 }

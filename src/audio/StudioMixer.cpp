@@ -92,6 +92,7 @@ Var StudioEdit::encodeStrips() const
         o.setProperty ("id", id);
         o.setProperty ("name", strip.name);
         o.setProperty ("pan", strip.pan);
+        if (strip.smart.learned) o.setProperty ("smart", strip.smart.encode());
         o.setProperty ("inserts", chainData (strip));
         o.setProperty ("volume", points (strip.volume));
         o.setProperty ("balance", points (strip.balance));
@@ -115,6 +116,7 @@ bool StudioEdit::decodeStrips (const Var& data)
         auto& strip = next[id];
         strip.name = row["name"].toString().trim().substring (0, 48);
         strip.pan = row["pan"];
+        strip.smart = SmartTrack::decode (row["smart"]);
         if ((id >= StudioLane::firstTrack && strip.name.isEmpty()) || strip.pan < -100 || strip.pan > 100
             || ! readCurve (row["volume"], strip.volume, -600, 120)
             || ! readCurve (row["balance"], strip.balance, -100, 100)) return false;
@@ -167,6 +169,7 @@ struct StudioReader::Channel
     struct Region { StudioClip clip; juce::AudioFormatReader* reader; float gain; };
     std::vector<Region> regions;
     TrackStrip strip;
+    SmartProcessor smart;
     std::shared_ptr<const StudioPlugins> plugins;
     std::vector<std::unique_ptr<IsolatedRack>> workers;
     Frame cursor = -1;
@@ -242,6 +245,7 @@ struct StudioReader::Channel
         if (first != cursor)
         {
             if (cursor >= 0 && ! workers.empty() && ! prepare()) return false;
+            smart.prepare (rate, strip.smart);
             skip = delay;
         }
         int written = 0;
@@ -271,6 +275,7 @@ struct StudioReader::Channel
                 }
             }
             if (! process (audio)) return false;
+            smart.process (audio);
             const auto dropped = std::min (frames, skip);
             skip -= dropped;
             for (int j = dropped; j < frames; ++j, ++written)

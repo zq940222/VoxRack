@@ -195,6 +195,7 @@ struct ProductionTests final : juce::UnitTest
         expect (job.suggestMix (empty, mix, false, 0).failed());
         expect (! fail.exists() && root.findChildFiles (File::findDirectories, false, ".voxrack-*").isEmpty());
         testPanel (library, folder);
+        testSmart (root);
 
         beginTest ("Low-rate delivery retains native WAV and produces MPEG-1 320k preview when encoder is available");
         const auto low = root.getChildFile ("low-rate/voice");
@@ -216,6 +217,166 @@ struct ProductionTests final : juce::UnitTest
             expect (listen && juce::approximatelyEqual (listen->sampleRate, 48000.));
             expect (file.getSize() >= 79500 && file.getSize() < 85000);
         }
+    }
+
+    void testSmart (const File& root)
+    {
+        beginTest ("Learn tone, noise and dynamics from the selected track without rewriting audio");
+        const auto directory = root.getChildFile ("Smart/song");
+        expect (directory.createDirectory().wasOk());
+        auto generate = [&] (const File& path, int sr, bool reference)
+        {
+            Buffer samples (2, sr*3);
+            for (int i = 0; i < sr*3; ++i)
+            {
+                const double t = double (i) / sr;
+                auto sine = [t] (int hz) { return std::sin (juce::MathConstants<double>::twoPi * t * hz); };
+                const double scale = t < .5 ? 0. : t < 1.5 ? .23 : 1.;
+                const double value = scale * ((reference ? .045 : .26) * sine (80) + .08 * sine (900)
+                                           + (reference ? .18 : .035) * sine (6800)) + .002 * sine (4300);
+                samples.setSample (0, i, float (value));
+                samples.setSample (1, i, float (value * .8));
+            }
+            std::unique_ptr<juce::OutputStream> out = path.createOutputStream();
+            juce::WavAudioFormat format;
+            auto writer = format.createWriterFor (out, juce::AudioFormatWriterOptions().withSampleRate (sr)
+                                                 .withNumChannels (2).withBitsPerSample (24));
+            return writer && writer->writeFromAudioSampleBuffer (samples, 0, samples.getNumSamples());
+        };
+        const auto file = directory.getChildFile (Stem::fileName (0));
+        const auto ref = root.getChildFile ("reference-private.wav");
+        expect (generate (file, 48000, false) && generate (ref, 44100, true));
+        auto song = StudioTake::scan (directory.getParentDirectory()).at (0);
+        const auto original = file.getLastModificationTime();
+        StudioJob job;
+        constexpr int size = 144000;
+        auto render = [&] (const StudioTake& t, bool withMix = true)
+        {
+            Buffer b (2, size);
+            StudioReader reader;
+            expect (reader.open (t, withMix) && reader.read (b, 0, size));
+            return b;
+        };
+        auto raw = render (song);
+        expect (job.learnTrack (song, 0).wasOk());
+        auto& smart = song.edit.strips[0].smart;
+        const auto learned = smart;
+        expect (smart.valid() && smart.learned && smart.eqDb.front() < 0 && smart.denoise > 0);
+        smart.eq = smart.compression = smart.denoise = 0;
+        auto bypass = render (song);
+        bypass.addFrom (0, 0, raw, 0, 0, size, -1);
+        expectEquals (bypass.getMagnitude (0, 0, size), 0.f);
+        auto band = [] (const Buffer& b, int hz)
+        {
+            double a = 0, c = 0;
+            for (int i = 96000; i < 120000; ++i)
+            {
+                const double phase = juce::MathConstants<double>::twoPi * hz * i / 48000.;
+                a += b.getSample (0, i) * std::cos (phase);
+                c += b.getSample (0, i) * std::sin (phase);
+            }
+            return std::hypot (a,c) / 12000.;
+        };
+        smart.eq = 100;
+        auto eq = render (song);
+        expectLessThan (band (eq, 80) / band (eq, 900), .9 * band (raw, 80) / band (raw, 900));
+        smart.eq = 0;
+        smart.denoise = 100;
+        auto clean = render (song);
+        expectLessThan (clean.getRMSLevel (0, 12000, 9000), raw.getRMSLevel (0, 12000, 9000) * .5f);
+        expectGreaterThan (band (clean, 900), .90 * band (raw, 900));
+        smart.denoise = 0;
+        smart.compression = 100;
+        auto compressed = render (song);
+        auto dynamics = [] (const Buffer& b) { return b.getRMSLevel (0, 96000, 24000) / b.getRMSLevel (0, 48000, 12000); };
+        expectLessThan (dynamics (compressed), .85f * dynamics (raw));
+        smart = learned;
+        smart.bypass = true;
+        auto dryCompare = render (song);
+        dryCompare.addFrom (0, 0, raw, 0, 0, size, -1);
+        expectEquals (dryCompare.getMagnitude (0, 0, size), 0.f);
+        expect (SmartTrack::decode (smart.encode()).bypass);
+        smart.bypass = false;
+        auto isolated = render (song, false);
+        isolated.addFrom (0, 0, raw, 0, 0, size, -1);
+        expectEquals (isolated.getMagnitude (0, 0, size), 0.f);
+        expect (job.learnTrack (song, 0).wasOk() && song.edit.strips[0].smart == learned);
+        auto frozen = song;
+        expect (job.freeze (frozen, 0).wasOk());
+        auto frozenAudio = render (frozen);
+        auto processed = render (song);
+        frozenAudio.addFrom (0, 0, processed, 0, 0, size, -1);
+        expectLessThan (frozenAudio.getMagnitude (0, 0, size), .00001f);
+
+        beginTest ("Smart track profiles respect selections, reject silence and reset filter memory on seek");
+        auto part = song;
+        job.rangeStart = 96000;
+        job.rangeEnd = 144000;
+        expect (job.learnTrack (part, 0).wasOk());
+        expectWithinAbsoluteError (part.edit.strips.at (0).smart.denoise, 0.f, .01f);
+        job.rangeStart = job.rangeEnd = 0;
+        const auto silent = directory.getChildFile ("silent.wav");
+        expect (write (silent, -1));
+        part.files[0] = silent;
+        const auto previous = part.edit.strips[0].smart;
+        expect (job.learnTrack (part, 0).failed() && previous == part.edit.strips.at (0).smart);
+        expect (job.matchReference (song, silent).failed() && ! song.edit.master.reference.loaded);
+        auto invalid = learned.encode();
+        invalid.getDynamicObject()->setProperty ("denoise", 150);
+        expect (! SmartTrack::decode (invalid).learned);
+        StudioReader streaming;
+        Buffer chunk (2, 1739);
+        expect (streaming.open (song) && streaming.read (chunk, 83040, 1739));
+        expect (streaming.read (chunk, 0, 1739));
+        chunk.addFrom (0, 0, processed, 0, 0, 1739, -1);
+        expectLessThan (chunk.getMagnitude (0, 0, 1739), .000001f);
+
+        beginTest ("Native-rate reference matching changes the measured master, bypass is exact, and no path is saved");
+        const auto baseline = root.getChildFile ("baseline.wav");
+        const auto matched = root.getChildFile ("matched.wav");
+        MasterReport report;
+        expect (job.master (song, baseline, report).wasOk());
+        expect (job.matchReference (song, ref).wasOk());
+        auto& settings = song.edit.master;
+        expect (settings.reference.loaded && settings.reference.correction.front() < 0 && settings.reference.correction.back() > 0);
+        settings.reference.amount = 100;
+        expect (job.master (song, matched, report).wasOk() && report.outputPeak <= settings.ceiling);
+        auto read = [&] (const File& path)
+        {
+            juce::WavAudioFormat format;
+            std::unique_ptr<juce::AudioFormatReader> reader (format.createReaderFor (path.createInputStream().release(), true));
+            Buffer b (2, size);
+            expect (reader && reader->lengthInSamples == size && reader->read (&b, 0, size, 0, true, true));
+            return b;
+        };
+        auto ratio = [&] (const Buffer& b) { return band (b, 6800) / band (b, 80); };
+        expectGreaterThan (ratio (read (matched)), ratio (read (baseline)) * 1.3);
+        settings.reference.amount = 0;
+        const auto off = root.getChildFile ("off.wav");
+        expect (job.master (song, off, report).wasOk() && off.hasIdenticalContentTo (baseline));
+        settings.enhance = 85;
+        const auto enhanced = root.getChildFile ("enhance.wav");
+        expect (job.master (song, enhanced, report).wasOk() && report.outputPeak <= settings.ceiling);
+        expect (! enhanced.hasIdenticalContentTo (baseline));
+        settings.reference.amount = 65;
+        expect (song.save());
+        const auto snapshot = juce::JSON::toString (settings.encode());
+        expect (! snapshot.contains ("reference-private") && ! snapshot.contains (root.getFullPathName()));
+        job.cancel = true;
+        expect (job.matchReference (song, ref).failed() && job.learnTrack (song, 0).failed());
+        job.cancel = false;
+        expect (ref.deleteFile() && job.matchReference (song, ref).failed());
+        expectEquals (juce::JSON::toString (settings.encode()), snapshot);
+        auto loaded = StudioTake::scan (directory.getParentDirectory()).at (0);
+        expect (loaded.edit.strips[0].smart.learned && loaded.edit.master.reference.loaded);
+        expectWithinAbsoluteError (loaded.edit.master.enhance, 85.f, .01f);
+        const auto preview = root.getChildFile ("preview.wav");
+        const auto delivery = root.getChildFile ("SmartDelivery");
+        expect (job.master (loaded, preview, report).wasOk() && job.deliver (loaded, delivery, report, false, true).wasOk());
+        expect (delivery.getChildFile ("Master.wav").hasIdenticalContentTo (preview));
+        const auto manifest = juce::JSON::parse (delivery.getChildFile ("Delivery.json"));
+        expect (manifest["tracks"][0]["smart"].isObject() && manifest["reference"].isObject());
+        expect (file.getLastModificationTime() == original);
     }
 
     void testPanel (const File& library, const File& folder)
@@ -248,9 +409,59 @@ struct ProductionTests final : juce::UnitTest
             }
             expect (! panel->running());
         };
+        for (auto id : { "smartProcessing", "smartEQ", "smartCompressor", "smartDenoise", "matchReference", "masterEnhance" })
+            expect (panel->findChildWithID (id) != nullptr, id);
         click (*panel, "analyseMix");
         wait();
         expectEquals (panel->result().edit.audible (15), 10);
+        expect (panel->result().edit.strips.contains (1) && panel->result().edit.strips.at (1).smart.learned);
+        click (*panel, "smartProcessing");
+        auto* lane = dynamic_cast<juce::ComboBox*> (panel->findChildWithID ("smartLane"));
+        auto* enhance = dynamic_cast<juce::Slider*> (panel->findChildWithID ("masterEnhance"));
+        auto* eq = dynamic_cast<juce::Slider*> (panel->findChildWithID ("smartEQ"));
+        auto* amount = dynamic_cast<juce::Slider*> (panel->findChildWithID ("referenceAmount"));
+        if (! lane || ! enhance || ! eq || ! amount) { expect (false); return; }
+        expect (lane->getSelectedId() == 2 && ! amount->isEnabled() && eq->isEnabled());
+        click (*panel, "clearSmartTrack");
+        expect (! eq->isEnabled());
+        click (*panel, "learnTrack");
+        wait();
+        expect (eq->isEnabled());
+        eq->setValue (42, juce::sendNotificationSync);
+        click (*panel, "bypassSmartTrack");
+        expect (! eq->isEnabled());
+        click (*panel, "bypassSmartTrack");
+        expect (eq->isEnabled());
+        lane->setSelectedId (4, juce::sendNotificationSync);
+        expect (! juce::approximatelyEqual (eq->getValue(), 42.));
+        lane->setSelectedId (2, juce::sendNotificationSync);
+        expectWithinAbsoluteError (eq->getValue(), 42., .01);
+        const auto reference = folder.getChildFile (Stem::fileName (0));
+        panel->matchReference (reference);
+        wait();
+        expect (amount->isEnabled() && panel->result().edit.master.reference.loaded);
+        click (*panel, "clearReference");
+        expect (! amount->isEnabled());
+        panel->matchReference (reference);
+        wait();
+        amount->setValue (72, juce::sendNotificationSync);
+        enhance->setValue (60, juce::sendNotificationSync);
+        click (*panel, "previewMaster");
+        wait();
+        expect (panel->hasMaster());
+        enhance->setValue (65, juce::sendNotificationSync);
+        expect (! panel->hasMaster() && ! engine.studio().playing());
+        studio.setSize (1012, 512);
+        for (auto* item : panel->getChildren())
+        {
+            if (! item->isVisible()) continue;
+            expect (panel->getLocalBounds().contains (item->getBounds()) && item->getHeight() >= 22, item->getComponentID());
+            for (auto* other : panel->getChildren())
+                if (item != other && other->isVisible() && item->getBounds().intersects (other->getBounds()))
+                    expect (false, "Overlapping production controls");
+        }
+        studio.setSize (1120, 640);
+        click (*panel, "smartProcessing");
         auto* target = dynamic_cast<juce::Slider*> (panel->findChildWithID ("masterTarget"));
         if (! target) { expect (false); return; }
         target->setValue (-18, juce::sendNotificationSync);
@@ -261,16 +472,29 @@ struct ProductionTests final : juce::UnitTest
         click (*panel, "previewMaster");
         wait();
         expect (engine.studio().playing());
+        click (*panel, "smartProcessing");
         const auto image = studio.createComponentSnapshot (studio.getLocalBounds());
         expect (image.isValid());
+        const auto path = juce::SystemStats::getEnvironmentVariable ("VOXRACK_PRODUCTION_SNAPSHOT", {});
+        if (path.isNotEmpty())
+        {
+            juce::FileOutputStream stream { File (path) };
+            stream.setPosition (0);
+            stream.truncate();
+            expect (juce::PNGImageFormat().writeImageToStream (image, stream));
+        }
 
         click (*panel, "applyProduction");
         studio.tick();
         expect (! studio.busy() && ! engine.studio().playing());
         auto savedTarget = [&] { return StudioTake::scan (library).front().edit.master.target; };
         expectWithinAbsoluteError (savedTarget(), -18.f, .01f);
+        const auto savedEdit = StudioTake::scan (library).front().edit;
+        expect (savedEdit.strips.contains (1) && juce::approximatelyEqual (savedEdit.strips.at (1).smart.eq, 42.f));
+        expect (savedEdit.master.reference.loaded && juce::approximatelyEqual (savedEdit.master.reference.amount, 72.f) && juce::approximatelyEqual (savedEdit.master.enhance, 65.f));
         expect (studio.keyPressed (juce::KeyPress ('Z', juce::ModifierKeys::commandModifier, 0)));
         expectWithinAbsoluteError (savedTarget(), -16.f, .01f);
+        expect (! StudioTake::scan (library).front().edit.master.reference.loaded);
         click (studio, "produce");
         panel = dynamic_cast<ProductionPanel*> (studio.findChildWithID ("production"));
         if (! panel) { expect (false); return; }
