@@ -1,4 +1,5 @@
 #include <bit>
+#include "ui/ChordPanel.h"
 #include "ui/StudioComponent.h"
 #include "ui/VocalEditor.h"
 #include "ui/ProductionPanel.h"
@@ -245,6 +246,17 @@ StudioComponent::StudioComponent (VoxRackEngine& e, PluginManager& plugins, File
     diagnose_.onClick = [this] { if (take() && onDiagnose) onDiagnose (take()->files[0]); };
     tune_.onClick = [this] { chooseChain(); };
     version_.onClick = [this] { versions(); };
+    addAndMakeVisible (chordButton_);
+    chordButton_.setComponentID ("chordTrack");
+    chordButton_.setTooltip (u8 ("识别伴奏和弦或手动编辑和弦轨"));
+    chordButton_.onClick = [this]
+    {
+        if (busy() || ! take() || take()->invalidTimeline) return;
+        pause();
+        chords_ = std::make_unique<ChordPanel> (transport_, *take(), pos_);
+        addAndMakeVisible (*chords_);
+        chords_->setBounds (getLocalBounds());
+    };
     addAndMakeVisible (separate_);
     separate_.setComponentID ("separate");
     separate_.setColour (juce::TextButton::buttonColourId, kAccentCyanDim);
@@ -302,7 +314,7 @@ void StudioComponent::status (const Str& msg, bool error)
 
 void StudioComponent::refresh (const File& preferred)
 {
-    if (mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_) return;
+    if (mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_ || chords_) return;
     auto& recorder = engine_.getRecorder();
     const auto folder = preferred == File() && take() ? take()->folder : preferred;
     pause();
@@ -624,6 +636,26 @@ void StudioComponent::tick()
         if (isShowing()) grabKeyboardFocus();
         return;
     }
+    if (chords_)
+    {
+        chords_->tick();
+        if (! chords_->closed()) return;
+        auto session = std::move (chords_);
+        if (session->accepted() && take())
+        {
+            if (session->result() != music_.chords)
+            {
+                auto edit = take()->edit;
+                edit.music.chords = session->result();
+                bad_ = false;
+                change (std::move (edit));
+                if (! bad_) status (u8 ("已应用和弦轨 · 打开音符编辑器更新跟随和弦的声部"));
+            }
+            jump (session->cursor());
+        }
+        if (isShowing()) grabKeyboardFocus();
+        return;
+    }
     if (tempo_)
     {
         tempo_->tick();
@@ -710,6 +742,7 @@ void StudioComponent::tick()
         if (auto* t = take(); t && (pos_ >= viewFirst_ + viewSize_ || pos_ < viewFirst_))
             viewFirst_ = std::clamp<Frame> (pos_ - viewSize_ / 5, 0, t->frames - viewSize_);
         repaint (waves_.getUnion (ruler_).expanded (7, 0));
+        if (! chordRow_.isEmpty()) repaint (chordRow_.withLeft (chordRow_.getX() - 148));
         repaint (time_);
         repaint (overview_);
     }
@@ -735,6 +768,8 @@ void StudioComponent::sync()
     target_.setEnabled (! stems);
     export_.setButtonText (stems ? u8 ("导出全部轨") : u8 ("导出音频"));
     separate_.setEnabled (! job_);
+    chordButton_.setEnabled (t && ! t->invalidTimeline && ! job_);
+    if (t && chordRow_.isEmpty() != music_.chords.events.empty()) resized();
     mixTracks_.setEnabled (t && ! t->invalidTimeline && ! job_);
     produce_.setEnabled (t && ! t->invalidTimeline && ! job_);
     export_.setEnabled ((stems ? exists : play_.isEnabled()) && ! job_);
@@ -945,6 +980,7 @@ void StudioComponent::resized()
 {
     if (mixer_) mixer_->setBounds (getLocalBounds());
     if (separation_) separation_->setBounds (getLocalBounds());
+    if (chords_) chords_->setBounds (getLocalBounds());
     if (tempo_) tempo_->setBounds (getLocalBounds());
     if (layers_) layers_->setBounds (getLocalBounds());
     if (production_) production_->setBounds (getLocalBounds());
@@ -972,7 +1008,9 @@ void StudioComponent::resized()
     auto meter = side.removeFromBottom (34);
     snap_.setBounds (meter.removeFromRight (62).reduced (2, 2));
     musicButton_.setBounds (meter.reduced (1, 2));
-    separate_.setBounds (side.removeFromTop (38).reduced (1, 3));
+    auto analysis = side.removeFromTop (38).reduced (1, 3);
+    chordButton_.setBounds (analysis.removeFromRight (84).withTrimmedLeft (4));
+    separate_.setBounds (analysis);
     list_.setBounds (side.reduced (0, 5));
 
     area.removeFromLeft (9);
@@ -1014,6 +1052,7 @@ void StudioComponent::resized()
     auto overview = area.removeFromTop (32);
     zoomSelection_.setBounds (overview.removeFromLeft (148).reduced (6, 2));
     overview_ = overview.reduced (0, 2);
+    chordRow_ = music_.chords.events.empty() ? Rect() : area.removeFromTop (22).withTrimmedLeft (148);
     ruler_ = area.removeFromTop (24).withTrimmedLeft (148);
     waves_ = area.withTrimmedLeft (148);
     const int perPage = std::clamp (area.getHeight() / 76, 1, 6);
@@ -1178,6 +1217,12 @@ void StudioComponent::drawWaves (juce::Graphics& g)
             g.strokePath (env, juce::PathStrokeType (1.4f));
         }
     }
+    if (! chordRow_.isEmpty())
+    {
+        text (g, chordRow_.translated (-140, 0).withWidth (132), u8 ("和弦    ") + music_.chords.at (double (pos_) / t.rate).name(), kAccentCyan);
+        drawChords (g, chordRow_, music_.chords, start, end);
+        if (visible (pos_)) { g.setColour (kWarningAmber); g.fillRect (xFor (pos_), chordRow_.getY(), 2, chordRow_.getHeight()); }
+    }
     if (music_.enabled && music_.bars) drawGrid (g, start, end);
     else
     {
@@ -1304,6 +1349,13 @@ void StudioComponent::navigate (int x)
 
 void StudioComponent::mouseDown (const juce::MouseEvent& e)
 {
+    if (take() && chordRow_.contains (e.getPosition()))
+    {
+        const auto it = music_.chords.events.upper_bound (ChordTrack::key (double (frameAt (e.x)) / take()->rate));
+        if (it != music_.chords.events.begin()) jump (std::llround (double (std::prev (it)->first) * take()->rate / 1.e6));
+        if (e.getNumberOfClicks() == 2) chordButton_.onClick();
+        return;
+    }
     navigating_ = take() && overview_.contains (e.getPosition());
     if (navigating_)
     {
@@ -1374,7 +1426,7 @@ void StudioComponent::mouseWheelMove (const juce::MouseEvent& e, const juce::Mou
 
 bool StudioComponent::keyPressed (const juce::KeyPress& key)
 {
-    if (mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_) return false;
+    if (mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_ || chords_) return false;
     if (search_.hasKeyboardFocus (true) || ! take()) return false;
     const auto code = key.getKeyCode();
     if (! key.getModifiers().isAnyModifierKeyDown() && (code == '[' || code == ']'))

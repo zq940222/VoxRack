@@ -101,6 +101,7 @@ Result VocalScore::analyse (StudioTake take, int lane, Frame begin, Frame end, S
     next.last = end;
     next.track = lane;
     next.rate = take.rate;
+    next.chords = take.edit.music.chords;
     PitchTracker tracker;
     tracker.prepare (take.rate);
     StudioReader backing;
@@ -163,7 +164,7 @@ int VocalScore::centre (Frame a, Frame b) const
     return juce::roundToInt (100.f * *middle);
 }
 
-int VocalNote::interval (int lane) const
+int VocalNote::interval (int lane, Chord chord) const
 {
     const int steps = lane == StudioLane::upper ? above : lane == StudioLane::lower ? -below : 0;
     if (! steps || std::abs (steps) > 7) return 0;
@@ -177,7 +178,21 @@ int VocalNote::interval (int lane) const
         target += steps > 0 ? 1 : -1;
         if (scale.allows (target)) ++count;
     }
+    if (follow && chord.root >= 0)
+    {
+        // Search from the requested voicing, favouring the smaller leap on ties.
+        const int direction = steps > 0 ? 1 : -1;
+        for (int d = 0; d <= 12; ++d)
+            for (int candidate : { target - d * direction, target + d * direction })
+                if ((candidate * 100 - pitch) * direction >= 50 && chord.contains (candidate))
+                    return candidate * 100 - pitch;
+    }
     return target * 100 - pitch;
+}
+
+int VocalScore::interval (const VocalNote& note, int lane, Frame output) const
+{
+    return note.interval (lane, note.follow && lane >= 0 ? chords.at (double (output) / rate) : Chord {});
 }
 
 int VocalScore::harmonyMask() const
@@ -315,6 +330,65 @@ void VocalScore::moveEnd (size_t i, Frame offset)
     if (n.tail && ! *n.tail && ! n.offset && ! b) n.tail.reset();
 }
 
+int VocalScore::alignDouble (const VocalScore& reference, double strength, bool releases)
+{
+    if (! (strength > 0 && strength <= 1) || ! juce::approximatelyEqual (rate, reference.rate)) return 0;
+    const auto& guide = reference.notes;
+    const auto limit = std::llround (rate * .25);
+    // Sparse sequence alignment. For each possible ending guide index retain
+    // only paths that improve on every earlier end. Gaps need no dummy notes.
+    struct Match { size_t voice, ref, previous; double value; };
+    std::vector<Match> paths { { 0, 0, 0, 0 } };
+    std::map<size_t, size_t> best { { 0, 0 } };
+    size_t firstCandidate = 0;
+    for (size_t i = 0; i < notes.size(); ++i)
+    {
+        const auto& n = notes[i];
+        while (firstCandidate < guide.size() && guide[firstCandidate].start < n.start - limit) ++firstCandidate;
+        const auto pending = paths.size();
+        for (size_t j = firstCandidate; j < guide.size() && guide[j].start <= n.start + limit; ++j)
+        {
+            const auto& g = guide[j];
+            const auto cents = std::abs (std::remainder (double (g.centre - n.centre), 1200.));
+            if (cents > 180) continue;
+            const double timing = double (std::abs (g.start - n.start)) / double (limit);
+            const double length = double (std::abs ((n.end - n.start) - (g.end - g.start))) / rate;
+            const double weight = 1. - .65 * timing - cents / 300. - std::min (.3, length);
+            if (weight <= 0) continue;
+            const auto prev = std::prev (best.upper_bound (j))->second;
+            paths.push_back ({ i, j, prev, paths[prev].value + weight });
+        }
+        // Commit as a group so one note cannot match two guide notes.
+        for (auto k = pending; k < paths.size(); ++k)
+        {
+            const auto end = paths[k].ref + 1;
+            if (paths[std::prev (best.upper_bound (end))->second].value >= paths[k].value) continue;
+            best[end] = k;
+            auto it = best.upper_bound (end);
+            while (it != best.end() && paths[it->second].value <= paths[k].value) it = best.erase (it);
+        }
+    }
+    std::vector<size_t> matches;
+    for (auto k = best.rbegin()->second; k; k = paths[k].previous) matches.push_back (k);
+    auto blend = [strength] (Frame from, Frame to) { return from + std::llround (double (to - from) * strength); };
+    const auto old = warp();
+    for (const auto k : matches)
+    {
+        const auto& m = paths[k];
+        const auto& n = notes[m.voice];
+        move (m.voice, blend (n.offset, guide[m.ref].start - n.start));
+    }
+    if (releases)
+        for (const auto k : matches)
+        {
+            const auto& m = paths[k];
+            const auto& n = notes[m.voice];
+            if (m.voice + 1 < notes.size() && n.end == notes[m.voice+1].start) continue;
+            moveEnd (m.voice, blend (old.outputAt (n.end), guide[m.ref].end) - n.end);
+        }
+    return int (matches.size());
+}
+
 void VocalScore::quantizeEnd (size_t i, Frame origin, double grid, double strength)
 {
     if (i >= notes.size() || !(grid >= 1 && grid <= rate * 10) || ! std::isfinite (strength)) return;
@@ -373,7 +447,7 @@ bool VocalScore::merge (size_t i)
     auto& left = notes[i];
     const auto& right = notes[i+1];
     if (left.level != right.level || left.formant != right.formant || left.stability != right.stability
-        || left.above != right.above || left.below != right.below
+        || left.above != right.above || left.below != right.below || left.follow != right.follow
         || ((left.above || left.below) && (left.root != right.root || left.minor != right.minor))) return false;
 
     // Preserve independent transpositions as a step in the combined contour.
@@ -510,7 +584,7 @@ Result VocalScore::render (StudioTake take, juce::AudioFormatWriter& writer, Stu
             const auto& note = notes[index];
             const float midi = note.stability || ! note.bends.empty() ? pitchAt (note, source + count/2) : 0.f;
             formant = static_cast<float> (note.formant) * .01f;
-            semitones = correction (note, midi, source + count/2) + static_cast<float> (note.interval (harmony)) * .01f;
+            semitones = correction (note, midi, source + count/2) + static_cast<float> (interval (note, harmony, time + n/2)) * .01f;
             stretch.setFormantBase (440.f * std::exp2 (static_cast<float> (note.centre - 6900) / 1200.f) / static_cast<float> (rate));
         }
         stretch.setFormantSemitones (formant, true);

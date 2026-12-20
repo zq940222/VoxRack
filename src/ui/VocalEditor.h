@@ -13,7 +13,7 @@ public:
     ~VocalEditor() override;
     void tick();
     void suspend();
-    bool changed() const { return score_.notes != opened_; }
+    bool changed() const { return score_.notes != opened_ || score_.refreshHarmony; }
     bool closed() const { return close_; }
     bool accepted() const { return accepted_; }
     const StudioTake& result() const { return rendered_; }
@@ -28,7 +28,7 @@ public:
 private:
     using Notes = VocalScore::Notes;
     using Rect = juce::Rectangle<int>;
-    enum class Task { idle, detect, listen, apply };
+    enum class Task { idle, detect, alignDouble, listen, apply };
     void run (Task);
     void commit();
     void audition (bool edited);
@@ -79,6 +79,9 @@ private:
         reset_ { u8 ("还原本音") }, snap_ { u8 ("校准音高") }, split_ { u8 ("分割") }, merge_ { u8 ("向右合并") },
         undoButton_ { u8 ("撤销") }, redoButton_ { u8 ("重做") }, alignOne_ { u8 ("对齐本音") }, alignAll_ { u8 ("全部对齐") },
         zero_ { u8 ("设为首拍") }, prev_ { "<" }, next_ { ">" }, zoomIn_ { "+" }, zoomOut_ { "-" }, fit_ { u8 ("全段") };
+    juce::TextButton follow_ { u8 ("跟随和弦") }, alignDouble_ { u8 ("叠唱对齐") }, compare_ { u8 ("合听参照") };
+    juce::ComboBox reference_;
+    int matches_ = 0;
     juce::Slider bpm_, amount_, cents_, offset_;
     juce::ComboBox division_, root_, scale_, voicing_;
     juce::Slider level_, stability_, tail_, formant_;

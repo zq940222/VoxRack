@@ -1,10 +1,35 @@
 #pragma once
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <optional>
+#include <map>
 #include <vector>
 
 namespace voxrack {
 struct StudioTake;
+class StudioJob;
+
+struct Chord
+{
+    int root = -1, quality = 0; // -1 explicitly ends the previous chord
+    static constexpr int qualities = 9;
+    bool valid() const;
+    bool contains (int midi) const;
+    juce::String name() const;
+    bool operator== (const Chord&) const = default;
+};
+
+struct ChordTrack
+{
+    // Integer microseconds keep event identity across sample rates and JSON saves.
+    std::map<juce::int64, Chord> events;
+    static juce::int64 key (double seconds) { return std::llround (seconds * 1.e6); }
+    Chord at (double seconds) const;
+    bool put (double seconds, Chord);
+    juce::Result analyse (StudioTake, int lane, bool perBeat, StudioJob&);
+    juce::var encode() const;
+    bool decode (const juce::var&);
+    bool operator== (const ChordTrack&) const = default;
+};
 
 // Quarter-note BPM. A point starts a new meter on a bar boundary. Section
 // markers stay locked to audio seconds even when the musical ruler changes.
@@ -36,6 +61,7 @@ struct MusicMap
     int division = 1; // 0 = bar, otherwise subdivisions per meter beat
     std::vector<Point> points { Point {} };
     std::vector<Section> sections;
+    ChordTrack chords;
     bool operator== (const MusicMap&) const = default;
     bool put (Point);
     void erase (int bar);

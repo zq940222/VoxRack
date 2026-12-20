@@ -131,6 +131,7 @@ juce::var MusicMap::encode() const
     for (const auto& s : sections) marks.add (juce::Array<juce::var> { s.time, s.name });
     o.setProperty ("points", tempos);
     o.setProperty ("sections", marks);
+    o.setProperty ("chords", chords.encode());
     return data;
 }
 
@@ -152,6 +153,7 @@ bool MusicMap::decode (const juce::var& data)
     }
     for (auto& row : *marks)
         if (! row.isArray() || row.size() != 2 || ! next.mark (row[0], row[1].toString())) return false;
+    if (data.hasProperty ("chords") && ! next.chords.decode (data["chords"])) return false;
     next.enabled = data["enabled"];
     next.snap = data["snap"];
     next.bars = data["bars"];

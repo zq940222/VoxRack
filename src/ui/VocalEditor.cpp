@@ -1,4 +1,5 @@
 #include "ui/VocalEditor.h"
+#include "ui/ChordPanel.h"
 #include <algorithm>
 #include <cmath>
 
@@ -116,7 +117,7 @@ VocalEditor::VocalEditor (StudioTransport& transport, StudioTake take, int lane,
         auto before = score_.notes;
         auto& n = score_.notes[index_];
         n.shift = n.stability = n.level = n.above = n.below = n.root = n.formant = 0;
-        n.minor = false;
+        n.minor = n.follow = false;
         n.bends.clear();
         n.tail.reset();
         score_.move (index_, 0);
@@ -160,8 +161,25 @@ VocalEditor::VocalEditor (StudioTransport& transport, StudioTake take, int lane,
 
 void VocalEditor::setupTools()
 {
-    for (auto* box : { &root_, &scale_, &voicing_ }) addAndMakeVisible (box);
-    for (auto* b : { &tuneAll_, &tempo_, &tails_, &harmonyOne_, &harmonyAll_, &listenHarmony_, &clearHarmony_ })
+    follow_.setComponentID ("followChords");
+    reference_.setComponentID ("referenceVoice");
+    compare_.setComponentID ("compareVoice");
+    alignDouble_.setComponentID ("alignDouble");
+    follow_.setClickingTogglesState (true);
+    follow_.setColour (juce::TextButton::textColourOnId, theme::kAccentCyan);
+    follow_.setTooltip (u8 ("生成和声时选取邻近的和弦音，无和弦处沿用调性"));
+    compare_.setClickingTogglesState (true);
+    compare_.setTooltip (u8 ("听原声或听修正时同时播放参照轨"));
+    alignDouble_.setTooltip (u8 ("按强度将当前叠唱对齐到参照轨，可勾选「同时对齐音尾」"));
+    alignDouble_.onClick = [this] { run (Task::alignDouble); };
+    reference_.setTextWhenNothingSelected (u8 ("需要另一条人声轨"));
+    for (int i = 0; i < StudioLane::count; ++i)
+        if (i != lane_ && i != Stem::mix && i != Stem::backing && i != Stem::pads
+            && ! StudioLane::harmony (i) && (original_.mask & (1 << i)))
+            reference_.addItem (original_.titles[size_t (i)], i+1);
+    if (reference_.getNumItems()) reference_.setSelectedItemIndex (0, quiet);
+    for (auto* box : { &root_, &scale_, &voicing_, &reference_ }) addAndMakeVisible (box);
+    for (auto* b : { &tuneAll_, &tempo_, &tails_, &harmonyOne_, &harmonyAll_, &listenHarmony_, &clearHarmony_, &follow_, &alignDouble_, &compare_ })
     {
         addAndMakeVisible (b);
         b->setColour (juce::TextButton::buttonOnColourId, kAccentCyanDim);
@@ -265,6 +283,7 @@ void VocalEditor::harmonize (bool all, bool clear)
         auto& n = score_.notes[i];
         n.root = clear ? 0 : root_.getSelectedId() - 1;
         n.minor = ! clear && scale_.getSelectedId() == 2;
+        n.follow = ! clear && follow_.getToggleState();
         n.above = clear ? 0 : above[preset];
         n.below = clear ? 0 : below[preset];
     }
@@ -309,12 +328,24 @@ void VocalEditor::run (Task task)
     job_ = std::make_unique<StudioJob>();
     message_.clear();
     sync();
-    worker_ = std::thread ([this, task]
+    worker_ = std::thread ([this, task, reference = reference_.getSelectedId()-1,
+                            strength = amount_.getValue() / 100., releases = tails_.getToggleState()]
     {
         try
         {
             rendered_ = original_;
             if (task == Task::detect) status_ = analysis_.open (rendered_, lane_, first_, last_, *job_);
+            else if (task == Task::alignDouble)
+            {
+                VocalScore guide;
+                status_ = guide.analyse (original_, reference, first_, last_, *job_);
+                if (status_.wasOk())
+                {
+                    analysis_ = score_;
+                    matches_ = analysis_.alignDouble (guide, strength, releases);
+                    status_ = analysis_.validate();
+                }
+            }
             else
             {
                 status_ = score_.changed() ? job_->printVoices (rendered_, score_, preview_) : juce::Result::ok();
@@ -358,6 +389,10 @@ void VocalEditor::tick()
                 else if (score_.editOrigin == Origin::partial)
                     message_ = u8 ("已恢复主唱修音。单独编辑过的和声已独立保留，重新生成会替换重叠部分。");
                 else if (resumed_) message_ = u8 ("已恢复上次编辑，听原声可对比修音前的录音。还原全段后应用可撤回本段修音。");
+                if (score_.refreshHarmony) message_ = u8 ("和弦轨已变更，听修正后点「应用修正」更新和声。");
+                const bool following = std::any_of (opened_.begin(), opened_.end(), [] (const auto& n) { return n.follow; });
+                follow_.setEnabled (true);
+                follow_.setToggleState (following || (! score_.harmonyMask() && ! score_.chords.events.empty()), quiet);
                 low_ = 127;
                 high_ = 0;
                 for (const auto& n : score_.notes)
@@ -368,6 +403,15 @@ void VocalEditor::tick()
                 if (high_ - low_ < 12) { low_ -= (12 - high_ + low_) / 2; high_ = low_ + 12; }
                 width_ = std::min<Frame> (width_, std::llround (score_.rate * 10));
                 if (score_.notes.front().start >= view_ + width_) select (0);
+            }
+            else if (finished == Task::alignDouble)
+            {
+                auto before = std::move (score_.notes);
+                score_.notes = std::move (analysis_.notes);
+                remember (std::move (before));
+                cue_ = first_;
+                message_ = matches_ ? u8 ("已匹配 ") + Str (matches_) + u8 (" 个音符，可合听参照轨检查节奏")
+                                    : u8 ("未匹配到同旋律音符，请检查参照轨、时间差和强度");
             }
             else if (finished == Task::apply) commit();
             else if (! suspended_) audition (true);
@@ -407,6 +451,8 @@ void VocalEditor::audition (bool edited)
     auto playback = edited ? rendered_ : original_;
     const int harmony = edited ? score_.harmonyMask() : 0;
     playback.edit.solo = harmony && listenHarmony_.getToggleState() ? harmony : harmony | (1 << lane_);
+    if (compare_.getToggleState() && reference_.getSelectedId() && !(harmony && listenHarmony_.getToggleState()))
+        playback.edit.solo |= 1 << (reference_.getSelectedId()-1);
     if (backing_.getToggleState() && !(harmony && listenHarmony_.getToggleState())) playback.edit.solo |= 1 << Stem::backing;
     const auto& n = score_.notes[index_];
     const Frame pad = std::llround (score_.rate * .12);
@@ -451,6 +497,10 @@ void VocalEditor::sync()
         tempo_.setEnabled (! music.enabled && score_.beats.size() >= 4);
         tails_.setEnabled (division_.getSelectedId() != 5);
         const bool canGenerate = ! StudioLane::harmony (lane_);
+        follow_.setEnabled (canGenerate && (! score_.chords.events.empty() || follow_.getToggleState()));
+        reference_.setEnabled (reference_.getNumItems() > 0);
+        compare_.setEnabled (reference_.getSelectedId() > 0);
+        alignDouble_.setEnabled (reference_.getSelectedId() > 0);
         harmonyOne_.setEnabled (canGenerate);
         harmonyAll_.setEnabled (canGenerate);
         voicing_.setEnabled (canGenerate);
@@ -465,6 +515,11 @@ void VocalEditor::sync()
             {
                 low_ = std::min (low_, (pitch + point.second) / 100 - 1);
                 high_ = std::max (high_, (pitch + point.second) / 100 + 2);
+            }
+            if (note.follow)
+            {
+                if (note.below) low_ = std::min (low_, (pitch + note.interval (StudioLane::lower)) / 100 - 4);
+                if (note.above) high_ = std::max (high_, (pitch + note.interval (StudioLane::upper)) / 100 + 4);
             }
             low_ = std::min (low_, (pitch + note.interval (StudioLane::lower)) / 100 - 1);
             high_ = std::max (high_, (pitch + note.interval (StudioLane::upper)) / 100 + 2);
@@ -596,9 +651,9 @@ void VocalEditor::resized()
     editCurve_.setBounds (play.removeFromRight (86).reduced (2, 0));
     legend_ = play;
     info_ = r.removeFromBottom (30);
-    footer_ = r.removeFromBottom (std::clamp (getHeight() / 3, 148, 168));
+    footer_ = r.removeFromBottom (std::clamp (getHeight() / 3, 168, 208));
     auto rows = footer_.reduced (6, 4);
-    const auto height = rows.getHeight()/4;
+    const auto height = rows.getHeight()/5;
     auto pitch = rows.removeFromTop (height).reduced (0, 3);
     prev_.setBounds (pitch.removeFromLeft (34).reduced (2, 0));
     next_.setBounds (pitch.removeFromLeft (34).reduced (2, 0));
@@ -620,7 +675,13 @@ void VocalEditor::resized()
     bpm_.setBounds (time.removeFromLeft ((time.getWidth() - 94)/2).reduced (4, 0));
     zero_.setBounds (time.removeFromLeft (94).reduced (2, 0));
     amount_.setBounds (time.withTrimmedLeft (54).withTrimmedRight (6));
-    auto harmony = rows.reduced (0, 3);
+    auto harmony = rows.removeFromTop (height).reduced (0, 3);
+    auto doubles = rows.reduced (0, 3);
+    doubles.removeFromLeft (54);
+    reference_.setBounds (doubles.removeFromLeft (std::min (320, doubles.getWidth()/3)).reduced (2, 0));
+    alignDouble_.setBounds (doubles.removeFromLeft (104).reduced (2, 0));
+    compare_.setBounds (doubles.removeFromLeft (104).reduced (2, 0));
+    follow_.setBounds (doubles.removeFromRight (112).reduced (2, 0));
     harmony.removeFromLeft (54);
     root_.setBounds (harmony.removeFromLeft (74).reduced (2, 0));
     scale_.setBounds (harmony.removeFromLeft (106).reduced (2, 0));
@@ -670,7 +731,7 @@ void VocalEditor::drawScore (juce::Graphics& g)
         const int px = x (p);
         g.setColour (accent ? kWarningAmber.withAlpha (.42f) : kBorderLight.withAlpha (.65f));
         g.drawVerticalLine (px, static_cast<float> (plot_.getY()), static_cast<float> (plot_.getBottom()));
-        if (px - labelX > 75 && px < plot_.getRight() - 50)
+        if (score_.chords.events.empty() && px - labelX > 75 && px < plot_.getRight() - 50)
         {
             label (g, { px + 3, plot_.getY()-25, 76, 21 }, Str (static_cast<double> (p)/score_.rate, 2) + " s",
                    accent ? kWarningAmber : kTextMuted, 12);
@@ -701,6 +762,9 @@ void VocalEditor::drawScore (juce::Graphics& g)
             marker (p, j % perBeat[std::max (0, division_.getSelectedId()-1)] == 0);
         }
     }
+    if (! score_.chords.events.empty())
+        drawChords (g, plot_.translated (0, -26).withHeight (22), score_.chords,
+                    double (view_) / score_.rate, double (view_ + width_) / score_.rate);
     juce::Graphics::ScopedSaveState clip (g);
     g.reduceClipRegion (plot_);
     for (const auto& n : score_.notes)
@@ -714,13 +778,21 @@ void VocalEditor::drawScore (juce::Graphics& g)
         const Rect r (left, py - height/2, std::max (2, right - left - 1), height);
         for (const int lane : { StudioLane::upper, StudioLane::lower })
         {
-            if (const int interval = n.interval (lane))
+            if (! n.interval (lane)) continue;
+            auto from = n.onset();
+            auto it = score_.chords.events.upper_bound (ChordTrack::key (double (from) / score_.rate));
+            while (from < end)
             {
+                const auto interval = score_.interval (n, lane, from);
+                const auto to = n.follow && it != score_.chords.events.end()
+                    ? std::min<Frame> (end, std::llround (double ((it++)->first) * score_.rate / 1.e6)) : end;
+                const int span = x (to) - x (from);
                 const int target = n.centre + n.shift + interval;
                 const int cy = juce::roundToInt (y (static_cast<float> (target) * .01f));
                 const auto colour = lane == StudioLane::upper ? kAccentEmerald : kAccentBlue;
-                const bool showName = h > 12 && r.getWidth() > 52;
-                const Rect ghost (left, cy - (showName ? 6 : 2), r.getWidth(), showName ? 12 : 4);
+                const bool showName = h > 12 && span > 52;
+                const Rect ghost (x (from), cy - (showName ? 6 : 2), std::max (1, span-1), showName ? 12 : 4);
+                from = to;
                 g.setColour (colour.withAlpha (showName ? .22f : .5f));
                 g.fillRoundedRectangle (ghost.toFloat(), 3);
                 if (showName) label (g, ghost, noteName (target), colour.brighter (.2f), 11, juce::Justification::centred);
@@ -798,6 +870,9 @@ void VocalEditor::paint (juce::Graphics& g)
     caption (stability_, "稳定度");
     caption (tail_, "音尾");
     caption (formant_, "共振峰");
+    caption (reference_, "参照");
+    const auto hintArea = compare_.getBounds().withLeft (compare_.getRight()).withRight (follow_.getX()).reduced (12, 0);
+    label (g, hintArea, original_.edit.music.chords.events.empty() ? u8 ("在工作室的和弦轨中添加和弦") : u8 ("生成和声时按和弦轨选音"), kTextMuted, 13);
     caption (root_, "调性");
     caption (voicing_, "和声");
     if (job_)
@@ -807,7 +882,7 @@ void VocalEditor::paint (juce::Graphics& g)
         drawPanel (g, bar, kPanelElevated);
         drawPanel (g, bar.withWidth (juce::roundToInt (static_cast<float> (bar.getWidth()) * p)), kAccentCyan);
         label (g, bar.translated (0, -42).withHeight (30),
-               (task_ == Task::detect ? u8 ("分析音高与节奏  ") : u8 ("渲染音符修正  ")) + Str (juce::roundToInt (p*100)) + "%",
+               (task_ == Task::detect ? u8 ("分析音高与节奏  ") : task_ == Task::alignDouble ? u8 ("匹配参照轨音符  ") : u8 ("渲染音符修正  ")) + Str (juce::roundToInt (p*100)) + "%",
                kTextPrimary, 16, juce::Justification::centred);
         return;
     }

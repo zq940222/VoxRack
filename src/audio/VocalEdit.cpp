@@ -8,6 +8,25 @@ using Result = juce::Result;
 using Var = juce::var;
 Result fail (const char* s) { return Result::fail (juce::String::fromUTF8 (s)); }
 
+juce::int64 signature (const VocalScore& score)
+{
+    if (std::none_of (score.notes.begin(), score.notes.end(), [] (const auto& n) { return n.follow && (n.above || n.below); }))
+        return 0;
+    const auto map = score.warp();
+    ChordTrack used;
+    for (const auto& n : score.notes)
+    {
+        if (! n.follow || !(n.above || n.below)) continue;
+        const double start = double (n.onset()) / score.rate;
+        const auto stop = ChordTrack::key (double (map.outputAt (n.end)) / score.rate);
+        const auto first = ChordTrack::key (start);
+        used.events[first] = score.chords.at (start);
+        for (auto it = score.chords.events.upper_bound (first); it != score.chords.events.end() && it->first < stop; ++it)
+            used.events.insert (*it);
+    }
+    return juce::JSON::toString (used.encode(), true).hashCode64();
+}
+
 StudioTimeline::Lane window (const StudioTimeline& timeline, Frame original, int lane, Frame first, Frame last, bool crop)
 {
     StudioTimeline::Lane result;
@@ -55,7 +74,7 @@ Result VocalScore::validate() const
 
 VocalEdit::VocalEdit (const StudioTake& take, const VocalScore& score, const StudioTimeline& printed)
     : first (score.first), last (score.last), track (score.track), rate (score.rate),
-      source (take.source (track).getFileName()), notes (score.notes)
+      source (take.source (track).getFileName()), chordSignature (signature (score)), notes (score.notes)
 {
     const auto mask = (1 << track) | score.harmonyMask();
     for (int lane = 0; lane < StudioLane::count; ++lane)
@@ -139,9 +158,10 @@ Result VocalScore::open (StudioTake& source, int lane, Frame begin, Frame end, S
         {
             if (!(matched & (1 << StudioLane::upper))) note.above = 0;
             if (!(matched & (1 << StudioLane::lower))) note.below = 0;
-            if (! note.above && ! note.below) { note.root = 0; note.minor = false; }
+            if (! note.above && ! note.below) { note.root = 0; note.minor = note.follow = false; }
         }
     }
+    refreshHarmony = harmonyMask() && found->chordSignature != signature (*this);
     source = std::move (restored);
     return Result::ok();
 }
@@ -158,15 +178,21 @@ Var VocalEdit::encode() const
     obj.setProperty ("source", source);
     obj.setProperty ("before", before.encode());
     obj.setProperty ("after", after.encode());
-    juce::Array<Var> rows;
+    juce::Array<Var> rows, following;
     for (const auto& n : notes)
     {
         juce::Array<Var> bends;
         for (const auto& [time, cents] : n.bends) { bends.add (time); bends.add (cents); }
+        if (n.follow) following.add (rows.size());
         rows.add (juce::Array<Var> { n.start, n.end, n.centre, n.shift, n.offset, n.tail ? Var (*n.tail) : Var(),
                                      n.level, n.stability, n.formant, n.root, int (n.minor), n.above, n.below, bends });
     }
     obj.setProperty ("notes", rows);
+    if (! following.isEmpty())
+    {
+        obj.setProperty ("followChords", following);
+        obj.setProperty ("chordSignature", chordSignature);
+    }
     return data;
 }
 
@@ -203,6 +229,18 @@ std::shared_ptr<const VocalEdit> VocalEdit::decode (const Var& data, const Studi
                 || ! n.bends.emplace (Frame (bends[k]), int (bends[k+1])).second) return {};
         score.notes.push_back (std::move (n));
     }
+    if (data.hasProperty ("followChords"))
+    {
+        const auto* following = data["followChords"].getArray();
+        if (! following || following->size() > rows->size() || ! integer (data["chordSignature"])) return {};
+        for (const auto& index : *following)
+        {
+            if (! index.isInt() || int (index) < 0 || int (index) >= rows->size()) return {};
+            auto& n = score.notes[size_t (int (index))];
+            if (n.follow || !(n.above || n.below)) return {};
+            n.follow = true;
+        }
+    }
     if (score.validate().failed() || (StudioLane::harmony (score.track) && score.harmonyMask())) return {};
     auto edit = std::make_shared<VocalEdit>();
     if (! edit->before.decode (data["before"], take.mask, take.original())
@@ -217,6 +255,7 @@ std::shared_ptr<const VocalEdit> VocalEdit::decode (const Var& data, const Studi
     edit->last = score.last;
     edit->track = score.track;
     edit->rate = score.rate;
+    edit->chordSignature = data["chordSignature"];
     edit->source = data["source"].toString();
     edit->notes = std::move (score.notes);
     return edit;

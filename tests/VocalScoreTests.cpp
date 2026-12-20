@@ -288,6 +288,64 @@ public:
                     b.output-a.output <= 2*(b.source-a.source));
         }
 
+        beginTest ("Align doubles by ordered pitch matches, skip missing notes and preserve edits");
+        auto guide = baseline;
+        guide.notes.erase (guide.notes.begin()+1);
+        for (auto& n : guide.notes) { n.start += 2400; n.end += 1440; n.centre -= 1200; }
+        auto aligned = baseline;
+        aligned.notes[0].formant = 110;
+        expectEquals (aligned.alignDouble (guide, 0., true), 0);
+        expectEquals (aligned.alignDouble (guide, .5, false), 2);
+        expect (aligned.notes[0].offset == 1200 && ! aligned.notes[0].tail);
+        expectEquals (aligned.alignDouble (guide, 1., true), 2);
+        expect (aligned.validate().wasOk() && aligned.notes[1] == baseline.notes[1]);
+        expect (aligned.notes[2].offset == 2400 && aligned.notes[0].tail == 1440 && aligned.notes[0].formant == 110);
+
+        beginTest ("A chord change inside one held vowel changes the printed harmony and survives reopening");
+        auto followTake = original;
+        auto& chords = followTake.edit.music.chords;
+        expect (chords.put (0., {0, 0}) && chords.put (1.52, {2, 0}));
+        auto following = baseline;
+        following.chords = chords;
+        auto& held = following.notes[2];
+        held.above = 2;
+        held.follow = true;
+        expectEquals (following.interval (held, StudioLane::upper, 70000), 300);
+        expectEquals (following.interval (held, StudioLane::upper, 78000), 500);
+        std::vector<File> voices;
+        expect (job.printVoices (followTake, following, voices).wasOk());
+        followTake.edit.solo = 1 << StudioLane::upper;
+        expect (reader.open (followTake) && reader.read (out, 0, 2 * rate));
+        expectWithinAbsoluteError (frequency (65300), 523.25f, 4.f);
+        expectWithinAbsoluteError (frequency (76500), 587.33f, 4.f);
+        reader = {};
+        expect (followTake.save());
+        auto chordTake = StudioTake::scan (root).at (0);
+        VocalScore resumed;
+        expect (resumed.open (chordTake, 0, 0, chordTake.frames, job).wasOk() && resumed.notes == following.notes && ! resumed.refreshHarmony);
+        auto outside = followTake;
+        outside.edit.music.chords.put (1.95, { 1, 0 });
+        expect (resumed.open (outside, 0, 0, outside.frames, job).wasOk() && ! resumed.refreshHarmony,
+                "Changes after a held note should not require another print");
+        followTake.edit.music.chords.put (1.52, { 7, 0 });
+        expect (resumed.open (followTake, 0, 0, followTake.frames, job).wasOk() && resumed.refreshHarmony);
+        expect (resumed.interval (resumed.notes.back(), StudioLane::upper, 78000) == 200);
+
+        std::vector<File> refreshed;
+        expect (job.printVoices (followTake, resumed, refreshed).wasOk());
+        followTake.edit.solo = 1 << StudioLane::upper;
+        expect (reader.open (followTake) && reader.read (out, 0, 2 * rate));
+        expectWithinAbsoluteError (frequency (76500), 493.88f, 4.f);
+        reader = {};
+        if (! followTake.edit.vocalEdits.empty())
+        {
+            auto legacy = followTake.edit.vocalEdits.front()->encode();
+            legacy.getDynamicObject()->removeProperty ("followChords");
+            legacy.getDynamicObject()->removeProperty ("chordSignature");
+            const auto restored = VocalEdit::decode (legacy, followTake);
+            expect (restored && ! restored->notes.back().follow && restored->notes.back().above == 2);
+        }
+
         beginTest ("Printed harmonies are separate, follow note timing and level, leave rests silent and export intact");
         auto trio = baseline;
         auto session = original;
@@ -434,6 +492,91 @@ public:
         };
         expectGreaterThan (spread (steady), .15);
         expectLessThan (spread (measured), spread (steady) * .65);
+        beginTest ("Shift a recorded double against another lane, audition, undo and re-open");
+        {
+            const auto folder = root.getChildFile ("Double");
+            auto raw = original;
+            raw.edit.solo = 1;
+            expect (reader.open (raw) && reader.read (dry, 0, 2 * rate));
+            reader = {};
+            Buffer late (2, 2 * rate);
+            late.clear();
+            constexpr int delay = 2880;
+            for (int c = 0; c < 2; ++c) late.copyFrom (c, delay, dry, c, 0, 2 * rate - delay);
+            expect (rec.startRecording (folder, RecordStemSelection::fromMask (3), 0));
+            rec.pushAudioBlock (late, dry, dry, 0);
+            rec.stopRecording();
+            auto take = StudioTake::scan (folder).at (0);
+            take.edit.solo = 1;
+            take.edit.music.chords.put (0, {0, 0});
+            take.edit.music.chords.put (1., {2, 0});
+            expect (take.save());
+            VoxRackEngine engine;
+            engine.prepareForTesting (rate, 128);
+            PluginManager plugins;
+            VoxRackLookAndFeel look;
+            StudioComponent studio (engine, plugins, folder);
+            studio.setLookAndFeel (&look);
+            studio.setSize (1120, 640);
+            studio.refresh();
+            auto* open = dynamic_cast<juce::TextButton*> (studio.findChildWithID ("editNotes"));
+            if (! open) { expect (false); return; }
+            open->onClick();
+            auto* editor = studio.findChildWithID ("vocalEditor");
+            if (! editor) { expect (false); return; }
+            auto waitFor = [&] (const auto& ready)
+            {
+                for (int k = 0; k < 800 && ! ready(); ++k) { juce::Thread::sleep (5); studio.tick(); }
+                expect (ready());
+            };
+            auto button = [&] (const char* id) { return dynamic_cast<juce::TextButton*> (editor->findChildWithID (id)); };
+            auto* align = button ("alignDouble");
+            auto* apply = button ("applyNotes");
+            auto* referenceBox = dynamic_cast<juce::ComboBox*> (editor->findChildWithID ("referenceVoice"));
+            if (! align || ! apply || ! referenceBox) { expect (false); return; }
+            waitFor ([&] { return align->isEnabled(); });
+            expect (referenceBox->getNumItems() == 1 && referenceBox->getSelectedId() == Stem::wet+1);
+            expect (button ("followChords")->getToggleState());
+            align->onClick();
+            waitFor ([&] { return align->isEnabled(); });
+            expect (apply->isEnabled());
+            expect (editor->keyPressed (juce::KeyPress ('Z', juce::ModifierKeys::commandModifier, 0)));
+            expect (! apply->isEnabled());
+            expect (editor->keyPressed (juce::KeyPress ('Z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0)));
+            button ("compareVoice")->setToggleState (true, juce::dontSendNotification);
+            button ("harmonyAll")->onClick();
+            const auto png = juce::SystemStats::getEnvironmentVariable ("VOXRACK_CHORD_SNAPSHOT", {});
+            if (png.isNotEmpty())
+            {
+                juce::FileOutputStream image { File (png).getSiblingFile ("v28-harmony.png") };
+                image.setPosition (0);
+                image.truncate();
+                expect (juce::PNGImageFormat().writeImageToStream (studio.createComponentSnapshot (studio.getLocalBounds()), image));
+            }
+            button ("previewNotes")->onClick();
+            waitFor ([&] { return engine.studio().playing(); });
+            apply->onClick();
+            waitFor ([&] { return ! studio.busy(); });
+            auto resultTake = StudioTake::scan (folder).at (0);
+            expect (resultTake.edit.timeline.lanes.count (Stem::wet) == 0);
+            resultTake.edit.solo = 1;
+            expect (reader.open (resultTake) && reader.read (out, 0, 2 * rate));
+            int firstSound = 0;
+            while (firstSound < rate && std::abs (out.getSample (0, firstSound)) < .07f) ++firstSound;
+            expectWithinAbsoluteError (firstSound, 7200 + delay/5, 700);
+            expectWithinAbsoluteError (frequency (11700), 220.f, 3.f);
+            reader = {};
+            VocalScore reopenedDouble;
+            expect (reopenedDouble.open (resultTake, 0, 0, resultTake.frames, job).wasOk());
+            expect (reopenedDouble.editOrigin == VocalScore::Origin::saved && ! reopenedDouble.refreshHarmony);
+            expect (reopenedDouble.notes.size() == 3 && reopenedDouble.notes.front().follow);
+            if (! reopenedDouble.notes.empty()) expectWithinAbsoluteError (reopenedDouble.notes.front().offset, Frame (-2304), Frame (500));
+            expect (reader.open (resultTake) && reader.read (out, 0, 2 * rate));
+            out.addFrom (0, 0, late, 0, 0, 2 * rate, -1.f);
+            expectLessThan (out.getMagnitude (0, 0, 2 * rate), .00001f);
+            reader = {};
+        }
+
         beginTest ("Note editor gestures, preview cancellation, Apply and studio undo");
         const auto demo = root.getChildFile ("Example");
         expect (rec.startRecording (demo, RecordStemSelection::fromMask (9), 0));
@@ -457,6 +600,7 @@ public:
             studio.setSize (1120, 640);
             studio.refresh();
             auto* open = dynamic_cast<juce::TextButton*> (studio.findChildWithID ("editNotes"));
+            expect (studio.findChildWithID ("chordTrack") != nullptr, "Open the chord track");
             expect (open && open->isEnabled());
             if (! open) return;
             auto await = [&] (const auto& ready)
@@ -497,6 +641,7 @@ public:
                 expect (editor->keyPressed (juce::KeyPress (juce::KeyPress::upKey, 0, 0)));
                 expectWithinAbsoluteError (cents->getValue(), 100., .01);
                 auto button = [&] (const char* id) { return dynamic_cast<juce::TextButton*> (editor->findChildWithID (id)); };
+                expect (button ("followChords") && button ("alignDouble") && editor->findChildWithID ("referenceVoice"), "Chord following and doubles");
                 auto slider = [&] (const char* id) { return dynamic_cast<juce::Slider*> (editor->findChildWithID (id)); };
                 expect (button ("harmonyAll") && button ("detectTempo") && slider ("noteGain") && slider ("noteTail"));
                 expect (slider ("noteFormant") && button ("editCurve") && button ("resetCurve") && button ("resetAll"),

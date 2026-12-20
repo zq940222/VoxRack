@@ -2,6 +2,7 @@
 #include "state/VoxProject.h"
 #include "audio/TakeLayers.h"
 #include "ui/TempoPanel.h"
+#include "ui/ChordPanel.h"
 #include "ui/StageComponent.h"
 
 namespace {
@@ -95,6 +96,14 @@ public:
             std::atomic<bool> cancel {};
             auto estimate = MusicMap::analyse (tracks.front(), 4, 4, cancel);
             expect (estimate.has_value() != silent);
+            if (silent)
+            {
+                StudioJob silenceJob;
+                ChordTrack chords;
+                expect (chords.put (0., { 5, 0 }));
+                expect (chords.analyse (tracks.front(), Stem::backing, false, silenceJob).failed());
+                expectEquals (chords.at (0).name(), juce::String ("F"));
+            }
             if (estimate)
             {
                 expect (estimate->accented);
@@ -104,6 +113,36 @@ public:
             cancel = true;
             expect (! MusicMap::analyse (tracks.front(), 4, 4, cancel));
         }
+        beginTest ("Per-beat seventh chords, silence and tempo changes at 44.1 kHz");
+        const auto chordDir = root.getChildFile ("chordBeats");
+        rec.prepare (44100, 22050);
+        expect (rec.startRecording (chordDir, RecordStemSelection::fromMask (8), 0));
+        constexpr int tones[][4] { { 48, 52, 55, 59 }, { 0, 0, 0, 0 }, { 43, 47, 50, 53 }, { 45, 48, 52, 55 } };
+        for (int beat = 0; beat < 4; ++beat)
+        {
+            juce::AudioBuffer<float> block (2, beat < 2 ? 22050 : 14700);
+            block.clear();
+            for (int midi : tones[beat])
+                if (midi)
+                    for (int i = 0; i < block.getNumSamples(); ++i)
+                    {
+                        const auto f = 440. * std::exp2 ((midi - 69) / 12.);
+                        block.addSample (1, i, float (.15 * std::sin (juce::MathConstants<double>::twoPi * f * i / 44100.)));
+                    }
+            Stem::Inputs input {};
+            input[Stem::backing] = &block;
+            rec.pushAudioBlock (block, block, block, 0, input);
+        }
+        rec.stopRecording();
+        auto progression = StudioTake::scan (chordDir).at (0);
+        expect (progression.edit.music.put ({ 1, 120, 2, 4 }) && progression.edit.music.put ({ 2, 180, 2, 4 }));
+        StudioJob seventhJob;
+        ChordTrack sevenths;
+        expect (sevenths.analyse (progression, Stem::backing, true, seventhJob).wasOk());
+        expectEquals (sevenths.at (0.).name(), juce::String ("Cmaj7"));
+        expectEquals (sevenths.at (.75).name(), juce::String ("N.C."));
+        expectEquals (sevenths.at (1.3).name(), juce::String ("G7"));
+        expectEquals (sevenths.at (1.4).name(), juce::String ("Am7"));
         beginTest ("A rounded 44.1 kHz punch retains the first beat at fractional tempos");
         MusicMap fractional;
         fractional.put ({ 1, 123.4, 4, 4 });
@@ -115,6 +154,29 @@ public:
         beginTest ("Open the musical timeline from the practice song");
         const auto project = root.getChildFile ("music.voxproject");
         expect (VoxProject::createPractice (project).wasOk());
+        beginTest ("Detect arpeggiated C Am F G on the actual practice backing");
+        auto song = StudioTake::scan (VoxProject::recordings (project)).at (0);
+        StudioJob chordJob;
+        ChordTrack detected;
+        auto scan = detected.analyse (song, Stem::backing, false, chordJob);
+        expect (scan.wasOk(), scan.getErrorMessage());
+        expectEquals (int (detected.events.size()), 4);
+        int barIndex = 0;
+        for (auto name : { "C", "Am", "F", "G" })
+            expectEquals (detected.at (barIndex++ * 2.).name(), juce::String (name));
+        auto saved = detected;
+        chordJob.cancel = true;
+        expect (detected.analyse (song, Stem::backing, true, chordJob).failed() && saved == detected);
+        expect (saved.put (3.125, {}) && saved.at (3.125).root == -1);
+        expect (! saved.put (-1, { 2, 0 }) && ! saved.put (0, { 12, 1 }) && ! saved.put (1, { 1, 99 }));
+        song.edit.music.chords = saved;
+        MusicMap loaded;
+        auto data = juce::JSON::parse (juce::JSON::toString (song.edit.music.encode()));
+        expect (loaded.decode (data) && loaded.chords == saved);
+        data.getDynamicObject()->setProperty ("chords", "invalid");
+        expect (! loaded.decode (data) && loaded.chords == saved);
+        data.getDynamicObject()->removeProperty ("chords");
+        expect (loaded.decode (data) && loaded.chords.events.empty());
         VoxRackEngine engine;
         engine.prepareForTesting (48000, 128);
         PluginManager plugins;
@@ -250,6 +312,63 @@ public:
         drag (550, 595, 201);
         expectEquals (parts().back().at, Frame (72000));
         for (int i = 0; i < 3; ++i) expect (studio.keyPressed (juce::KeyPress ('Z', juce::ModifierKeys::commandModifier, 0)));
+        beginTest ("Detect, audition, correct, delete and commit chord events in the studio");
+        studio.setRoot (VoxProject::recordings (project), MusicMap {});
+        press (studio, "chordTrack");
+        auto* chordPanel = dynamic_cast<ChordPanel*> (studio.findChildWithID ("chordEditor"));
+        if (! chordPanel) { expect (false); return; }
+        press (*chordPanel, "detectChords");
+        for (int i = 0; i < 800 && ! chordPanel->findChildWithID ("applyChords")->isEnabled(); ++i)
+        {
+            juce::Thread::sleep (5);
+            studio.tick();
+        }
+        expect (chordPanel->result() == detected);
+        for (auto* c : chordPanel->getChildren())
+        {
+            expect (chordPanel->getLocalBounds().contains (c->getBounds()) && c->getHeight() >= 22);
+            for (auto* other : chordPanel->getChildren())
+                if (other != c && c->getBounds().intersects (other->getBounds())) expect (false, "Overlapping chord controls");
+        }
+        const auto file = juce::SystemStats::getEnvironmentVariable ("VOXRACK_CHORD_SNAPSHOT", {});
+        if (file.isNotEmpty())
+        {
+            juce::FileOutputStream output { juce::File (file) };
+            output.setPosition (0);
+            output.truncate();
+            expect (juce::PNGImageFormat().writeImageToStream (studio.createComponentSnapshot (studio.getLocalBounds()), output));
+        }
+        press (*chordPanel, "nextChord");
+        expectEquals (chordPanel->cursor(), Frame (96000));
+        press (*chordPanel, "playChords");
+        expect (engine.studio().playing());
+        press (*chordPanel, "playChords");
+        auto* type = dynamic_cast<juce::ComboBox*> (chordPanel->findChildWithID ("chordType"));
+        if (! type) { expect (false); return; }
+        type->setSelectedId (8, juce::sendNotificationSync);
+        press (*chordPanel, "writeChord");
+        expectEquals (chordPanel->result().at (2).name(), juce::String ("Am7"));
+        press (*chordPanel, "deleteChord");
+        expectEquals (chordPanel->result().at (2).name(), juce::String ("C"));
+        press (*chordPanel, "writeChord");
+        press (*chordPanel, "applyChords");
+        studio.tick();
+        expect (! studio.busy() && studio.music().chords.events.size() == 4);
+        expect (studio.keyPressed (juce::KeyPress ('Z', juce::ModifierKeys::commandModifier, 0)));
+        expect (studio.music().chords.events.empty());
+        expect (studio.keyPressed (juce::KeyPress ('Z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0)));
+        result.chords = studio.music().chords;
+        expect (result.chords.events.size() == 4);
+        expect (StudioTake::scan (VoxProject::recordings (project)).at (0).edit.music.chords == result.chords);
+        press (studio, "chordTrack");
+        chordPanel = dynamic_cast<ChordPanel*> (studio.findChildWithID ("chordEditor"));
+        if (! chordPanel) { expect (false); return; }
+        press (*chordPanel, "deleteChord");
+        press (*chordPanel, "discardChords");
+        studio.tick();
+        expect (studio.music().chords == result.chords);
+        studio.setRoot (VoxProject::recordings (project), result);
+
         beginTest ("Project round trip, inherited clock, cancel without edits");
         VoxProject doc, reopen;
         expect (doc.load (project.getChildFile ("project.json")).wasOk());

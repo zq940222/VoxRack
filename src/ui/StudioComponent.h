@@ -12,6 +12,7 @@ class ProductionPanel;
 class SeparationPanel;
 class LayerPanel;
 class TempoPanel;
+class ChordPanel;
 class StudioComponent final : public juce::Component, private juce::ListBoxModel, private juce::ChangeListener
 {
 public:
@@ -29,7 +30,7 @@ public:
     const MusicMap& music() const { return music_; }
     Frame position() const { return pos_; }
     std::function<juce::File()> backingSource;
-    bool busy() const { return mixer_ || separation_ || tempo_ || layering() || job_ || editingNotes() || producing(); }
+    bool busy() const { return mixer_ || separation_ || tempo_ || chords_ || layering() || job_ || editingNotes() || producing(); }
     void setRoot (juce::File dir, std::optional<MusicMap> project = {});
     void refresh (const juce::File& preferred = {});
     void setScenes (const std::vector<ScenePreset>& factories, const std::vector<ScenePreset>& users);
@@ -96,6 +97,9 @@ private:
     MusicMap music_;
     bool project_ = false;
     std::unique_ptr<TempoPanel> tempo_;
+    std::unique_ptr<ChordPanel> chords_;
+    Rect chordRow_;
+    juce::TextButton chordButton_ { u8 ("和弦轨") };
     juce::TextButton musicButton_ { u8 ("节拍与段落") }, snap_ { u8 ("吸附") }, prevSection_ { "<" }, nextSection_ { ">" };
     juce::ComboBox sections_;
     void dropClip();

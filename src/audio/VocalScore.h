@@ -19,7 +19,8 @@ struct VocalNote
     int root = 0;
     bool minor = false;
     int above = 0, below = 0; // diatonic steps from the closest scale degree
-    int interval (int lane) const;
+    bool follow = false;
+    int interval (int lane, Chord = {}) const;
     bool pitchEdited() const { return shift || stability || formant || ! bends.empty(); }
     bool edited() const { return pitchEdited() || level || offset || tail; }
     Frame onset() const { return start + offset; }
@@ -35,6 +36,10 @@ struct VocalScore
     int track = 0;
     std::vector<Point> curve;
     Notes notes, detected;
+    ChordTrack chords;
+    bool refreshHarmony = false;
+    int interval (const VocalNote&, int lane, Frame output) const;
+    int alignDouble (const VocalScore& reference, double strength, bool releases);
     enum class Origin { current, saved, partial, stale };
     Origin editOrigin = Origin::current;
     std::vector<Frame> beats; // Strong transients of the separate backing stem
@@ -80,6 +85,7 @@ struct VocalEdit
     int track = 0;
     double rate = 0;
     juce::String source;
+    juce::int64 chordSignature = 0;
     VocalScore::Notes notes;
     StudioTimeline before, after;
     VocalEdit() = default;
