@@ -5,6 +5,7 @@
 #include <set>
 
 namespace voxrack {
+class InstrumentPanel;
 class PianoRoll final : public juce::Component, private juce::MidiInputCallback
 {
 public:
@@ -80,7 +81,8 @@ private:
     std::atomic<bool> overflow_ {};
     std::unique_ptr<juce::MidiInput> device_;
     Str message_;
-    Button add_, open_, export_, apply_, cancel_, play_, record_, loop_, solo_, step_, snap_, undoButton_, redoButton_,
+    std::unique_ptr<InstrumentPanel> instrument_;
+    Button sound_, add_, open_, export_, apply_, cancel_, play_, record_, loop_, solo_, step_, snap_, undoButton_, redoButton_,
            quantize_, duplicate_, delete_, previous_, next_, zoomIn_, zoomOut_, up_, down_, rewind_;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PianoRoll)
 };

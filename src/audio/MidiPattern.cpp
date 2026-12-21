@@ -49,7 +49,7 @@ int MidiPattern::end() const
 
 bool MidiPattern::valid() const
 {
-    if (notes.size() > capacity) return false;
+    if (! instrument.valid() || notes.size() > capacity) return false;
     auto ordered = notes;
     std::sort (ordered.begin(), ordered.end(), [] (auto& a, auto& b) { return a.start < b.start; });
     std::array<int, 16 * 128> release {};
@@ -170,23 +170,53 @@ Result MidiPattern::exportFile (const juce::File& file, const MusicMap& map) con
     return temp.overwriteTargetFileWithTemporary() ? Result::ok() : fail ("无法保存 MIDI 文件");
 }
 
-bool MidiVoices::prepare (const MidiPattern& pattern, const MusicMap& map, double rate)
+juce::int64 MidiPattern::endFrame (const MidiClockMap& clock, double rate) const
+{
+    if (instrument.kind == Instrument::reference) return notes.empty() ? 0 : clock.frame (end(), rate);
+    juce::int64 last = 0;
+    for (const auto& n : notes)
+    {
+        const auto start = clock.frame (n.start, rate);
+        const auto gate = clock.frame (n.end(), rate);
+        last = std::max ({ last, gate, start + instrument.duration (n.pitch, gate - start, rate) });
+    }
+    return last;
+}
+
+bool MidiVoices::prepare (const MidiPattern& pattern, const MusicMap& map, double rate, const juce::File& folder)
 {
     voices_.clear();
     if (! pattern.valid()) return false;
+    sound_ = pattern.instrument;
+    sample_ = sound_.load (folder);
+    if (sound_.kind == Instrument::sampler && ! sample_) return false;
     MidiClockMap clock (map);
     rate_ = rate;
     auto notes = pattern.notes;
-    std::sort (notes.begin(), notes.end(), [] (auto& a, auto& b) { return a.start < b.start; });
-    juce::int64 latest = 0;
+    std::stable_sort (notes.begin(), notes.end(), [] (auto& a, auto& b) { return a.start < b.start; });
+    std::vector<size_t> active;
     for (const auto& n : notes)
     {
-        auto end = clock.frame (n.end(), rate);
-        latest = std::max (latest, end);
-        const auto step = juce::MathConstants<double>::twoPi * Message::getMidiNoteInHertz (n.pitch) / rate;
-        if (step < juce::MathConstants<double>::pi)
-            voices_.push_back ({ clock.frame (n.start, rate), end, latest, step, .16f * float (n.velocity) / 127.f });
+        const auto start = clock.frame (n.start, rate);
+        const auto gate = clock.frame (n.end(), rate);
+        const auto end = start + sound_.duration (n.pitch, gate - start, rate);
+        const auto step = sample_ ? sound_.ratio (n.pitch) / rate
+            : juce::MathConstants<double>::twoPi * Message::getMidiNoteInHertz (n.pitch) / rate;
+        if (! sample_ && sound_.kind != Instrument::drums && step >= juce::MathConstants<double>::pi) continue;
+        // Bound simultaneous release tails even for extremely dense rolls.
+        std::erase_if (active, [&] (auto i) { return voices_[i].end <= start; });
+        if (active.size() >= 64)
+        {
+            auto victim = std::find_if (active.begin(), active.end(), [&] (auto i) { return voices_[i].gate <= start; });
+            if (victim == active.end()) victim = active.begin();
+            voices_[*victim].end = start;
+            active.erase (victim);
+        }
+        active.push_back (voices_.size());
+        voices_.push_back ({ start, end, 0, gate, step, .16f * float (n.velocity) / 127.f, n.pitch });
     }
+    juce::int64 latest = 0;
+    for (auto& v : voices_) v.latest = latest = std::max (latest, v.end);
     return true;
 }
 
@@ -201,6 +231,42 @@ void MidiVoices::add (juce::AudioBuffer<float>& audio, juce::int64 first) const
         for (auto pos = std::max (first, v.start); pos < std::min (last, v.end); ++pos)
         {
             const double age = double (pos - v.start);
+            const auto index = int (pos - first);
+            const double time = age / rate_;
+            if (sample_)
+            {
+                const int length = sound_.length();
+                double cursor = age * v.step;
+                if (sound_.mode == Instrument::loop) cursor = std::fmod (cursor, double (length));
+                if (cursor >= length) break;
+                const int a = int (cursor);
+                const int b = a + 1 < length ? a + 1 : sound_.mode == Instrument::loop ? 0 : a;
+                const auto source = [&] (int i) { return sound_.first() + (sound_.reverse ? length - 1 - i : i); };
+                // Natural end and note-off are independent. A long release must
+                // never turn down a short sample while the key is still held.
+                double fade = std::min ({ 1., time / .002, double (v.end - pos - 1) / (rate_ * .002) });
+                if (sound_.mode != Instrument::oneShot && pos >= v.gate)
+                    fade *= std::max (0., 1. - double (pos - v.gate) / (rate_ * .001 * sound_.release));
+                if (sound_.mode == Instrument::loop)
+                {
+                    const double edge = std::min (double (length) * .05, v.step * rate_ * .001);
+                    fade = std::min (fade, std::min (cursor, double (length) - cursor) / edge);
+                }
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    const auto* data = sample_->audio.getReadPointer (std::min (ch, sample_->audio.getNumChannels()-1));
+                    const auto value = std::lerp (data[source (a)], data[source (b)], float (cursor - a));
+                    audio.addSample (ch, index, value * float (fade) * v.gain * 2.5f);
+                }
+                continue;
+            }
+            if (sound_.kind != Instrument::reference)
+            {
+                const auto value = sound_.kind == Instrument::drums ? Instrument::drum (v.pitch, time, pos - v.start)
+                    : sound_.synth (time, double (v.gate - v.start) / rate_, age * v.step, v.step);
+                for (int ch = 0; ch < 2; ++ch) audio.addSample (ch, index, v.gain * value);
+                continue;
+            }
             const double attack = std::min (1., age / (.004 * rate_));
             const double release = std::min (1., double (v.end - 1 - pos) / (.012 * rate_));
             const double phase = age * v.step;

@@ -23,6 +23,10 @@ struct MidiTests final : juce::UnitTest
         expectEquals (int (list.size()), 1);
         if (list.empty()) return;
         auto take = list.front();
+        auto invalid = take.edit.encodeStrips();
+        invalid[0].getDynamicObject()->setProperty ("instrument", juce::JSON::parse (R"({"kind":99,"file":"../external.wav"})"));
+        StudioEdit rejected;
+        expect (! rejected.decodeStrips (invalid), "Invalid instrument data must not silently revert to reference tone");
         StudioReader reader;
         expect (reader.open (take));
         Buffer b (2, 96000);
@@ -152,6 +156,7 @@ struct MidiTests final : juce::UnitTest
         };
         auto* panel = open();
         if (! panel) { expect (false); return; }
+        expect (panel->findChildWithID ("openInstrument") != nullptr, "Instrument editor in piano roll");
         bool overlap = false;
         for (auto* child : panel->getChildren())
         {

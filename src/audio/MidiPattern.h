@@ -1,5 +1,6 @@
 #pragma once
 #include "audio/MusicMap.h"
+#include "audio/Instrument.h"
 
 namespace voxrack {
 
@@ -28,6 +29,8 @@ struct MidiPattern
 {
     static constexpr int limit = 4000000, capacity = 16384;
     std::vector<MidiNote> notes;
+    Instrument instrument {};
+    juce::int64 endFrame (const MidiClockMap&, double rate) const;
     bool operator== (const MidiPattern&) const = default;
     int end() const;
     bool valid() const;
@@ -42,10 +45,12 @@ struct MidiPattern
 class MidiVoices
 {
 public:
-    bool prepare (const MidiPattern&, const MusicMap&, double rate);
+    bool prepare (const MidiPattern&, const MusicMap&, double rate, const juce::File& folder = {});
     void add (juce::AudioBuffer<float>&, juce::int64 first) const;
 private:
-    struct Voice { juce::int64 start, end, latest; double step; float gain; };
+    struct Voice { juce::int64 start, end, latest, gate; double step; float gain; int pitch; };
+    Instrument sound_;
+    std::shared_ptr<const SampleData> sample_;
     std::vector<Voice> voices_;
     double rate_ = 0;
 };

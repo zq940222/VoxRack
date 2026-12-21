@@ -92,6 +92,8 @@ Var StudioEdit::encodeStrips() const
         o.setProperty ("id", id);
         o.setProperty ("name", strip.name);
         if (strip.midi) o.setProperty ("midi", strip.midi->encode());
+        if (strip.midi && (strip.midi->instrument.kind != Instrument::reference || strip.midi->instrument.swing != 0))
+            o.setProperty ("instrument", strip.midi->instrument.encode());
         o.setProperty ("pan", strip.pan);
         if (strip.smart.learned) o.setProperty ("smart", strip.smart.encode());
         o.setProperty ("inserts", chainData (strip));
@@ -120,8 +122,10 @@ bool StudioEdit::decodeStrips (const Var& data)
         {
             auto pattern = std::make_shared<MidiPattern>();
             if (id < StudioLane::firstTrack || ! pattern->decode (row["midi"])) return false;
+            if (row.hasProperty ("instrument") && ! pattern->instrument.decode (row["instrument"])) return false;
             strip.midi = std::move (pattern);
         }
+        else if (row.hasProperty ("instrument")) return false;
         strip.pan = row["pan"];
         strip.smart = SmartTrack::decode (row["smart"]);
         if ((id >= StudioLane::firstTrack && strip.name.isEmpty()) || strip.pan < -100 || strip.pan > 100
@@ -157,6 +161,7 @@ Str StudioTake::freezeKey (int lane) const
     if (const auto& midi = edit.strips.at (lane).midi)
     {
         key.add (midi->encode());
+        if (midi->instrument.kind != Instrument::reference) key.add (midi->instrument.encode());
         key.add (edit.music.encode()["points"]);
         key.add (edit.music.points.front().time);
     }
@@ -362,7 +367,7 @@ bool StudioReader::open (const StudioTake& t, bool withMix)
                 strip.midi.reset();
             }
         }
-        if (strip.midi && (! clips.empty() || ! channel->midi.prepare (*strip.midi, edit_.music, t.rate))) return false;
+        if (strip.midi && (! clips.empty() || ! channel->midi.prepare (*strip.midi, edit_.music, t.rate, t.folder))) return false;
         channel->regions.reserve (clips.size());
         Frame previousEnd = 0;
         for (const auto& clip : clips)

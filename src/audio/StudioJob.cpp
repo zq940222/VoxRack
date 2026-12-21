@@ -14,7 +14,9 @@ bool reserved (const File& f)
     const auto name = f.getFileName().toLowerCase();
     for (int i = 0; i < Stem::count; ++i)
         if (name == Stem::fileName (i)) return true;
-    return name == "studio.json" || name.startsWith ("layer_") || (name.startsWith ("clip_") && name.endsWith (".wav")) || (name.startsWith ("studio_") && name.endsWith (".wav"));
+    return name == "studio.json" || name.startsWith ("layer_") || (name.startsWith ("sample_") && name.length() == 43
+        && name.substring (7, 39).containsOnly ("0123456789abcdef") && name.endsWith (".wav"))
+        || (name.startsWith ("clip_") && name.endsWith (".wav")) || (name.startsWith ("studio_") && name.endsWith (".wav"));
 }
 
 std::unique_ptr<juce::AudioFormatWriter> writerFor (const File& file, double rate, bool flac, bool floating)

@@ -1,4 +1,5 @@
 #include "ui/PianoRoll.h"
+#include "ui/InstrumentPanel.h"
 #include <algorithm>
 #include <cmath>
 
@@ -40,6 +41,15 @@ PianoRoll::PianoRoll (StudioTransport& transport, StudioTake take, File root, in
         b.setColour (Button::buttonOnColourId, kAccentCyan);
         b.onClick = callback;
     };
+    button (sound_, "openInstrument", "乐器 / 鼓机", [this]
+    {
+        stop();
+        instrument_ = std::make_unique<InstrumentPanel> (transport_, draft_, lane_, cursor_);
+        addAndMakeVisible (*instrument_);
+        instrument_->setBounds (getLocalBounds());
+        if (isShowing()) instrument_->grabKeyboardFocus();
+    });
+    sound_.setColour (Button::buttonColourId, kSelected);
     button (add_, "newMidiTrack", "+ 音轨", [this] { addTrack(); });
     button (open_, "importMidi", "导入 MIDI", [this] { choose (false); });
     button (export_, "exportMidi", "导出 MIDI", [this] { choose (true); });
@@ -228,11 +238,31 @@ void PianoRoll::save()
         draft_.folder = root_.getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d_%H-%M-%S") + "_MIDI_" + juce::Uuid().toString().substring (0, 8));
         if (draft_.folder.createDirectory().failed()) return show (u8 ("无法创建 MIDI 工程目录"));
     }
-    if (! draft_.save())
+    auto saved = draft_;
+    std::vector<File> written;
+    juce::ScopeGuard rollback ([&]
     {
+        if (accepted_) return;
+        for (const auto& file : written) file.deleteFile();
         if (fresh_) draft_.folder.deleteFile();
+    });
+    for (auto& [id, strip] : saved.edit.strips)
+    {
+        if (! strip.midi || ! strip.midi->instrument.staged) continue;
+        auto midi = std::make_shared<MidiPattern> (*strip.midi);
+        auto& sound = midi->instrument;
+        if (! sound.valid()) return show (u8 ("采样参数无效"));
+        auto file = saved.folder.getChildFile (sound.file);
+        if (! sound.staged->write (file)) return show (u8 ("无法写入采样，请检查目录权限和磁盘空间"));
+        written.push_back (file);
+        sound.staged.reset();
+        strip.midi = std::move (midi);
+    }
+    if (! saved.save())
+    {
         return show (u8 ("无法保存，请检查目录权限"));
     }
+    draft_ = std::move (saved);
     closed_ = accepted_ = true;
 }
 
@@ -240,6 +270,7 @@ void PianoRoll::erase()
 {
     if (selected_.empty()) return;
     MidiPattern next;
+    next.instrument = pattern().instrument;
     int i = 0;
     for (const auto& n : pattern().notes)
         if (! selected_.contains (i++)) next.notes.push_back (n);
@@ -305,6 +336,7 @@ void PianoRoll::choose (bool saveFile)
 void PianoRoll::importMidi (const File& file)
 {
     MidiPattern next;
+    next.instrument = pattern().instrument;
     if (auto r = next.importFile (file); r.failed()) return show (r.getErrorMessage());
     if (! commit (std::move (next), {})) return;
     const auto& n = pattern().notes.front();
@@ -372,6 +404,7 @@ void PianoRoll::stop()
 
 void PianoRoll::suspend()
 {
+    if (instrument_) instrument_->stop();
     if (device_) device_->stop();
     device_.reset();
     stop();
@@ -384,9 +417,11 @@ void PianoRoll::preview (int pitch, int velocity)
     if (playing_) return;
     StudioTake audition;
     audition.rate = draft_.rate;
+    audition.folder = draft_.folder;
     audition.frames = audition.edit.end = std::llround (audition.rate * .3);
     auto lane = audition.edit.addTrack ("MIDI");
     auto note = std::make_shared<MidiPattern>();
+    note->instrument = pattern().instrument;
     note->notes.push_back ({ 0, 270, pitch, velocity, 1 });
     audition.edit.strips.at (lane).midi = note;
     audition.apply (audition.edit);
@@ -451,6 +486,25 @@ void PianoRoll::inputNote (const juce::MidiMessage& m, Frame frame)
 void PianoRoll::tick()
 {
     if (closed_) return;
+    if (instrument_)
+    {
+        fifo_.read (fifo_.getNumReady()).forEach ([this] (int i)
+        {
+            const auto& m = queue_[size_t (i)].note;
+            if (m.isNoteOn()) instrument_->audition (m.getNoteNumber(), m.getVelocity());
+        });
+        instrument_->tick();
+        if (! instrument_->closed()) return;
+        auto editor = std::move (instrument_);
+        if (editor->accepted())
+        {
+            commit (editor->result(), {});
+            if (pattern().instrument.kind == Instrument::drums) top_ = 51;
+        }
+        if (isShowing()) grabKeyboardFocus();
+        repaint();
+        return;
+    }
     fifo_.read (fifo_.getNumReady()).forEach ([this] (int i)
     {
         const auto& event = queue_[size_t (i)];
@@ -617,6 +671,7 @@ void PianoRoll::mouseUp (const juce::MouseEvent&)
 
 void PianoRoll::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
+    if (instrument_) return;
     if (e.mods.isShiftDown() || std::abs (w.deltaX) > std::abs (w.deltaY))
     {
         const auto distance = e.mods.isShiftDown() ? w.deltaY : w.deltaX;
@@ -628,6 +683,7 @@ void PianoRoll::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWhee
 
 bool PianoRoll::keyPressed (const juce::KeyPress& key)
 {
+    if (instrument_) return instrument_->keyPressed (key);
     const int code = key.getKeyCode();
     if (drag_ != Drag::none) return false;
     if (code == juce::KeyPress::spaceKey) { play_.onClick(); return true; }
@@ -670,6 +726,7 @@ bool PianoRoll::keyPressed (const juce::KeyPress& key)
 
 void PianoRoll::resized()
 {
+    if (instrument_) instrument_->setBounds (getLocalBounds());
     auto area = getLocalBounds().reduced (12, 8);
     const auto row = [] (Rect r, std::initializer_list<juce::Component*> items)
     {
@@ -683,6 +740,7 @@ void PianoRoll::resized()
     head.removeFromRight (16);
     row (head.removeFromRight (196), { &open_, &export_ });
     add_.setBounds (head.removeFromRight (78).reduced (2));
+    sound_.setBounds (head.removeFromRight (118).reduced (2));
     lanes_.setBounds (head.reduced (2));
     area.removeFromTop (6);
     auto transport = area.removeFromTop (34);

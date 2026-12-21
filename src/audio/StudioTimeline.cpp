@@ -200,10 +200,9 @@ void StudioTake::apply (StudioEdit next)
     const auto previousLength = frames;
     const auto audioLength = next.timeline.duration (originalFrames);
     frames = audioLength;
-    int lastTick = 0;
+    const MidiClockMap clock (next.music);
     for (const auto& [id, strip] : next.strips)
-        if (strip.midi) lastTick = std::max (lastTick, strip.midi->end());
-    if (lastTick) frames = std::max (frames, MidiClockMap (next.music).frame (lastTick, rate));
+        if (strip.midi) frames = std::max (frames, strip.midi->endFrame (clock, rate));
     // Extend a full-range edit only on an existing take. A saved trim may
     // deliberately end at the original recording even if MIDI continues.
     if (edit.end == previousLength && next.end == previousLength && (frames > audioLength || frames < previousLength))
