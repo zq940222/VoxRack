@@ -210,6 +210,9 @@ Result StudioJob::splice (StudioTake source, int sourceTrack, Frame first, Frame
         || !(destination.rate >= 8000 && destination.rate <= 384000))
         return fail ("请检查源轨道、选区和粘贴位置");
 
+    if (destination.edit.strips.contains (track) && destination.edit.strips.at (track).midi)
+        return fail ("请将音频粘贴到音频轨，MIDI 音符请在钢琴卷帘中编辑");
+
     struct Input final : juce::AudioSource
     {
         StudioReader reader;

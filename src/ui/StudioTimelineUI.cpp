@@ -56,6 +56,8 @@ void StudioComponent::syncTimeline()
     erase_.setEnabled (selection);
     ripple_.setEnabled (selection);
     paste_.setEnabled (ready && clipboard_.has_value());
+    if (ready && t->edit.strips.contains (lane_) && t->edit.strips.at (lane_).midi)
+        for (auto* b : { &split_, &erase_, &ripple_, &paste_, &comp_, &clipMenu_ }) b->setEnabled (false);
     if (splicing_ || (t && t->invalidTimeline))
     {
         for (auto* b : { &undoButton_, &redoButton_, &trim_, &reset_, &version_, &tune_, &export_, &play_ }) b->setEnabled (false);

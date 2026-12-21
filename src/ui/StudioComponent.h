@@ -10,6 +10,7 @@ class VocalEditor;
 class TrackMixerPanel;
 class ProductionPanel;
 class WorkspacePanel;
+class PianoRoll;
 class SeparationPanel;
 class LayerPanel;
 class TempoPanel;
@@ -24,6 +25,7 @@ public:
     const VocalEditor* noteEditor() const { return vocalEditor_.get(); }
     const ProductionPanel* productionPanel() const { return production_.get(); }
     bool editingNotes() const { return vocalEditor_ != nullptr; }
+    bool sequencing() const { return piano_ != nullptr; }
     bool inWorkspace() const { return workspace_ != nullptr; }
     bool producing() const { return production_ != nullptr; }
     bool layering() const { return layers_ != nullptr; }
@@ -32,7 +34,7 @@ public:
     const MusicMap& music() const { return music_; }
     Frame position() const { return pos_; }
     std::function<juce::File()> backingSource;
-    bool busy() const { return workspace_ || mixer_ || separation_ || tempo_ || chords_ || layering() || job_ || editingNotes() || producing(); }
+    bool busy() const { return piano_ || workspace_ || mixer_ || separation_ || tempo_ || chords_ || layering() || job_ || editingNotes() || producing(); }
     void setRoot (juce::File dir, std::optional<MusicMap> project = {});
     void refresh (const juce::File& preferred = {});
     void setScenes (const std::vector<ScenePreset>& factories, const std::vector<ScenePreset>& users);
@@ -131,6 +133,8 @@ private:
     std::unique_ptr<ProductionPanel> production_;
     juce::TextButton workspaceButton_ { u8 ("制作工作台") };
     std::unique_ptr<WorkspacePanel> workspace_;
+    juce::TextButton pianoButton_ { u8 ("MIDI 卷帘") };
+    std::unique_ptr<PianoRoll> piano_;
     bool returnToWorkspace_ = false;
     int vocalLane() const;
     void editNotes();

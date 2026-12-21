@@ -197,7 +197,17 @@ bool StudioTimeline::decode (const juce::var& data, int mask, Frame original)
 void StudioTake::apply (StudioEdit next)
 {
     originalFrames = original();
-    frames = next.timeline.duration (originalFrames);
+    const auto previousLength = frames;
+    const auto audioLength = next.timeline.duration (originalFrames);
+    frames = audioLength;
+    int lastTick = 0;
+    for (const auto& [id, strip] : next.strips)
+        if (strip.midi) lastTick = std::max (lastTick, strip.midi->end());
+    if (lastTick) frames = std::max (frames, MidiClockMap (next.music).frame (lastTick, rate));
+    // Extend a full-range edit only on an existing take. A saved trim may
+    // deliberately end at the original recording even if MIDI continues.
+    if (edit.end == previousLength && next.end == previousLength && (frames > audioLength || frames < previousLength))
+        next.end = frames;
     mask &= (1 << Stem::count) - 1;
     for (int i = StudioLane::upper; i < StudioLane::firstTrack; ++i)
     {

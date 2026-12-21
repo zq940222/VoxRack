@@ -1,7 +1,7 @@
 #pragma once
 
 #include "audio/MultiStemRecorder.h"
-#include "audio/MusicMap.h"
+#include "audio/MidiPattern.h"
 #include "audio/SmartProduction.h"
 #include <array>
 #include <atomic>
@@ -111,6 +111,7 @@ struct TrackStrip
     int pan = 0;
     std::vector<TrackInsert> inserts;
     SmartTrack smart;
+    std::shared_ptr<const MidiPattern> midi;
     Curve volume, balance; // additive tenths of a dB and balance percent
     juce::String frozen, freezeKey;
     void thaw() { frozen.clear(); freezeKey.clear(); }

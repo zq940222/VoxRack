@@ -4,6 +4,7 @@
 #include "ui/VocalEditor.h"
 #include "ui/ProductionPanel.h"
 #include "ui/WorkspacePanel.h"
+#include "ui/PianoRoll.h"
 #include "ui/SeparationPanel.h"
 #include "ui/LayerPanel.h"
 #include "ui/TempoPanel.h"
@@ -270,6 +271,25 @@ StudioComponent::StudioComponent (VoxRackEngine& e, PluginManager& plugins, File
         addAndMakeVisible (*separation_);
         separation_->setBounds (getLocalBounds());
     };
+    addAndMakeVisible (pianoButton_);
+    pianoButton_.setComponentID ("openPianoRoll");
+    pianoButton_.setTooltip (u8 ("MIDI 钢琴卷帘与音序器"));
+    pianoButton_.onClick = [this]
+    {
+        if (busy() || (take() && take()->invalidTimeline) || engine_.getRecorder().isRecording())
+            return status (u8 ("请先结束录音或当前任务，并检查时间线"), true);
+        pause();
+        auto target = take() ? *take() : StudioTake {};
+        target.edit.music = music_;
+        bool available = false;
+        for (int i = StudioLane::firstTrack; i < StudioLane::count; ++i)
+            if (! target.edit.strips.contains (i) || target.edit.strips.at (i).midi) available = true;
+        if (! available) return status (u8 ("请先在轨道混音台腾出一条空轨"), true);
+        piano_ = std::make_unique<PianoRoll> (transport_, std::move (target), root_, lane_, pos_);
+        addAndMakeVisible (*piano_);
+        piano_->setBounds (getLocalBounds());
+        if (isShowing()) piano_->grabKeyboardFocus();
+    };
     addAndMakeVisible (workspaceButton_);
     workspaceButton_.setComponentID ("productionWorkspace");
     workspaceButton_.setColour (juce::TextButton::buttonColourId, kAccentCyanDim);
@@ -330,7 +350,7 @@ void StudioComponent::status (const Str& msg, bool error)
 
 void StudioComponent::refresh (const File& preferred)
 {
-    if (workspace_ || mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_ || chords_) return;
+    if (piano_ || workspace_ || mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_ || chords_) return;
     auto& recorder = engine_.getRecorder();
     const auto folder = preferred == File() && take() ? take()->folder : preferred;
     pause();
@@ -366,7 +386,7 @@ void StudioComponent::load (int index, bool compare)
     redo_.clear();
     if (auto* t = take())
     {
-        if (project_) t->edit.music = music_;
+        if (project_) { t->edit.music = music_; t->apply (t->edit); }
         else music_ = t->edit.music;
         if (! compare || !(t->mask & (1 << lane_)))
             lane_ = std::countr_zero (static_cast<unsigned> (t->edit.audible (t->mask) ? t->edit.audible (t->mask) : t->mask));
@@ -493,7 +513,11 @@ void StudioComponent::change (StudioEdit edit, bool saved)
     redo_.clear();
     const bool waveChanged = edit.useVersion != t->edit.useVersion || edit.version != t->edit.version;
     const bool timelineChanged = edit.timeline != t->edit.timeline;
+    const bool fullView = viewSize_ == t->frames;
+    const bool toEnd = right_ == t->edit.end;
     t->apply (std::move (edit));
+    if (fullView) viewSize_ = t->frames;
+    if (toEnd) right_ = t->edit.end;
     if (t->mask != oldMask) resized();
     const auto& applied = t->edit;
     updateView();
@@ -584,6 +608,7 @@ void StudioComponent::leave()
 {
     if (layers_) engine_.stopClick();
     if (mixer_) mixer_->suspend();
+    if (piano_) piano_->suspend();
     if (workspace_) workspace_->suspend();
     if (production_) production_->suspend();
     if (vocalEditor_) vocalEditor_->suspend();
@@ -595,6 +620,8 @@ void StudioComponent::leave()
 int StudioComponent::vocalLane() const
 {
     if (current_ < 0 || lane_ == Stem::backing || lane_ == Stem::pads) return -1;
+    const auto& strips = takes_[static_cast<size_t> (current_)].edit.strips;
+    if (strips.contains (lane_) && strips.at (lane_).midi) return -1;
     if (lane_ != Stem::mix) return lane_;
     const int mask = takes_[static_cast<size_t> (current_)].mask;
     return (mask & 1) ? 0 : (mask & 2) ? 1 : -1;
@@ -617,6 +644,29 @@ void StudioComponent::stopLayers()
 
 void StudioComponent::tick()
 {
+    if (piano_)
+    {
+        piano_->tick();
+        if (! piano_->closed()) return;
+        auto panel = std::move (piano_);
+        if (panel->accepted())
+        {
+            const auto& result = panel->result();
+            if (! take()) refresh (result.folder);
+            else if (take()->folder == result.folder) change (result.edit, true);
+            if (take() && take()->folder == result.folder)
+            {
+                lane_ = panel->lane();
+                const auto preceding = unsigned (take()->mask) & ((1u << lane_) - 1);
+                trackPage_ = std::popcount (preceding) / std::clamp (waves_.getHeight() / 76, 1, 6);
+                resized();
+                sync();
+                status (u8 ("已保存 MIDI 音序 · 可在钢琴卷帘中继续编辑"));
+            }
+        }
+        if (isShowing()) grabKeyboardFocus();
+        return;
+    }
     if (returnToWorkspace_ && ! busy())
     {
         returnToWorkspace_ = false;
@@ -637,7 +687,7 @@ void StudioComponent::tick()
         else if (action != WorkspacePanel::back)
         {
             juce::TextButton* tools[] = { &recordLayers_, &separate_, &musicButton_, &chordButton_,
-                                         &editNotes_, &mixTracks_, &produce_ };
+                                         &editNotes_, &mixTracks_, &produce_, &pianoButton_ };
             session.reset();
             tools[action - WorkspacePanel::layers]->onClick();
             returnToWorkspace_ = busy();
@@ -813,6 +863,7 @@ void StudioComponent::sync()
     const bool stems = format_.getSelectedId() == 4;
     target_.setEnabled (! stems);
     export_.setButtonText (stems ? u8 ("导出全部轨") : u8 ("导出音频"));
+    pianoButton_.setEnabled (! job_ && (! t || ! t->invalidTimeline));
     workspaceButton_.setEnabled (! job_ && (! t || ! t->invalidTimeline));
     separate_.setEnabled (! job_);
     chordButton_.setEnabled (t && ! t->invalidTimeline && ! job_);
@@ -1030,6 +1081,7 @@ void StudioComponent::resized()
     if (chords_) chords_->setBounds (getLocalBounds());
     if (tempo_) tempo_->setBounds (getLocalBounds());
     if (layers_) layers_->setBounds (getLocalBounds());
+    if (piano_) piano_->setBounds (getLocalBounds());
     if (workspace_) workspace_->setBounds (getLocalBounds());
     if (production_) production_->setBounds (getLocalBounds());
     if (vocalEditor_) vocalEditor_->setBounds (getLocalBounds());
@@ -1056,7 +1108,7 @@ void StudioComponent::resized()
     auto meter = side.removeFromBottom (34);
     snap_.setBounds (meter.removeFromRight (62).reduced (2, 2));
     musicButton_.setBounds (meter.reduced (1, 2));
-    workspaceButton_.setBounds (side.removeFromTop (38).reduced (1, 3));
+    row (side.removeFromTop (38).reduced (0, 2), { &workspaceButton_, &pianoButton_ });
     auto analysis = side.removeFromTop (38).reduced (1, 3);
     chordButton_.setBounds (analysis.removeFromRight (84).withTrimmedLeft (4));
     separate_.setBounds (analysis);
@@ -1248,7 +1300,19 @@ void StudioComponent::drawWaves (juce::Graphics& g)
         g.setColour (kBorderLight);
         g.fillRect (wave.withY (wave.getCentreY()).withHeight (1));
         g.setColour (trackColour (i).withAlpha (audible ? 0.98f : 0.46f));
-        drawClips (g, i, wave, audible);
+        if (auto it = edit.strips.find (i); it != edit.strips.end() && it->second.midi)
+        {
+            const MidiClockMap clock (edit.music);
+            juce::Graphics::ScopedSaveState clip (g);
+            g.reduceClipRegion (wave);
+            for (const auto& n : it->second.midi->notes)
+            {
+                const int a = xFor (clock.frame (n.start, t.rate)), b = xFor (clock.frame (n.end(), t.rate));
+                const int y = wave.getBottom() - 4 - std::clamp (n.pitch - 36, 0, 60) * (wave.getHeight() - 8) / 60;
+                g.fillRect (a, y, std::max (2, b - a - 1), 3);
+            }
+        }
+        else drawClips (g, i, wave, audible);
         g.setColour (kControlBg.withAlpha (0.77f));
         g.fillRect (wave.withRight (xFor (edit.start)));
         g.fillRect (wave.withLeft (xFor (edit.end)));
@@ -1421,6 +1485,15 @@ void StudioComponent::mouseDown (const juce::MouseEvent& e)
     }
     if (! take() || ! (waves_.contains (e.getPosition()) || ruler_.contains (e.getPosition()))) return;
     grabKeyboardFocus();
+    if (e.getNumberOfClicks() == 2)
+        for (const auto& [id, strip] : take()->edit.strips)
+            if (strip.midi && tracks_[id].contains (e.getPosition()))
+            {
+                lane_ = id;
+                anchor_ = -1;
+                pianoButton_.onClick();
+                return;
+            }
     anchor_ = std::clamp (frameAt (e.x), take()->edit.start, take()->edit.end);
     dragging_ = false;
     beginClipDrag (e);
@@ -1475,7 +1548,7 @@ void StudioComponent::mouseWheelMove (const juce::MouseEvent& e, const juce::Mou
 
 bool StudioComponent::keyPressed (const juce::KeyPress& key)
 {
-    if (workspace_ || mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_ || chords_) return false;
+    if (piano_ || workspace_ || mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_ || chords_) return false;
     if (search_.hasKeyboardFocus (true) || ! take()) return false;
     const auto code = key.getKeyCode();
     if (! key.getModifiers().isAnyModifierKeyDown() && (code == '[' || code == ']'))

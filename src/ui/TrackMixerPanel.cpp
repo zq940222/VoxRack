@@ -146,9 +146,9 @@ TrackMixerPanel::TrackMixerPanel (StudioTransport& transport, StudioTake take, i
     {
         if (! commitEditor()) return;
         suspend();
-        if (! draft_.edit.removeTrack (id_)) return;
+        if (ids_.size() < 2 || ! draft_.edit.removeTrack (id_)) return;
         draft_.apply (draft_.edit);
-        id_ = ids_.front();
+        id_ = ids_.front() == id_ ? ids_[1] : ids_.front();
         refresh();
     };
     freeze_.onClick = [this]
@@ -327,6 +327,13 @@ void TrackMixerPanel::run (Task task, juce::File file)
             pending_.edit.gain[pendingId_] = draft_.edit.gain[id_];
         }
         pending_.apply (pending_.edit);
+        if (pending_.edit.strips.at (pendingId_).midi)
+        {
+            draft_ = std::move (pending_);
+            id_ = pendingId_;
+            refresh();
+            return;
+        }
     }
     job_ = std::make_unique<StudioJob>();
     message_ = task == Task::freeze ? u8 ("正在冻结轨道") : u8 ("正在复制音频");
@@ -457,7 +464,7 @@ void TrackMixerPanel::sync()
     for (int i = StudioLane::firstTrack; i < StudioLane::count; ++i)
         if (!(draft_.mask & (1 << i))) free = true;
     for (auto* button : { &add_, &import_, &duplicate_ }) button->setEnabled (free);
-    remove_.setEnabled (extra);
+    remove_.setEnabled (extra && ids_.size() > 1);
     title_.setReadOnly (! extra);
     mute_.setToggleState ((draft_.edit.mute & (1 << id_)) && !(draft_.edit.solo & (1 << id_)), quiet);
     solo_.setToggleState ((draft_.edit.solo & (1 << id_)) != 0, quiet);
@@ -465,7 +472,7 @@ void TrackMixerPanel::sync()
     pan_.setValue (data.pan, quiet);
     freeze_.setButtonText (frozen ? u8 ("解冻轨道") : u8 ("冻结轨道"));
     freeze_.setToggleState (frozen, quiet);
-    freeze_.setEnabled (frozen || ! draft_.edit.timeline.clips (id_, draft_.original()).empty());
+    freeze_.setEnabled (frozen || (data.midi && ! data.midi->notes.empty()) || ! draft_.edit.timeline.clips (id_, draft_.original()).empty());
     play_.setButtonText (playing_ ? u8 ("停止") : u8 ("试听"));
     const bool active = ! frozen && slot_ >= 0;
     kind_.setEnabled (! frozen && data.inserts.size() < TrackStrip::slots);

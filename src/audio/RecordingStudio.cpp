@@ -79,13 +79,19 @@ std::vector<StudioTake> StudioTake::scan (const juce::File& root, const juce::Fi
             if (titles.isArray() && i < titles.size()) name = titles[i].toString().substring (0, 48);
             if (name.isEmpty()) name = Stem::title (i);
         }
-        if (! t.mask) continue;
+        const auto meta = juce::JSON::parse (dir.getChildFile ("studio.json"));
+        if (! t.mask)
+        {
+            if (int (meta["schema"]) != 1 || (! meta["midiBaseFrames"].isInt() && ! meta["midiBaseFrames"].isInt64())) continue;
+            t.rate = 48000;
+            t.frames = meta["midiBaseFrames"];
+            if (t.frames <= 0 || t.frames > 48000LL * 86400) continue;
+        }
         t.originalFrames = t.frames;
-        auto& edit = t.edit;
+        StudioEdit edit;
         // Prefer the finished mix. Without it play the separate parts, never both vocal taps.
         edit.mute = (t.mask & 4) ? t.mask & ~4 : (t.mask & 2) ? t.mask & 1 : 0;
         edit.end = t.frames;
-        const auto meta = juce::JSON::parse (dir.getChildFile ("studio.json"));
         if (meta.isObject() && static_cast<int> (meta["schema"]) == 1)
         {
             const auto title = meta["name"].toString().trim();
@@ -98,10 +104,8 @@ std::vector<StudioTake> StudioTake::scan (const juce::File& root, const juce::Fi
             }
             if (meta.hasProperty ("strips") && ! edit.decodeStrips (meta["strips"])) t.invalidTimeline = true;
             for (const auto& lane : edit.timeline.lanes)
-                if (lane.first >= StudioLane::firstTrack && ! edit.strips.contains (lane.first)) t.invalidTimeline = true;
-            if (auto* entries = meta["vocalEdits"].getArray())
-                for (const auto& entry : *entries)
-                    if (auto saved = VocalEdit::decode (entry, t)) edit.vocalEdits.push_back (std::move (saved));
+                if (lane.first >= StudioLane::firstTrack && (! edit.strips.contains (lane.first)
+                    || (edit.strips.at (lane.first).midi && ! lane.second.empty()))) t.invalidTimeline = true;
             edit.start = meta["start"];
             edit.end = meta["end"];
             edit.fadeIn = meta["fadeIn"];
@@ -116,7 +120,13 @@ std::vector<StudioTake> StudioTake::scan (const juce::File& root, const juce::Fi
                 for (int i = 0; i < StudioLane::count && i < levels->size(); ++i) edit.gain[i] = levels->getReference (i);
         }
         t.apply (std::move (edit));
-        if (edit.useVersion && ! t.source (0).existsAsFile()) edit.useVersion = false;
+        if (! t.mask) continue;
+        if (t.edit.useVersion && ! t.source (0).existsAsFile()) t.edit.useVersion = false;
+        // Vocal sessions can extend into a MIDI tail. Decode after the full duration is known.
+        if (int (meta["schema"]) == 1)
+            if (auto* entries = meta["vocalEdits"].getArray())
+                for (const auto& entry : *entries)
+                    if (auto saved = VocalEdit::decode (entry, t)) t.edit.vocalEdits.push_back (std::move (saved));
         takes.push_back (std::move (t));
     }
     std::sort (takes.begin(), takes.end(), [] (const StudioTake& a, const StudioTake& b)
@@ -130,6 +140,7 @@ bool StudioTake::save() const
     juce::var root (new juce::DynamicObject());
     auto& o = *root.getDynamicObject();
     o.setProperty ("schema", 1);
+    if (!(mask & ((1 << Stem::count) - 1))) o.setProperty ("midiBaseFrames", original());
     if (! edit.timeline.lanes.empty()) o.setProperty ("timeline", edit.timeline.encode());
     if (! edit.strips.empty()) o.setProperty ("strips", edit.encodeStrips());
     if (! edit.vocalEdits.empty())

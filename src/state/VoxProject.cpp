@@ -248,6 +248,15 @@ juce::Result VoxProject::copyTake (const File& take, const File& destination)
         const auto stem = take.getChildFile (Stem::fileName (i));
         found |= stem.existsAsFile() && ! stem.isSymbolicLink();
     }
+    if (! found)
+    {
+        const auto meta = take.getChildFile ("studio.json");
+        if (! meta.isSymbolicLink())
+        {
+            const auto data = juce::JSON::parse (meta);
+            found = int (data["schema"]) == 1 && data.hasProperty ("midiBaseFrames") && data["strips"].isArray();
+        }
+    }
     if (! found) return Result::fail (tr ("请选择包含 VoxRack 分轨的单次录音目录"));
     if (auto r = folder.createDirectory(); r.failed()) return r;
     for (const auto& file : take.findChildFiles (File::findFiles, false))

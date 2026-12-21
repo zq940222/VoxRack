@@ -91,6 +91,7 @@ Var StudioEdit::encodeStrips() const
         auto& o = *row.getDynamicObject();
         o.setProperty ("id", id);
         o.setProperty ("name", strip.name);
+        if (strip.midi) o.setProperty ("midi", strip.midi->encode());
         o.setProperty ("pan", strip.pan);
         if (strip.smart.learned) o.setProperty ("smart", strip.smart.encode());
         o.setProperty ("inserts", chainData (strip));
@@ -115,6 +116,12 @@ bool StudioEdit::decodeStrips (const Var& data)
             || ! fx || fx->size() > int (TrackStrip::slots) || ! row["pan"].isInt()) return false;
         auto& strip = next[id];
         strip.name = row["name"].toString().trim().substring (0, 48);
+        if (row.hasProperty ("midi"))
+        {
+            auto pattern = std::make_shared<MidiPattern>();
+            if (id < StudioLane::firstTrack || ! pattern->decode (row["midi"])) return false;
+            strip.midi = std::move (pattern);
+        }
         strip.pan = row["pan"];
         strip.smart = SmartTrack::decode (row["smart"]);
         if ((id >= StudioLane::firstTrack && strip.name.isEmpty()) || strip.pan < -100 || strip.pan > 100
@@ -146,7 +153,13 @@ Str StudioTake::freezeKey (int lane) const
 {
     StudioTimeline input;
     input.lanes[lane] = edit.timeline.clips (lane, original());
-    const juce::Array<Var> key { source (lane).getFileName(), rate, frames, input.encode(), chainData (edit.strips.at (lane)) };
+    juce::Array<Var> key { source (lane).getFileName(), rate, frames, input.encode(), chainData (edit.strips.at (lane)) };
+    if (const auto& midi = edit.strips.at (lane).midi)
+    {
+        key.add (midi->encode());
+        key.add (edit.music.encode()["points"]);
+        key.add (edit.music.points.front().time);
+    }
     return Str (juce::JSON::toString (key, true).hashCode64());
 }
 
@@ -170,6 +183,7 @@ struct StudioReader::Channel
     std::vector<Region> regions;
     TrackStrip strip;
     SmartProcessor smart;
+    MidiVoices midi;
     std::shared_ptr<const StudioPlugins> plugins;
     std::vector<std::unique_ptr<IsolatedRack>> workers;
     Frame cursor = -1;
@@ -281,6 +295,7 @@ struct StudioReader::Channel
                         for (int j = 0; j < length; ++j) dst[j] = src[j] * region.gain * c.envelope (begin + j);
                 }
             }
+            if (strip.midi) midi.add (audio, pos);
             if (! process (audio)) return false;
             smart.process (audio);
             const auto dropped = std::min (frames, skip);
@@ -327,7 +342,11 @@ bool StudioReader::open (const StudioTake& t, bool withMix)
         channel->rate = t.rate;
         channel->plugins = t.plugins;
         channel->fader = withMix ? juce::Decibels::decibelsToGain (edit_.gain[i], -60.f) : 1.f;
-        if (withMix && edit_.strips.contains (i)) channel->strip = edit_.strips.at (i);
+        if (auto found = edit_.strips.find (i); found != edit_.strips.end())
+        {
+            if (withMix) channel->strip = found->second;
+            else channel->strip.midi = found->second.midi;
+        }
         auto& strip = channel->strip;
         auto clips = edit_.timeline.clips (i, t.original());
         if (strip.frozen.isNotEmpty() && strip.freezeKey == t.freezeKey (i))
@@ -340,8 +359,10 @@ bool StudioReader::open (const StudioTake& t, bool withMix)
                 frozen.length = t.frames;
                 clips = { frozen };
                 strip.inserts.clear();
+                strip.midi.reset();
             }
         }
+        if (strip.midi && (! clips.empty() || ! channel->midi.prepare (*strip.midi, edit_.music, t.rate))) return false;
         channel->regions.reserve (clips.size());
         Frame previousEnd = 0;
         for (const auto& clip : clips)

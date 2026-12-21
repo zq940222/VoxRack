@@ -24,9 +24,9 @@ WorkspacePanel::WorkspacePanel (StudioTransport& transport, StudioTake take, boo
     setOpaque (true);
     setWantsKeyboardFocus (true);
     setFocusContainerType (FocusContainerType::keyboardFocusContainer);
-    const char* names[] = { "分层录音", "AI 音轨分离", "节拍与段落", "和弦轨", "音符编辑", "轨道混音台", "混音与母带" };
-    const char* ids[] = { "openLayers", "openSeparation", "openTempo", "openChords", "openNotes", "openMixer", "openProduction" };
-    for (int i = 0; i < 7; ++i)
+    const char* names[] = { "分层录音", "AI 音轨分离", "节拍与段落", "和弦轨", "音符编辑", "轨道混音台", "混音与母带", "MIDI 钢琴卷帘" };
+    const char* ids[] = { "openLayers", "openSeparation", "openTempo", "openChords", "openNotes", "openMixer", "openProduction", "openMidi" };
+    for (int i = 0; i <= piano - layers; ++i)
     {
         auto& b = toolsButtons_[i];
         addAndMakeVisible (b);
@@ -119,8 +119,8 @@ void WorkspacePanel::sync()
 {
     const int mask = ProductionDraft::sources (source_, mode_.getSelectedId() == 1);
     const bool vocal = (mask & 3) != 0;
-    for (int i = 0; i < 7; ++i)
-        toolsButtons_[i].setEnabled (! job_ && ! draft_ && (i < 3 || source_.mask) && (i != notes - layers || canEditNotes_));
+    for (int i = 0; i <= piano - layers; ++i)
+        toolsButtons_[i].setEnabled (! job_ && ! draft_ && (i < 3 || i == piano - layers || source_.mask) && (i != notes - layers || canEditNotes_));
     for (auto* box : { &mode_, &loudness_, &enhance_ }) box->setEnabled (! job_ && source_.mask);
     pitch_.setEnabled (! job_ && vocal);
     timing_.setEnabled (! job_ && vocal);
@@ -268,8 +268,8 @@ void WorkspacePanel::resized()
     review_ = area.withTrimmedLeft (10);
     const auto inner = [] (Rect r) { return r.reduced (14).withTrimmedTop (33); };
     auto tools = inner (tools_);
-    for (int i = 0; i < 7; ++i)
-        toolsButtons_[i].setBounds (tools.removeFromTop (tools.getHeight() / (7-i)).reduced (0, 5));
+    for (int i = 0; i <= piano - layers; ++i)
+        toolsButtons_[i].setBounds (tools.removeFromTop (tools.getHeight() / (piano - layers + 1 - i)).reduced (0, 5));
     auto plan = inner (plan_);
     generate_.setBounds (plan.removeFromBottom (40));
     auto switches = plan.removeFromBottom (52);

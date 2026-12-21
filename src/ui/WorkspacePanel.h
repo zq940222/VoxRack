@@ -8,7 +8,7 @@ namespace voxrack {
 class WorkspacePanel final : public juce::Component
 {
 public:
-    enum Action { none, back, apply, layers, separate, tempo, chords, notes, mixer, production };
+    enum Action { none, back, apply, layers, separate, tempo, chords, notes, mixer, production, piano };
     WorkspacePanel (StudioTransport&, StudioTake, bool canEditNotes);
     ~WorkspacePanel() override;
     void suspend();
@@ -41,7 +41,7 @@ private:
     bool listening_ = false, mastered_ = false, error_ = false;
     Str message_;
     Rect header_, tools_, plan_, review_, footer_, rows_[4], details_[4];
-    Button toolsButtons_[7];
+    Button toolsButtons_[piano - layers + 1];
     juce::ComboBox mode_, pitch_, loudness_, enhance_;
     juce::ToggleButton timing_ { u8 ("节奏对齐") }, harmony_ { u8 ("高和声") };
     Button generate_ { u8 ("一键智能制作") }, original_ { u8 ("A  原混音") }, master_ { u8 ("B  母带") },

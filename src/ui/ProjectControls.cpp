@@ -92,6 +92,11 @@ void MainComponent::chooseStems()
 
 bool MainComponent::projectReady (bool switching)
 {
+    if (studio_.sequencing())
+    {
+        topBar_.setStatusMessage (u8 ("请先在 MIDI 钢琴卷帘应用或取消音符编辑"), true);
+        return false;
+    }
     if (studio_.inWorkspace())
     {
         topBar_.setStatusMessage (u8 ("请先在制作工作台应用方案或返回时间线"), true);

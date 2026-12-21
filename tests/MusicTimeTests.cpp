@@ -185,6 +185,7 @@ public:
         studio.setLookAndFeel (&look);
         studio.setSize (1012, 512);
         studio.refresh();
+        expect (studio.findChildWithID ("openPianoRoll") != nullptr, "MIDI piano roll entry");
         auto* open = dynamic_cast<juce::TextButton*> (studio.findChildWithID ("musicTime"));
         expect (open && open->isVisible() && open->isEnabled());
         if (! open) return;
