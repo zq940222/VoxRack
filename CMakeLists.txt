@@ -4,7 +4,7 @@ if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS deployment version")
 endif()
 
-project(VoxRack VERSION 3.3.0)
+project(VoxRack VERSION 3.4.0)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -39,6 +39,14 @@ FetchContent_MakeAvailable(vrstretch vrlinear)
 # ------------------------------------------------------------------------------
 # VoxRackCore (static library shared by VoxRack GUI app and VoxRackTests)
 # ------------------------------------------------------------------------------
+set(AAF_WHEEL "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pyaaf2/pyaaf2-1.7.1-py2.py3-none-any.whl")
+file(SHA256 "${AAF_WHEEL}" AAF_DIGEST)
+if(NOT AAF_DIGEST STREQUAL "67870dcce5239f463767f7acedcfab50f0a1e193525e3b6fa0889ebbeb0c55e6")
+    message(FATAL_ERROR "Unexpected pyaaf2 wheel checksum")
+endif()
+juce_add_binary_data(VoxRackExchange NAMESPACE ExchangeData HEADER_NAME ExchangeData.h
+    SOURCES src/audio/exchange.py "${AAF_WHEEL}")
+
 juce_add_binary_data(VoxRackSeparation NAMESPACE SeparationData HEADER_NAME SeparationData.h
     SOURCES src/audio/separate.py)
 
@@ -67,6 +75,7 @@ add_library(VoxRackCore STATIC
     src/audio/MidiPattern.cpp
     src/audio/Instrument.cpp
     src/audio/VideoTrack.cpp
+    src/audio/ProjectExchange.cpp
     src/audio/ChordTrack.cpp
     src/audio/TakeLayers.cpp
     src/audio/BackingTrackPlayer.h
@@ -183,7 +192,7 @@ target_compile_options(VoxRackCore
 )
 
 target_link_libraries(VoxRackCore
-    PRIVATE VoxRackSeparation
+    PRIVATE VoxRackSeparation VoxRackExchange
     PUBLIC
         juce::juce_audio_basics
         juce::juce_audio_devices
@@ -257,6 +266,7 @@ target_sources(VoxRack
         src/ui/PianoRoll.cpp
         src/ui/InstrumentPanel.cpp
         src/ui/VideoPanel.cpp
+        src/ui/ExchangePanel.cpp
         src/ui/SeparationPanel.cpp
         src/ui/StudioComponent.cpp
         src/ui/TrackMixerPanel.cpp
@@ -351,6 +361,7 @@ target_sources(VoxRackTests
         tests/MidiTests.cpp
         tests/InstrumentTests.cpp
         tests/VideoTests.cpp
+        tests/ExchangeTests.cpp
         tests/ProductionTests.cpp
         tests/VocalScoreTests.cpp
         src/ui/ProductionPanel.cpp
@@ -358,6 +369,7 @@ target_sources(VoxRackTests
         src/ui/PianoRoll.cpp
         src/ui/InstrumentPanel.cpp
         src/ui/VideoPanel.cpp
+        src/ui/ExchangePanel.cpp
         src/ui/SeparationPanel.cpp
         src/ui/StudioComponent.cpp
         src/ui/TrackMixerPanel.cpp

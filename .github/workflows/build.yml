@@ -90,7 +90,18 @@ jobs:
         if: runner.os == 'macOS' && !cancelled() && steps.ccache.outcome == 'success'
         run: ccache --show-stats --verbose | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Check DAWproject and embedded AAF fixtures
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            python tests/ExchangeFormats.py
+          else
+            python3 tests/ExchangeFormats.py
+          fi
+
       - name: Run VoxRackTests
+        env:
+          VOXRACK_TEST_AAF: '1'
         shell: bash
         run: ${{ matrix.test_binary }}
 

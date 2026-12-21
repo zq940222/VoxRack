@@ -83,9 +83,10 @@ std::vector<StudioTake> StudioTake::scan (const juce::File& root, const juce::Fi
         if (! t.mask)
         {
             if (int (meta["schema"]) != 1 || (! meta["midiBaseFrames"].isInt() && ! meta["midiBaseFrames"].isInt64())) continue;
-            t.rate = 48000;
+            t.rate = meta.getProperty ("midiBaseRate", 48000);
+            if (!(t.rate >= 8000 && t.rate <= 384000)) continue;
             t.frames = meta["midiBaseFrames"];
-            if (t.frames <= 0 || t.frames > 48000LL * 86400) continue;
+            if (t.frames <= 0 || t.frames > Frame (t.rate * 86400)) continue;
         }
         t.originalFrames = t.frames;
         StudioEdit edit;
@@ -145,7 +146,11 @@ bool StudioTake::save() const
     juce::var root (new juce::DynamicObject());
     auto& o = *root.getDynamicObject();
     o.setProperty ("schema", 1);
-    if (!(mask & ((1 << Stem::count) - 1))) o.setProperty ("midiBaseFrames", original());
+    if (!(mask & ((1 << Stem::count) - 1)))
+    {
+        o.setProperty ("midiBaseFrames", original());
+        o.setProperty ("midiBaseRate", rate);
+    }
     if (edit.video)
     {
         if (! edit.video->valid()) return false;

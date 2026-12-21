@@ -11,6 +11,7 @@ class TrackMixerPanel;
 class ProductionPanel;
 class WorkspacePanel;
 class PianoRoll;
+class ExchangePanel;
 class VideoPanel;
 class SeparationPanel;
 class LayerPanel;
@@ -36,7 +37,7 @@ public:
     const MusicMap& music() const { return music_; }
     Frame position() const { return pos_; }
     std::function<juce::File()> backingSource;
-    bool busy() const { return piano_ || workspace_ || mixer_ || separation_ || tempo_ || chords_ || layering() || job_ || editingNotes() || producing(); }
+    bool busy() const { return exchange_ || piano_ || workspace_ || mixer_ || separation_ || tempo_ || chords_ || layering() || job_ || editingNotes() || producing(); }
     void setRoot (juce::File dir, std::optional<MusicMap> project = {});
     void refresh (const juce::File& preferred = {});
     void setScenes (const std::vector<ScenePreset>& factories, const std::vector<ScenePreset>& users);
@@ -137,8 +138,10 @@ private:
     std::unique_ptr<WorkspacePanel> workspace_;
     juce::TextButton pianoButton_ { u8 ("MIDI 卷帘") };
     std::unique_ptr<PianoRoll> piano_;
+    std::unique_ptr<ExchangePanel> exchange_;
+    juce::TextButton exchangeButton_ { u8 ("工程交换") };
     std::unique_ptr<VideoPanel> video_;
-    juce::TextButton videoButton_ { u8 ("视频轨与配音") };
+    juce::TextButton videoButton_ { u8 ("视频配音") };
     Rect videoRow_;
     bool returnToWorkspace_ = false;
     int vocalLane() const;
