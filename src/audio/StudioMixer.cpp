@@ -95,6 +95,7 @@ Var StudioEdit::encodeStrips() const
         if (strip.midi && (strip.midi->instrument.kind != Instrument::reference || strip.midi->instrument.swing != 0))
             o.setProperty ("instrument", strip.midi->instrument.encode());
         o.setProperty ("pan", strip.pan);
+        if (strip.spatial != SpatialTrack {}) o.setProperty ("spatial", strip.spatial.encode());
         if (strip.smart.learned) o.setProperty ("smart", strip.smart.encode());
         o.setProperty ("inserts", chainData (strip));
         o.setProperty ("volume", points (strip.volume));
@@ -127,6 +128,7 @@ bool StudioEdit::decodeStrips (const Var& data)
         }
         else if (row.hasProperty ("instrument")) return false;
         strip.pan = row["pan"];
+        if (row.hasProperty ("spatial") && ! strip.spatial.decode (row["spatial"])) return false;
         strip.smart = SmartTrack::decode (row["smart"]);
         if ((id >= StudioLane::firstTrack && strip.name.isEmpty()) || strip.pan < -100 || strip.pan > 100
             || ! readCurve (row["volume"], strip.volume, -600, 120)

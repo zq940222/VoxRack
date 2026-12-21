@@ -4,6 +4,7 @@
 #include "audio/MidiPattern.h"
 #include "audio/VideoTrack.h"
 #include "audio/SmartProduction.h"
+#include "audio/SpatialSettings.h"
 #include <array>
 #include <atomic>
 #include <memory>
@@ -110,6 +111,7 @@ struct TrackStrip
     static constexpr size_t slots = 8, maxPoints = 8192;
     juce::String name;
     int pan = 0;
+    SpatialTrack spatial;
     std::vector<TrackInsert> inserts;
     SmartTrack smart;
     std::shared_ptr<const MidiPattern> midi;
@@ -136,6 +138,7 @@ struct StudioEdit
     bool decodeStrips (const juce::var&);
     std::vector<std::shared_ptr<const VocalEdit>> vocalEdits;
     MasterSettings master;
+    SpatialSettings spatial;
     MusicMap music;
     int audible (int mask) const;
     void validate (Frame length, int mask);
@@ -182,7 +185,7 @@ public:
     StudioTransport();
     ~StudioTransport();
     void prepare (double rate);
-    bool play (const StudioTake&, Frame begin, Frame end, Frame from, bool loop);
+    bool play (const StudioTake&, Frame begin, Frame end, Frame from, bool loop, SpatialMonitor = SpatialMonitor::normal);
     void stop();
     bool playing() const { return playing_.load(); }
     bool failed() const { return failed_.load(); }

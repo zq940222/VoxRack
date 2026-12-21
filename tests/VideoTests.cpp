@@ -1,5 +1,6 @@
 #include "ui/StudioComponent.h"
 #include "ui/VideoPanel.h"
+#include "ui/SpatialPanel.h"
 #include "state/VoxProject.h"
 
 namespace {
@@ -158,6 +159,18 @@ struct VideoTests final : juce::UnitTest
         if (takes.empty()) { expect (false); return; }
         expect (takes.front().edit.video == take.edit.video);
         take = takes.front();
+        beginTest ("Post-production preview follows the copied picture and fractional frame boundaries");
+        {
+            StudioTransport transport;
+            transport.prepare (take.rate);
+            SpatialPanel post (transport, take, lane, take.edit.video->sample (17, take.rate), 0, take.frames, false);
+            post.setSize (1012, 512);
+            expect (post.hasPicture());
+            expectEquals (post.pictureFrame(), 17);
+            for (int step = 0; step < 20; ++step) post.keyPressed (juce::KeyPress (juce::KeyPress::rightKey));
+            expectEquals (post.pictureFrame(), 37);
+            expect (post.hasPicture());
+        }
         auto target = root.getChildFile ("result.mp4");
         auto exported = job.exportVideo (take, target);
         expect (exported.wasOk(), exported.getErrorMessage());

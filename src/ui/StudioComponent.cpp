@@ -7,6 +7,7 @@
 #include "ui/PianoRoll.h"
 #include "ui/VideoPanel.h"
 #include "ui/ExchangePanel.h"
+#include "ui/SpatialPanel.h"
 #include "ui/SeparationPanel.h"
 #include "ui/LayerPanel.h"
 #include "ui/TempoPanel.h"
@@ -273,6 +274,19 @@ StudioComponent::StudioComponent (VoxRackEngine& e, PluginManager& plugins, File
         addAndMakeVisible (*separation_);
         separation_->setBounds (getLocalBounds());
     };
+    addAndMakeVisible (spatialButton_);
+    spatialButton_.setComponentID ("openSpatial");
+    spatialButton_.setTooltip (u8 ("5.1 / 7.1 声场、耳机试听与分组交付"));
+    spatialButton_.onClick = [this]
+    {
+        if (busy() || ! take() || take()->invalidTimeline || engine_.getRecorder().isRecording())
+            return status (u8 ("请先停止录音并选择有效的作品"), true);
+        pause();
+        spatial_ = std::make_unique<SpatialPanel> (transport_, *take(), lane_, pos_, left_, right_, range_.getSelectedId() == 2);
+        addAndMakeVisible (*spatial_);
+        spatial_->setBounds (getLocalBounds());
+        if (isShowing()) spatial_->grabKeyboardFocus();
+    };
     addAndMakeVisible (exchangeButton_);
     exchangeButton_.setComponentID ("openExchange");
     exchangeButton_.setTooltip (u8 ("导入及导出 DAWproject / AAF"));
@@ -381,7 +395,7 @@ void StudioComponent::status (const Str& msg, bool error)
 
 void StudioComponent::refresh (const File& preferred)
 {
-    if (exchange_ || video_ || piano_ || workspace_ || mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_ || chords_) return;
+    if (spatial_ || exchange_ || video_ || piano_ || workspace_ || mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_ || chords_) return;
     auto& recorder = engine_.getRecorder();
     const auto folder = preferred == File() && take() ? take()->folder : preferred;
     pause();
@@ -638,6 +652,7 @@ void StudioComponent::locate (const File& folder, double seconds)
 void StudioComponent::leave()
 {
     if (layers_) engine_.stopClick();
+    if (spatial_) spatial_->suspend();
     if (mixer_) mixer_->suspend();
     if (piano_) piano_->suspend();
     if (video_) video_->suspend();
@@ -677,6 +692,19 @@ void StudioComponent::stopLayers()
 
 void StudioComponent::tick()
 {
+    if (spatial_)
+    {
+        spatial_->tick();
+        if (! spatial_->closed()) return;
+        auto session = std::move (spatial_);
+        if (session->accepted() && take() && take()->folder == session->result().folder)
+        {
+            change (session->result().edit, true);
+            status (u8 ("已保存空间混音 · 可撤销"));
+        }
+        if (isShowing()) grabKeyboardFocus();
+        return;
+    }
     if (exchange_)
     {
         exchange_->tick();
@@ -929,6 +957,7 @@ void StudioComponent::sync()
     const bool stems = format_.getSelectedId() == 4;
     target_.setEnabled (! stems);
     export_.setButtonText (stems ? u8 ("导出全部轨") : u8 ("导出音频"));
+    spatialButton_.setEnabled (t && ! t->invalidTimeline && ! job_);
     exchangeButton_.setEnabled (! job_);
     videoButton_.setEnabled (! job_ && (! t || ! t->invalidTimeline));
     const bool videoVisible = t && t->edit.video.has_value();
@@ -1151,6 +1180,7 @@ void StudioComponent::resized()
     if (chords_) chords_->setBounds (getLocalBounds());
     if (tempo_) tempo_->setBounds (getLocalBounds());
     if (layers_) layers_->setBounds (getLocalBounds());
+    if (spatial_) spatial_->setBounds (getLocalBounds());
     if (exchange_) exchange_->setBounds (getLocalBounds());
     if (video_) video_->setBounds (getLocalBounds());
     if (piano_) piano_->setBounds (getLocalBounds());
@@ -1185,6 +1215,7 @@ void StudioComponent::resized()
     chordButton_.setBounds (analysis.removeFromRight (84).withTrimmedLeft (4));
     separate_.setBounds (analysis);
     row (side.removeFromTop (36).reduced (0, 2), { &videoButton_, &exchangeButton_ });
+    spatialButton_.setBounds (side.removeFromTop (35).reduced (2, 3));
     list_.setBounds (side.reduced (0, 5));
 
     area.removeFromLeft (9);
@@ -1638,7 +1669,7 @@ void StudioComponent::mouseWheelMove (const juce::MouseEvent& e, const juce::Mou
 
 bool StudioComponent::keyPressed (const juce::KeyPress& key)
 {
-    if (exchange_ || video_ || piano_ || workspace_ || mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_ || chords_) return false;
+    if (spatial_ || exchange_ || video_ || piano_ || workspace_ || mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_ || chords_) return false;
     if (search_.hasKeyboardFocus (true) || ! take()) return false;
     const auto code = key.getKeyCode();
     if (! key.getModifiers().isAnyModifierKeyDown() && (code == '[' || code == ']'))

@@ -1,5 +1,6 @@
 #include "audio/RecordingStudio.h"
 #include "audio/VocalScore.h"
+#include "audio/SpatialPost.h"
 #include <algorithm>
 #include <cmath>
 #include <thread>
@@ -117,6 +118,7 @@ std::vector<StudioTake> StudioTake::scan (const juce::File& root, const juce::Fi
             edit.fadeIn = meta["fadeIn"];
             edit.fadeOut = meta["fadeOut"];
             if (meta.hasProperty ("music")) edit.music.decode (meta["music"]);
+            if (meta.hasProperty ("spatial") && ! edit.spatial.decode (meta["spatial"])) t.invalidTimeline = true;
             edit.master = MasterSettings::decode (meta["master"]);
             edit.solo = meta["solo"];
             edit.mute = meta["mute"];
@@ -172,6 +174,7 @@ bool StudioTake::save() const
     o.setProperty ("fadeOut", edit.fadeOut);
     o.setProperty ("mute", edit.mute);
     o.setProperty ("master", edit.master.encode());
+    if (edit.spatial != SpatialSettings {}) o.setProperty ("spatial", edit.spatial.encode());
     o.setProperty ("music", edit.music.encode());
     o.setProperty ("solo", edit.solo);
     o.setProperty ("version", edit.version);
@@ -187,6 +190,7 @@ struct StudioTransport::Stream final : juce::Thread, juce::AudioSource
 {
     static constexpr int chunk = 1024, capacity = 65536;
     StudioReader mix;
+    std::unique_ptr<SpatialRenderer> spatial;
     Frame first, end, cursor, origin, written = 0, consumed = 0, limit;
     double step;
     bool repeat;
@@ -228,7 +232,7 @@ struct StudioTransport::Stream final : juce::Thread, juce::AudioSource
             }
             const int n = static_cast<int> (std::min<Frame> (left, end - cursor));
             if (decoded.getNumSamples() < n) decoded.setSize (2, n);
-            if (! n || ! mix.read (decoded, cursor, n))
+            if (! n || ! (spatial ? spatial->preview (decoded, cursor, n) : mix.read (decoded, cursor, n)))
             {
                 if (n) failed = true;
                 info.buffer->clear (dest, left);
@@ -289,14 +293,19 @@ void StudioTransport::stop()
     stream_.reset();
 }
 
-bool StudioTransport::play (const StudioTake& take, Frame a, Frame b, Frame from, bool loop)
+bool StudioTransport::play (const StudioTake& take, Frame a, Frame b, Frame from, bool loop, SpatialMonitor mode)
 {
     const juce::ScopedLock lock (control_);
     if (a < 0 || b > take.frames || b <= a || !(take.rate >= 8000 && take.rate <= 384000)
         || !(rate_ > 0 && std::isfinite (rate_))) return false;
     if (from < a || from >= b) from = a;
     auto next = std::make_unique<Stream> (a, b, from, loop, take.rate / rate_);
-    if (! next->mix.open (take)) return false;
+    if (mode != SpatialMonitor::normal)
+    {
+        next->spatial = std::make_unique<SpatialRenderer>();
+        if (! next->spatial->open (take, mode)) return false;
+    }
+    else if (! next->mix.open (take)) return false;
     next->resampler.setResamplingRatio (next->step);
     next->resampler.prepareToPlay (Stream::chunk, rate_);
     while (next->fifo.getNumReady() < 16384 && next->fill()) {}

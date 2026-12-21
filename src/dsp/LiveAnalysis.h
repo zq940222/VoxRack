@@ -39,12 +39,14 @@ public:
     void pushEq (const juce::AudioBuffer<float>&, bool post) noexcept;
     const Spectrum& readSpectrum();
     void measure (const juce::AudioBuffer<float>& stream) noexcept;
+    void measureSurround (const juce::AudioBuffer<float>&) noexcept;
     void requestReset() noexcept { reset_.store (true); }
     float shortTerm() const noexcept { return short_.load(); }
     float integrated() const noexcept { return integrated_.load(); }
     float truePeak() const noexcept { return peak_.load(); }
 
 private:
+    void measureChannels (const juce::AudioBuffer<float>&, int channels) noexcept;
     struct State;
     std::unique_ptr<State> state_;
     std::atomic<float> short_ { -100 }, integrated_ { -100 }, peak_ { -100 };

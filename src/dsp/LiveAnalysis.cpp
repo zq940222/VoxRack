@@ -46,7 +46,7 @@ double loudness (double energy) noexcept
 
 struct Meter
 {
-    std::array<Channel, 2> channels {};
+    std::array<Channel, 8> channels {};
     std::array<double, 30> steps {};
     struct Bucket { double sum = 0; int64_t count = 0; };
     // 0.1 LU bins keep integrated history bounded even on multi-day streams.
@@ -334,6 +334,16 @@ const LiveAnalysis::Spectrum& LiveAnalysis::readSpectrum()
 
 void LiveAnalysis::measure (const juce::AudioBuffer<float>& stream) noexcept
 {
+    measureChannels (stream, std::min (2, stream.getNumChannels()));
+}
+
+void LiveAnalysis::measureSurround (const juce::AudioBuffer<float>& stream) noexcept
+{
+    measureChannels (stream, std::min (8, stream.getNumChannels()));
+}
+
+void LiveAnalysis::measureChannels (const juce::AudioBuffer<float>& stream, int channels) noexcept
+{
     juce::ScopedNoDenormals guard;
     auto& s = *state_;
     if (reset_.exchange (false))
@@ -344,13 +354,14 @@ void LiveAnalysis::measure (const juce::AudioBuffer<float>& stream) noexcept
     auto& meter = s.meter;
     for (int i = 0; i < stream.getNumSamples(); ++i)
     {
-        for (int c = 0; c < std::min (2, stream.getNumChannels()); ++c)
+        for (int c = 0; c < channels; ++c)
         {
             auto& ch = meter.channels[static_cast<size_t> (c)];
             const auto sample = stream.getSample (c, i);
             const auto x = std::isfinite (sample) ? sample : 0.0f;
             const auto y = ch.highpass.process (ch.shelf.process (x));
-            meter.energy += y*y;
+            // LFE is checked for overs but excluded from programme loudness.
+            if (c != 3) meter.energy += y*y * (c >= 4 ? 1.41 : 1.0);
             auto& history = ch.samples;
             // All previous taps are zero after the interpolation tail drains.
             const bool silent = std::fpclassify (x) == FP_ZERO;
