@@ -223,9 +223,11 @@ void TakeLayer::prepareClicks (PunchPlan& plan, const MusicMap& map, double begi
 
 // Only the backing loops between A and B. Explicit pre/post-roll uses
 // the audible draft, including edits, and is routed solely to the cue.
-bool TakeLayer::prepareGuide (PunchPlan& plan, const StudioTake& take, Frame first, Frame last)
+bool TakeLayer::prepareGuide (PunchPlan& plan, const StudioTake& take, Frame first, Frame last, bool fullMix,
+                              const std::atomic<bool>* cancelled)
 {
-    if (! (take.mask & 8) && ! plan.preRoll && ! plan.postRoll) return true;
+    if (fullMix && ! take.edit.audible (take.mask)) return true;
+    if (! fullMix && ! (take.mask & 8) && ! plan.preRoll && ! plan.postRoll) return true;
     const int lead = plan.lead();
     plan.guide.setSize (2, plan.guideLength());
     plan.guide.clear();
@@ -236,6 +238,7 @@ bool TakeLayer::prepareGuide (PunchPlan& plan, const StudioTake& take, Frame fir
         int dst = start;
         while (dst < stop)
         {
+            if (cancelled && *cancelled) return false;
             const auto x = static_cast<double> (anchor) + (dst - origin) * ratio;
             if (x < 0) { ++dst; continue; }
             const auto base = static_cast<Frame> (x);
@@ -254,6 +257,11 @@ bool TakeLayer::prepareGuide (PunchPlan& plan, const StudioTake& take, Frame fir
         }
         return true;
     };
+    if (fullMix)
+    {
+        StudioReader reader;
+        return reader.open (take) && read (reader, first, 0, plan.guideLength(), lead);
+    }
     if (take.mask & 8)
     {
         auto bed = take;

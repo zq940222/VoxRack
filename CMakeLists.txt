@@ -4,7 +4,7 @@ if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS deployment version")
 endif()
 
-project(VoxRack VERSION 3.2.0)
+project(VoxRack VERSION 3.3.0)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -66,6 +66,7 @@ add_library(VoxRackCore STATIC
     src/audio/MusicMap.cpp
     src/audio/MidiPattern.cpp
     src/audio/Instrument.cpp
+    src/audio/VideoTrack.cpp
     src/audio/ChordTrack.cpp
     src/audio/TakeLayers.cpp
     src/audio/BackingTrackPlayer.h
@@ -255,6 +256,7 @@ target_sources(VoxRack
         src/ui/WorkspacePanel.cpp
         src/ui/PianoRoll.cpp
         src/ui/InstrumentPanel.cpp
+        src/ui/VideoPanel.cpp
         src/ui/SeparationPanel.cpp
         src/ui/StudioComponent.cpp
         src/ui/TrackMixerPanel.cpp
@@ -348,12 +350,14 @@ target_sources(VoxRackTests
         tests/MusicTimeTests.cpp
         tests/MidiTests.cpp
         tests/InstrumentTests.cpp
+        tests/VideoTests.cpp
         tests/ProductionTests.cpp
         tests/VocalScoreTests.cpp
         src/ui/ProductionPanel.cpp
         src/ui/WorkspacePanel.cpp
         src/ui/PianoRoll.cpp
         src/ui/InstrumentPanel.cpp
+        src/ui/VideoPanel.cpp
         src/ui/SeparationPanel.cpp
         src/ui/StudioComponent.cpp
         src/ui/TrackMixerPanel.cpp

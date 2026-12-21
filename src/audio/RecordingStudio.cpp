@@ -102,6 +102,11 @@ std::vector<StudioTake> StudioTake::scan (const juce::File& root, const juce::Fi
                 t.invalidTimeline = ! edit.timeline.decode (meta["timeline"], t.mask, t.originalFrames);
                 t.frames = edit.timeline.duration (t.originalFrames);
             }
+            if (meta.hasProperty ("video"))
+            {
+                edit.video = VideoTrack::decode (meta["video"]);
+                if (! edit.video || double (edit.video->at) > t.rate * 86400.) t.invalidTimeline = true;
+            }
             if (meta.hasProperty ("strips") && ! edit.decodeStrips (meta["strips"])) t.invalidTimeline = true;
             for (const auto& lane : edit.timeline.lanes)
                 if (lane.first >= StudioLane::firstTrack && (! edit.strips.contains (lane.first)
@@ -141,6 +146,11 @@ bool StudioTake::save() const
     auto& o = *root.getDynamicObject();
     o.setProperty ("schema", 1);
     if (!(mask & ((1 << Stem::count) - 1))) o.setProperty ("midiBaseFrames", original());
+    if (edit.video)
+    {
+        if (! edit.video->valid()) return false;
+        o.setProperty ("video", edit.video->encode());
+    }
     if (! edit.timeline.lanes.empty()) o.setProperty ("timeline", edit.timeline.encode());
     if (! edit.strips.empty()) o.setProperty ("strips", edit.encodeStrips());
     if (! edit.vocalEdits.empty())

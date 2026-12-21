@@ -2,6 +2,7 @@
 
 #include "audio/MultiStemRecorder.h"
 #include "audio/MidiPattern.h"
+#include "audio/VideoTrack.h"
 #include "audio/SmartProduction.h"
 #include <array>
 #include <atomic>
@@ -127,6 +128,7 @@ struct StudioEdit
     juce::String version;
     bool useVersion = false;
     StudioTimeline timeline;
+    std::optional<VideoTrack> video;
     std::map<int, TrackStrip> strips;
     int addTrack (const juce::String&);
     bool removeTrack (int);
@@ -169,6 +171,7 @@ private:
     std::map<juce::String, std::unique_ptr<juce::AudioFormatReader>> readers_;
     std::vector<std::shared_ptr<Channel>> channels_;
     StudioEdit edit_;
+    bool silentVideo_ = false;
     juce::AudioBuffer<float> scratch_, audio_;
 };
 
@@ -202,6 +205,9 @@ class StudioJob
 public:
     StudioJob();
     ~StudioJob();
+    juce::Result importVideo (StudioTake&, const juce::File&, Frame at);
+    juce::Result exportVideo (StudioTake, const juce::File&);
+    juce::Result addDub (StudioTake&, const juce::File&, Frame at, Frame length, int& lane);
     juce::Result freeze (StudioTake&, int lane);
     juce::Result printVoices (StudioTake&, const VocalScore&, std::vector<juce::File>& created);
     juce::Result printNotes (StudioTake&, const VocalScore&, juce::File& created);

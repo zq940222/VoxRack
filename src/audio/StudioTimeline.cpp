@@ -200,6 +200,7 @@ void StudioTake::apply (StudioEdit next)
     const auto previousLength = frames;
     const auto audioLength = next.timeline.duration (originalFrames);
     frames = audioLength;
+    if (next.video && next.video->valid()) frames = std::max (frames, next.video->sample (next.video->frames, rate));
     const MidiClockMap clock (next.music);
     for (const auto& [id, strip] : next.strips)
         if (strip.midi) frames = std::max (frames, strip.midi->endFrame (clock, rate));

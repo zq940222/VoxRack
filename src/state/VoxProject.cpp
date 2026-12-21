@@ -1,4 +1,5 @@
 #include "state/VoxProject.h"
+#include "audio/VideoTrack.h"
 
 namespace voxrack {
 namespace {
@@ -261,7 +262,7 @@ juce::Result VoxProject::copyTake (const File& take, const File& destination)
     if (auto r = folder.createDirectory(); r.failed()) return r;
     for (const auto& file : take.findChildFiles (File::findFiles, false))
     {
-        if (file.isSymbolicLink() || (! file.hasFileExtension ("wav") &&
+        if (file.isSymbolicLink() || (! file.hasFileExtension ("wav") && ! VideoTrack::isAsset (file.getFileName()) &&
             !(file.getFileName().startsWith ("layer_") && file.hasFileExtension ("json"))
             && file.getFileName() != "tracks.json" && file.getFileName() != "studio.json")) continue;
         if (! file.copyFileTo (folder.getChildFile (file.getFileName())))

@@ -25,7 +25,8 @@ struct TakeLayer
                          std::vector<juce::File>* created = nullptr, LayerBlend = {}) const;
     static std::vector<TakeLayer> load (const StudioTake&);
     static void prepareClicks (PunchPlan&, const MusicMap&, double begin);
-    static bool prepareGuide (PunchPlan&, const StudioTake&, Frame first, Frame last);
+    static bool prepareGuide (PunchPlan&, const StudioTake&, Frame first, Frame last, bool fullMix = false,
+                              const std::atomic<bool>* cancelled = nullptr);
     static bool store (const PunchPlan&, const juce::File& folder, int mask, Frame first,
                        Frame length, Frame captured, bool newTake, const Stem::Names& names = {});
 };

@@ -11,6 +11,7 @@ class TrackMixerPanel;
 class ProductionPanel;
 class WorkspacePanel;
 class PianoRoll;
+class VideoPanel;
 class SeparationPanel;
 class LayerPanel;
 class TempoPanel;
@@ -28,7 +29,8 @@ public:
     bool sequencing() const { return piano_ != nullptr; }
     bool inWorkspace() const { return workspace_ != nullptr; }
     bool producing() const { return production_ != nullptr; }
-    bool layering() const { return layers_ != nullptr; }
+    bool dubbing() const { return video_ != nullptr; }
+    bool layering() const { return layers_ != nullptr || dubbing(); }
     void stopLayers();
     std::function<bool()> deviceReady;
     const MusicMap& music() const { return music_; }
@@ -135,6 +137,9 @@ private:
     std::unique_ptr<WorkspacePanel> workspace_;
     juce::TextButton pianoButton_ { u8 ("MIDI 卷帘") };
     std::unique_ptr<PianoRoll> piano_;
+    std::unique_ptr<VideoPanel> video_;
+    juce::TextButton videoButton_ { u8 ("视频轨与配音") };
+    Rect videoRow_;
     bool returnToWorkspace_ = false;
     int vocalLane() const;
     void editNotes();

@@ -797,7 +797,7 @@ void MainComponent::showPanel (TopBarComponent::Panel panel)
         return;
     }
     if (panel_ == TopBarComponent::studio && panel != panel_ && studio_.layering() && engine_.getRecorder().isRecording())
-        return topBar_.setStatusMessage (u8 ("请先停止分层录音"), true);
+        return topBar_.setStatusMessage (u8 ("请先停止分层录音或视频配音"), true);
     if (panel_ == TopBarComponent::studio && panel != panel_) studio_.leave();
     if (panel == TopBarComponent::studio && panel != panel_) studio_.refresh (lessonTake_);
     guide_.setVisible (panel == TopBarComponent::guide);
@@ -1114,6 +1114,7 @@ void MainComponent::handleToggleRecord()
     if (studio_.layering())
     {
         if (engine_.getRecorder().isRecording()) return studio_.stopLayers();
+        if (studio_.dubbing()) return topBar_.setStatusMessage (u8 ("请在视频轨中选择配音区间并开始录制"));
         return topBar_.setStatusMessage (u8 ("请在分层录音中选择单次补录或循环录音，返回后可常规录音"));
     }
     auto& recorder = engine_.getRecorder();

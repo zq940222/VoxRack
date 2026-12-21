@@ -5,6 +5,7 @@
 #include "ui/ProductionPanel.h"
 #include "ui/WorkspacePanel.h"
 #include "ui/PianoRoll.h"
+#include "ui/VideoPanel.h"
 #include "ui/SeparationPanel.h"
 #include "ui/LayerPanel.h"
 #include "ui/TempoPanel.h"
@@ -271,6 +272,21 @@ StudioComponent::StudioComponent (VoxRackEngine& e, PluginManager& plugins, File
         addAndMakeVisible (*separation_);
         separation_->setBounds (getLocalBounds());
     };
+    addAndMakeVisible (videoButton_);
+    videoButton_.setComponentID ("openVideo");
+    videoButton_.onClick = [this]
+    {
+        if (busy() || engine_.getRecorder().isRecording() || (take() && take()->invalidTimeline))
+            return status (u8 ("请先停止录音并检查工程"), true);
+        pause();
+        auto target = take() ? *take() : StudioTake {};
+        target.edit.music = music_;
+        video_ = std::make_unique<VideoPanel> (engine_, std::move (target), root_, pos_);
+        video_->deviceReady = deviceReady;
+        addAndMakeVisible (*video_);
+        video_->setBounds (getLocalBounds());
+        if (isShowing()) video_->grabKeyboardFocus();
+    };
     addAndMakeVisible (pianoButton_);
     pianoButton_.setComponentID ("openPianoRoll");
     pianoButton_.setTooltip (u8 ("MIDI 钢琴卷帘与音序器"));
@@ -350,7 +366,7 @@ void StudioComponent::status (const Str& msg, bool error)
 
 void StudioComponent::refresh (const File& preferred)
 {
-    if (piano_ || workspace_ || mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_ || chords_) return;
+    if (video_ || piano_ || workspace_ || mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_ || chords_) return;
     auto& recorder = engine_.getRecorder();
     const auto folder = preferred == File() && take() ? take()->folder : preferred;
     pause();
@@ -609,6 +625,7 @@ void StudioComponent::leave()
     if (layers_) engine_.stopClick();
     if (mixer_) mixer_->suspend();
     if (piano_) piano_->suspend();
+    if (video_) video_->suspend();
     if (workspace_) workspace_->suspend();
     if (production_) production_->suspend();
     if (vocalEditor_) vocalEditor_->suspend();
@@ -640,10 +657,28 @@ void StudioComponent::editNotes()
 void StudioComponent::stopLayers()
 {
     if (layers_) layers_->stop();
+    if (video_) video_->stop();
 }
 
 void StudioComponent::tick()
 {
+    if (video_)
+    {
+        video_->tick();
+        if (! video_->closed()) return;
+        auto panel = std::move (video_);
+        if (panel->accepted())
+        {
+            const auto& result = panel->result();
+            if (! take()) refresh (result.folder);
+            else if (take()->folder == result.folder) change (result.edit, true);
+            resized();
+            sync();
+            status (u8 ("视频与配音已保存 · 双击视频轨继续编辑"));
+        }
+        if (isShowing()) grabKeyboardFocus();
+        return;
+    }
     if (piano_)
     {
         piano_->tick();
@@ -863,6 +898,9 @@ void StudioComponent::sync()
     const bool stems = format_.getSelectedId() == 4;
     target_.setEnabled (! stems);
     export_.setButtonText (stems ? u8 ("导出全部轨") : u8 ("导出音频"));
+    videoButton_.setEnabled (! job_ && (! t || ! t->invalidTimeline));
+    const bool videoVisible = t && t->edit.video.has_value();
+    if (videoVisible != ! videoRow_.isEmpty()) resized();
     pianoButton_.setEnabled (! job_ && (! t || ! t->invalidTimeline));
     workspaceButton_.setEnabled (! job_ && (! t || ! t->invalidTimeline));
     separate_.setEnabled (! job_);
@@ -1081,6 +1119,7 @@ void StudioComponent::resized()
     if (chords_) chords_->setBounds (getLocalBounds());
     if (tempo_) tempo_->setBounds (getLocalBounds());
     if (layers_) layers_->setBounds (getLocalBounds());
+    if (video_) video_->setBounds (getLocalBounds());
     if (piano_) piano_->setBounds (getLocalBounds());
     if (workspace_) workspace_->setBounds (getLocalBounds());
     if (production_) production_->setBounds (getLocalBounds());
@@ -1112,6 +1151,7 @@ void StudioComponent::resized()
     auto analysis = side.removeFromTop (38).reduced (1, 3);
     chordButton_.setBounds (analysis.removeFromRight (84).withTrimmedLeft (4));
     separate_.setBounds (analysis);
+    videoButton_.setBounds (side.removeFromTop (36).reduced (1, 3));
     list_.setBounds (side.reduced (0, 5));
 
     area.removeFromLeft (9);
@@ -1154,6 +1194,7 @@ void StudioComponent::resized()
     zoomSelection_.setBounds (overview.removeFromLeft (148).reduced (6, 2));
     overview_ = overview.reduced (0, 2);
     chordRow_ = music_.chords.events.empty() ? Rect() : area.removeFromTop (22).withTrimmedLeft (148);
+    videoRow_ = take() && take()->edit.video ? area.removeFromTop (24).withTrimmedLeft (148) : Rect();
     ruler_ = area.removeFromTop (24).withTrimmedLeft (148);
     waves_ = area.withTrimmedLeft (148);
     const int perPage = std::clamp (area.getHeight() / 76, 1, 6);
@@ -1248,6 +1289,16 @@ void StudioComponent::drawWaves (juce::Graphics& g)
     const auto visible = [this] (Frame p) { return p >= viewFirst_ && p <= viewFirst_ + viewSize_; };
     g.setColour (kControlBg);
     g.fillRect (overview_);
+    if (edit.video && ! videoRow_.isEmpty())
+    {
+        const auto& v = *edit.video;
+        text (g, videoRow_.translated (-139, 0).withWidth (136), u8 ("视频  ·  双击配音"), kAccentViolet, 13, true);
+        drawPanel (g, videoRow_, kControlBg);
+        auto clip = videoRow_.withLeft (xFor (v.at)).withRight (xFor (v.sample (v.frames, t.rate)));
+        drawPanel (g, clip, kAccentViolet.withAlpha (.22f));
+        if (clip.getWidth() > 48) text (g, clip.reduced (6, 0), v.title, kTextPrimary, 13);
+        if (visible (pos_)) { g.setColour (kWarningAmber); g.fillRect (xFor (pos_), clip.getY(), 2, clip.getHeight()); }
+    }
 
     auto at = [&] (Frame f)
     {
@@ -1462,6 +1513,12 @@ void StudioComponent::navigate (int x)
 
 void StudioComponent::mouseDown (const juce::MouseEvent& e)
 {
+    if (take() && videoRow_.contains (e.getPosition()))
+    {
+        jump (frameAt (e.x));
+        if (e.getNumberOfClicks() == 2) videoButton_.onClick();
+        return;
+    }
     if (take() && chordRow_.contains (e.getPosition()))
     {
         const auto it = music_.chords.events.upper_bound (ChordTrack::key (double (frameAt (e.x)) / take()->rate));
@@ -1548,7 +1605,7 @@ void StudioComponent::mouseWheelMove (const juce::MouseEvent& e, const juce::Mou
 
 bool StudioComponent::keyPressed (const juce::KeyPress& key)
 {
-    if (piano_ || workspace_ || mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_ || chords_) return false;
+    if (video_ || piano_ || workspace_ || mixer_ || separation_ || vocalEditor_ || production_ || layers_ || tempo_ || chords_) return false;
     if (search_.hasKeyboardFocus (true) || ! take()) return false;
     const auto code = key.getKeyCode();
     if (! key.getModifiers().isAnyModifierKeyDown() && (code == '[' || code == ']'))

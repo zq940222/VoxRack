@@ -336,7 +336,15 @@ bool StudioReader::open (const StudioTake& t, bool withMix)
     edit_ = t.edit;
     edit_.validate (t.frames, t.mask);
     const int active = edit_.audible (t.mask);
-    if (! active || t.frames < 1 || !(t.rate >= 8000 && t.rate <= 384000) || t.invalidTimeline) return false;
+    silentVideo_ = false;
+    if (t.frames < 1 || !(t.rate >= 8000 && t.rate <= 384000) || t.invalidTimeline) return false;
+    // Drive the picture from the audio clock even before the first dub is
+    // recorded, with the original soundtrack muted.
+    if (! active)
+    {
+        silentVideo_ = edit_.video && edit_.video->valid();
+        return silentVideo_;
+    }
     decltype (channels_) ready;
     scratch_.setSize (2, blockSize);
     audio_.setSize (2, blockSize);
@@ -407,7 +415,7 @@ bool StudioReader::open (const StudioTake& t, bool withMix)
 
 bool StudioReader::read (Buffer& out, Frame first, int count)
 {
-    if (channels_.empty() || out.getNumChannels() < 2 || count > out.getNumSamples() || first < 0 || count <= 0
+    if ((channels_.empty() && ! silentVideo_) || out.getNumChannels() < 2 || count > out.getNumSamples() || first < 0 || count <= 0
         || first > std::numeric_limits<Frame>::max() - count - 16384) return false;
     out.clear (0, count);
     for (const auto& channel : channels_)
