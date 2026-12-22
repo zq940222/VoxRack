@@ -1,5 +1,6 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <thread>
+#include "IsolationGate.h"
 
 // This fixture is never installed. Fault injection requires the private test
 // environment inherited by the specific child launched by PluginIsolationTests.
@@ -10,6 +11,12 @@ public:
     Effect() : AudioProcessor (BusesProperties().withInput ("In", juce::AudioChannelSet::stereo())
                                                .withOutput ("Out", juce::AudioChannelSet::stereo()))
     {
+        if (config.containsChar ('|'))
+        {
+            const juce::File file (config.fromFirstOccurrenceOf ("|", false, false));
+            gate = std::make_unique<juce::MemoryMappedFile> (file, juce::MemoryMappedFile::readWrite);
+            if (! gate->getData() || gate->getSize() != sizeof (voxrack::test::IsolationGate)) std::_Exit (76);
+        }
         if (mode == "scan") std::_Exit (71);
         if (mode == "slowStart") std::this_thread::sleep_for (std::chrono::seconds (2));
         setLatencySamples (7);
@@ -39,6 +46,18 @@ public:
                 // realtime scheduling. Bound the fixture if the watchdog fails.
                 const auto end = std::chrono::steady_clock::now() + std::chrono::seconds (2);
                 while (std::chrono::steady_clock::now() < end) {}
+            }
+            if (gate)
+            {
+                auto& state = *static_cast<voxrack::test::IsolationGate*> (gate->getData());
+                ++state.markers;
+                // Bound a broken handshake independently of the host watchdog.
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds (600);
+                while (! state.released)
+                {
+                    if (std::chrono::steady_clock::now() >= deadline) std::_Exit (77);
+                    if (mode != "spin") std::this_thread::sleep_for (std::chrono::milliseconds (1));
+                }
             }
             if (mode == "late" || mode == "expireChain") std::this_thread::sleep_for (std::chrono::milliseconds (75));
             if (mode == "spin")
@@ -94,7 +113,9 @@ private:
     std::atomic<float> gain { 0.5f };
     const int loadUs = juce::jlimit (125, 450,
         juce::SystemStats::getEnvironmentVariable ("VOXRACK_TEST_LOAD_US", "125").getIntValue());
-    const juce::String mode = juce::SystemStats::getEnvironmentVariable ("VOXRACK_TEST_EFFECT", {});
+    const juce::String config = juce::SystemStats::getEnvironmentVariable ("VOXRACK_TEST_EFFECT", {});
+    const juce::String mode = config.upToFirstOccurrenceOf ("|", false, false);
+    std::unique_ptr<juce::MemoryMappedFile> gate;
     float ring[2][7] {};
     int index = 0;
 };

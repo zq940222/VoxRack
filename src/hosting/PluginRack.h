@@ -75,6 +75,8 @@ public:
         uint64_t staggered = 0, scheduledWakes = 0;
         double peakQueueUs = 0, peakRenderUs = 0, peakBlockCpuUs = 0;
         uint64_t overTwoPeriods = 0, cpuOverTwoPeriods = 0, truncated = 0;
+        // Includes skipped and truncated packets retired by this worker.
+        uint64_t completed = 0;
         uint64_t renderThreadId = 0;
         int64_t activeStart = 0, peakStart = 0;
         uint64_t total() const noexcept { return queued + processing + gap; }

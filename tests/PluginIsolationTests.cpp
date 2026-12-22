@@ -5,6 +5,7 @@
 #include "audio/VoxRackEngine.h"
 #include "audio/MultiStemRecorder.h"
 #include "RenderProbe.h"
+#include "IsolationGate.h"
 
 #include <chrono>
 #include <ctime>
@@ -19,15 +20,15 @@ using namespace std::chrono_literals;
 
 struct FixtureMode
 {
-    explicit FixtureMode (const char* mode) { set (mode); }
-    ~FixtureMode() { set (previous.toRawUTF8()); }
+    explicit FixtureMode (const juce::String& mode) { set (mode); }
+    ~FixtureMode() { set (previous); }
 
-    static void set (const char* mode)
+    static void set (const juce::String& mode)
     {
        #if JUCE_WINDOWS
-        _putenv_s ("VOXRACK_TEST_EFFECT", mode);
+        _wputenv_s (L"VOXRACK_TEST_EFFECT", mode.toWideCharPointer());
        #else
-        if (*mode) setenv ("VOXRACK_TEST_EFFECT", mode, 1);
+        if (mode.isNotEmpty()) setenv ("VOXRACK_TEST_EFFECT", mode.toRawUTF8(), 1);
         else unsetenv ("VOXRACK_TEST_EFFECT");
        #endif
     }
@@ -37,9 +38,46 @@ struct FixtureMode
 bool eventually (std::function<bool()> condition)
 {
     const auto deadline = Clock::now() + 4s;
-    while (! condition() && Clock::now() < deadline) std::this_thread::sleep_for (10ms);
-    return condition();
+    while (! condition())
+    {
+        if (Clock::now() >= deadline) return false;
+        std::this_thread::sleep_for (10ms);
+    }
+    return true;
 }
+
+struct GatedEffect
+{
+    explicit GatedEffect (const juce::String& mode)
+        : fixture (mode + "|" + file.getFile().getFullPathName())
+    {
+        const char zero[sizeof (test::IsolationGate)] {};
+        if (! file.getFile().replaceWithData (zero, sizeof (zero))) return;
+        mapping = std::make_unique<juce::MemoryMappedFile> (file.getFile(), juce::MemoryMappedFile::readWrite);
+        if (mapping->getData() && mapping->getSize() == sizeof (test::IsolationGate))
+            state = new (mapping->getData()) test::IsolationGate();
+    }
+
+    bool entered() const
+    {
+        return state && eventually ([&] { return state->markers.load() == 1; });
+    }
+
+    void releaseAndCheck (juce::UnitTest& testCase, PluginRack& rack, uint64_t packets)
+    {
+        if (! state) { testCase.expect (false, "Could not map the fixture gate"); return; }
+        state->released = 1;
+        const auto retired = eventually ([&] { return rack.lateBlocks().completed == packets; });
+        testCase.expect (retired, "Worker retired " + juce::String (rack.lateBlocks().completed)
+                                   + " of " + juce::String (packets) + " packets");
+        testCase.expectEquals (state->markers.load(), 1, "An expired marker reached the effect");
+    }
+
+    juce::TemporaryFile file;
+    FixtureMode fixture;
+    std::unique_ptr<juce::MemoryMappedFile> mapping;
+    test::IsolationGate* state = nullptr;
+};
 
 void fill (Buffer& b, float value)
 {
@@ -491,7 +529,7 @@ public:
         beginTest ("Identify the active render and its peak without including idle waits");
         for (auto injection : { "late", "spin" })
         {
-            FixtureMode mode (injection);
+            GatedEffect gate (injection);
             PluginRack rack;
             rack.prepare (48000, 128);
             rack.setStableBuffering (true);
@@ -506,10 +544,11 @@ public:
             PluginRack::LateBlocks active;
             expect (eventually ([&] {
                 active = rack.lateBlocks();
-                return active.renderThreadId && active.activeStart;
-            }), "No active render identified");
-            expect (eventually ([&] { return rack.lateBlocks().peakRenderUs > 60000; }));
+                return active.renderThreadId && active.activeStart && observer.observedStart() == active.activeStart;
+            }), "No active render identified by the probe");
+            gate.releaseAndCheck (*this, rack, 1);
             const auto done = rack.lateBlocks();
+            expect (done.peakRenderUs > 60000);
             expect (done.activeStart == 0 && done.peakStart == active.activeStart && done.peakStart > 0);
             observer.report();
             const auto observed = observer.peak();
@@ -632,7 +671,7 @@ public:
 
         beginTest ("Queue saturation must not replay pre-gap audio from a delayed insert");
         {
-            FixtureMode mode ("late");
+            GatedEffect gate ("late");
             PluginRack rack;
             rack.prepare (48000, 128);
             expect (rack.applySnapshots ({ slot }, &manager, true));
@@ -644,8 +683,9 @@ public:
                 if (i == 0) b.setSample (0, 0, -0.875f);
                 else if (i >= 30) fill (b, 0.0f);
                 rack.process (b);
+                if (i == 0) expect (gate.entered(), "First marker did not enter the effect");
             }
-            std::this_thread::sleep_for (150ms);
+            gate.releaseAndCheck (*this, rack, bridge::depth);
             float ghost = 0.0f;
             for (int i = 0; i < 8; ++i)
             {
@@ -667,7 +707,7 @@ public:
 
         beginTest ("After queue overflow, expired slow packets cannot delay fresh audio");
         {
-            FixtureMode mode ("late");
+            GatedEffect gate ("late");
             PluginRack rack;
             rack.prepare (48000, 128);
             rack.setStableBuffering (true);
@@ -680,9 +720,10 @@ public:
                 fill (b, 0.75f);
                 b.setSample (0, 0, -0.875f);
                 rack.process (b);
+                if (i == 0) expect (gate.entered(), "First marker did not enter the effect");
             }
             expect (rack.missedBlocks() > 0);
-            std::this_thread::sleep_for (200ms);
+            gate.releaseAndCheck (*this, rack, bridge::depth);
             bool clean = true;
             for (int i = 0; i < 12; ++i)
             {
@@ -700,7 +741,7 @@ public:
 
         beginTest ("Expired jobs below queue capacity cannot hold up still-playable packets");
         {
-            FixtureMode mode ("late");
+            GatedEffect gate ("late");
             PluginRack rack;
             rack.prepare (48000, 128);
             rack.setStableBuffering (true);
@@ -713,8 +754,9 @@ public:
                 fill (b, i < 10 ? 0.75f : 0.25f);
                 if (i < 10) b.setSample (0, 0, -0.875f);
                 rack.process (b);
+                if (i == 0) expect (gate.entered(), "First marker did not enter the effect");
             }
-            std::this_thread::sleep_for (200ms);
+            gate.releaseAndCheck (*this, rack, 12);
             b.clear();
             rack.process (b);
             expectEquals (b.getSample (1, 20), 0.125f, "An expired packet delayed the first valid block");
@@ -728,7 +770,7 @@ public:
 
         beginTest ("Skip downstream inserts once a second packet expires during processing");
         {
-            FixtureMode mode ("expireChain");
+            GatedEffect gate ("expireChain");
             PluginRack rack;
             rack.prepare (48000, 128);
             rack.setStableBuffering (true);
@@ -737,18 +779,20 @@ public:
             fill (b, 0.75f);
             b.setSample (0, 0, -0.875f);
             rack.process (b);
-            std::this_thread::sleep_for (12ms);
+            expect (gate.entered(), "First marker did not enter the effect");
             for (int i = 1; i <= 3; ++i)
             {
                 fill (b, i == 1 ? 0.75f : 0.25f);
                 rack.process (b);
             }
-            expect (rack.lateBlocks().processing > 0);
-            std::this_thread::sleep_for (140ms);
+            const auto stalled = rack.lateBlocks();
+            expect (stalled.processing > 0 && stalled.completed == 0);
+            expectEquals (b.getSample (1, 28), 0.75f, "The stalled chain must supply aligned dry audio");
+            gate.releaseAndCheck (*this, rack, 4);
             b.clear();
             rack.process (b);
             expectEquals (b.getSample (1, 0), 0.75f, "Discard partial output and mask the delay line");
-            expectEquals (b.getSample (1, 28), 0.015625f, "The second insert received stale audio");
+            expectEquals (b.getSample (1, 28), 0.015625f, "The first valid sample did not pass through all four inserts");
             const auto stats = rack.lateBlocks();
             expect (stats.truncated == 1);
            #if JUCE_MAC
@@ -760,7 +804,7 @@ public:
 
         beginTest ("A partially expired packet still supplies its playable suffix");
         {
-            FixtureMode mode ("late");
+            GatedEffect gate ("late");
             PluginRack rack;
             rack.prepare (48000, 128);
             rack.setStableBuffering (true);
@@ -771,12 +815,13 @@ public:
                 fill (b, i < 6 ? 0.75f : 0.25f);
                 if (i < 6) b.setSample (0, 0, -0.875f);
                 rack.process (b);
+                if (i == 0) expect (gate.entered(), "First marker did not enter the effect");
             }
             // Advance halfway into the seventh packet before the worker catches up.
             Buffer half (2, 64);
             half.clear();
             rack.process (half);
-            std::this_thread::sleep_for (200ms);
+            gate.releaseAndCheck (*this, rack, 9);
             half.clear();
             rack.process (half);
             expectEquals (half.getSample (1, 0), 0.125f);
@@ -786,7 +831,7 @@ public:
 
         beginTest ("A saturated short-block queue keeps packets still inside the delay window");
         {
-            FixtureMode mode ("late");
+            GatedEffect gate ("late");
             PluginRack rack;
             rack.prepare (48000, 512);
             rack.setStableBuffering (true);
@@ -799,8 +844,9 @@ public:
                 fill (b, 0.5f);
                 if (! i) b.setSample (0, 0, -0.875f);
                 rack.process (b);
+                if (i == 0) expect (gate.entered(), "First marker did not enter the effect");
             }
-            std::this_thread::sleep_for (200ms);
+            gate.releaseAndCheck (*this, rack, bridge::depth);
             int processed = 0;
             for (int i = 24; i < 48; ++i)
             {

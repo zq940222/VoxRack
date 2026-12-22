@@ -617,6 +617,7 @@ PluginRack::LateBlocks IsolatedRack::lateBlocks() const noexcept
     PluginRack::LateBlocks stats { impl->queuedMisses.load(), impl->processingMisses.load(), impl->gapMisses.load() };
     if (const auto* mem = impl->child.mem)
     {
+        stats.completed = mem->completed.load();
         stats.staggered = mem->staggered.load();
         stats.scheduledWakes = impl->scheduledWakes.load();
         stats.renderThreadId = mem->renderThreadId.load();

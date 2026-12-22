@@ -39,6 +39,12 @@ public:
             while (! quit.load())
             {
                 for (auto& entry : entries) entry.poll (threshold);
+                if (entries.size() == 1)
+                {
+                    const auto& entry = entries.front();
+                    if (entry.current.waiting > 1 || entry.current.runnable > 1)
+                        sampledStart.store (entry.start);
+                }
                 std::this_thread::sleep_for (std::chrono::microseconds (500));
             }
         });
@@ -54,6 +60,8 @@ public:
         for (auto& entry : entries) entry.finish (entry.rack->lateBlocks());
     }
 
+    // For a single gated render, acknowledge actual libproc observations.
+    int64_t observedStart() const { return sampledStart.load(); }
     Samples peak() const { return entries.front().peak; }
 
     void report()
@@ -128,6 +136,7 @@ private:
     };
 
     std::vector<Entry> entries;
+    std::atomic<int64_t> sampledStart {};
     std::atomic<bool> quit { false };
     std::thread observer;
 };
